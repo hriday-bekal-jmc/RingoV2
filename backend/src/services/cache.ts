@@ -30,6 +30,12 @@ export async function setJsonCache(key: string, value: unknown, ttlSec: number):
 // Single-flight: concurrent refreshes for the same key are coalesced via an
 // in-process inflight map, so a popular key never triggers a recompute stampede.
 
+// Shared hard TTL: keep stale copies for 24h so the first request each morning
+// is served instantly from yesterday's data while it revalidates in the
+// background. Freshness is governed by each caller's soft TTL (60-120s) and by
+// mutation-time redis.del() — a stale copy only survives when nothing changed.
+export const SWR_HARD_TTL_SEC = 86_400;
+
 interface SwrEnvelope<T> { v: T; freshUntil: number; } // freshUntil = epoch ms
 
 const swrInflight = new Map<string, Promise<unknown>>();

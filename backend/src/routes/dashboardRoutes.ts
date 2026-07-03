@@ -14,7 +14,7 @@
 import { Router, Request, Response } from 'express';
 import { query } from '../config/db';
 import { extractRowPreview } from '../services/rowPreview';
-import { swrJson } from '../services/cache';
+import { swrJson, SWR_HARD_TTL_SEC } from '../services/cache';
 import { isAdminUser, requireAuth } from '../middlewares/authMiddleware';
 
 // Roles that may have pending approvals assigned. Backend role-gates the
@@ -92,7 +92,7 @@ router.get('/summary', async (req: Request, res: Response): Promise<void> => {
   // the queries below. Mutations still redis.del() this key (see dashboardCache)
   // → next read recomputes fresh.
   try {
-    const summary = await swrJson<DashboardSummary>(cacheKey(userId), CACHE_TTL_SEC, 600, async () => {
+    const summary = await swrJson<DashboardSummary>(cacheKey(userId), CACHE_TTL_SEC, SWR_HARD_TTL_SEC, async () => {
     // Keep these sequential to avoid one dashboard request occupying multiple
     // Postgres connections on a cache miss. The individual queries are small.
     // 1. Status counts via GROUP BY (one row per status)
@@ -300,7 +300,7 @@ router.get('/admin-overview', async (req: Request, res: Response): Promise<void>
   // hit a soft-stale cache gets it instantly while it refreshes in the
   // background. Removes the cold-miss spike when several admins load at once.
   try {
-    const overview = await swrJson(CACHE_KEY, 120, 600, async () => {
+    const overview = await swrJson(CACHE_KEY, 120, SWR_HARD_TTL_SEC, async () => {
     // Keep this sequential to avoid a single admin request occupying five
     // Postgres connections on a cache miss.
 

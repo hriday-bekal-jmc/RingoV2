@@ -9,7 +9,7 @@ import { invalidateDashboardCache } from '../services/dashboardCache';
 import { notifyApplicationEvent }  from '../services/notificationService';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../services/pagination';
 import { extractRowPreview } from '../services/rowPreview';
-import { swrJson, invalidateCachePattern } from '../services/cache';
+import { swrJson, SWR_HARD_TTL_SEC, invalidateCachePattern } from '../services/cache';
 import type pg from 'pg';
 
 const router = Router();
@@ -826,7 +826,7 @@ router.get('/history', async (req: Request, res: Response): Promise<void> => {
       ORDER BY s.acted_at DESC NULLS LAST, s.id DESC
       LIMIT $${limitIdx} OFFSET $${offsetIdx}`;
 
-    const payload = await swrJson(histCacheKey, 60, 300, async () => {
+    const payload = await swrJson(histCacheKey, 60, SWR_HARD_TTL_SEC, async () => {
       const result = await query(sql, params);
       const rows    = result.rows;
       const hasMore = rows.length > limit;
