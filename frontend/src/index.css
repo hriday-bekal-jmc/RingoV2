@@ -43,6 +43,16 @@
   }
 }
 
+/* Disable backdrop-filter while the window is unfocused (native file/print
+   dialog open, etc.) — Chromium can leave blur/glass compositing layers
+   rendered wrong when a native OS overlay steals focus mid-frame. Effect is
+   imperceptible: the user is looking at the native dialog, not this window.
+   Toggled by the focus/blur listeners in main.tsx. */
+html.window-unfocused * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
 @layer components {
   /* ── Glass cards ── */
   .glass {
