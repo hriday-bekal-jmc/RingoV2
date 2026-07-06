@@ -4,6 +4,7 @@ import { insertOutboxEvent } from '../../services/eventOutbox';
 import { computeApplicationRecipients } from '../../services/eventRecipients';
 import { redis } from '../../config/redis';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../../services/pagination';
+import { deleteFilesForApplication } from '../../services/fileCleanup';
 import type pg from 'pg';
 
 const router = Router();
@@ -344,6 +345,11 @@ router.delete('/applications/:id', async (req: Request, res: Response): Promise<
          VALUES ($1, 'APPLICATION_HARD_DELETE', 'application', $2, $3::jsonb)`,
         [req.user!.id, id, JSON.stringify({ application_number: lockedApp.application_number })],
       );
+      // Purge physical files before the DELETE — the ON DELETE CASCADE removes the
+      // uploaded_files rows in the same statement, so after this they're unreachable
+      // and the physical files would be orphaned forever (no NULL row for the hourly
+      // orphan-cleanup sweep to find).
+      await deleteFilesForApplication(id, client);
       await client.query(`DELETE FROM applications WHERE id = $1`, [id]);
       await insertOutboxEvent(client, {
         event_type:         'APPLICATION_CHANGED',

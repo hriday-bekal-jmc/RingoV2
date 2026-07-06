@@ -25,7 +25,7 @@ interface RolePermRow {
 
 export function usePermissions(roleOverride?: string, isAdminOverride?: boolean): RolePermissions {
   const { user } = useAuth();
-  const role    = roleOverride    ?? user?.role     ?? 'EMPLOYEE';
+  const role    = roleOverride    ?? user?.role     ?? 'MEMBER';
   const isAdmin = isAdminOverride ?? user?.is_admin ?? false;
 
   const staticPerms = getPermissions(role, isAdmin);

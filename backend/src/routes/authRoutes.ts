@@ -345,7 +345,7 @@ router.get('/google/callback', authLimiter, async (req: Request, res: Response):
       // New user — no avatar yet; will be downloaded below
       userRes = await query(
         `INSERT INTO users (full_name, email, google_oauth_sub, google_picture_url, role, is_active)
-         VALUES ($1, $2, $3, $4, 'EMPLOYEE', TRUE)
+         VALUES ($1, $2, $3, $4, 'MEMBER', TRUE)
          RETURNING id, full_name, email, role, is_admin, department_id, is_active, avatar_version`,
         [name, normalizedEmail, google_sub, picture ?? null],
       );
