@@ -71,6 +71,19 @@ document.addEventListener('wheel', () => {
   if (el?.tagName === 'INPUT' && el.type === 'number') el.blur();
 }, { passive: true });
 
+// ponytail: workaround for a Chromium GPU-compositing bug — a native OS dialog
+// (file picker, print dialog, etc.) stealing window focus can leave backdrop-filter
+// layers (our .glass design) painted wrong until something forces a repaint. The
+// page's DOM/CSS is never actually broken, just the rasterized pixels. Nudge a
+// reflow on refocus so it self-heals instead of requiring back/reload.
+// Upgrade path: drop this if a future Chromium version fixes the underlying bug.
+window.addEventListener('focus', () => {
+  const { body } = document;
+  body.style.display = 'none';
+  void body.offsetHeight; // force synchronous reflow
+  body.style.display = '';
+});
+
 // document.getElementById('root') の後ろの "!" は「絶対にnullではない」とTypeScriptに伝えるマークです
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
