@@ -7,7 +7,7 @@ import { skipStepsThroughApplicant, type ResolvedStep } from '../services/approv
 import { resolveChainFromUserSlots, previewChainForUser } from '../services/approvalChainService';
 import { applyComputedFormData, validateFormData } from '../services/formValidation';
 import { insertOutboxEvent } from '../services/eventOutbox';
-import { deleteFilesForApplication } from '../services/fileCleanup';
+import { deleteFilesForApplication, claimFilesForApplication } from '../services/fileCleanup';
 import { computeApplicationRecipients } from '../services/eventRecipients';
 import { invalidateDashboardCache }  from '../services/dashboardCache';
 import { getJsonCache, setJsonCache, invalidateCachePattern } from '../services/cache';
@@ -257,6 +257,7 @@ router.post('/draft', validateBody(createApplicationSchema), async (req: Request
         [applicant_id, template_id, versionId, JSON.stringify(normalizedFormData)],
       );
       const app = appRes.rows[0] as { id: string; status: string };
+      await claimFilesForApplication(client, app.id, applicant_id, normalizedFormData);
       await insertOutboxEvent(client, {
         event_type:         'APPLICATION_CHANGED',
         entity_type:        'application',
@@ -304,6 +305,7 @@ router.patch('/:id', validateBody(saveApplicationSchema), async (req: Request, r
         throw Object.assign(new Error('申請が見つかりません（または編集権限がありません）'), { status: 404 });
       }
       const app = appRes.rows[0] as { id: string; status: string };
+      await claimFilesForApplication(client, app.id, applicant_id, normalizedFormData);
       const recipients = await computeApplicationRecipients(client, app.id);
       await insertOutboxEvent(client, {
         event_type:         'APPLICATION_CHANGED',
@@ -416,6 +418,10 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
            WHERE id = $2`,
           [resolvedPatternId, req.params.id],
         );
+      }
+
+      if (normalizedFormData) {
+        await claimFilesForApplication(client, String(req.params.id), applicant_id, normalizedFormData);
       }
 
       // Backward compat: assign number if not already set (older apps lacked one until approval)
@@ -678,6 +684,7 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
          WHERE id = $1`,
         [req.params.id, JSON.stringify(normalizedSettlementData)],
       );
+      await claimFilesForApplication(client, String(req.params.id), applicant_id, normalizedSettlementData);
 
       // Create / update settlements table row for accounting dashboard.
       // Resolve the total via the shared detector (handles each form's amount
@@ -905,6 +912,8 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
         );
       }
 
+      await claimFilesForApplication(client, String(req.params.id), applicant_id, normalizedSettlementData);
+
       let finalApp: { id: string; status: string; application_number: string | null } | null = null;
       if (resolvedSteps.length > 0) {
         await insertApprovalSteps(client, String(req.params.id), 'SETTLEMENT', resolvedSteps, settleOffset);
@@ -1032,6 +1041,8 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
         ],
       );
       let app = appRes.rows[0] as { id: string; status: string; application_number?: string | null };
+
+      await claimFilesForApplication(client, app.id, applicant_id, normalizedFormData);
 
       // Assign application_number immediately on submit
       const assignedNumber = await ensureApplicationNumber(client, app.id);

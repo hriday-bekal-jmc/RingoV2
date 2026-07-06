@@ -9,7 +9,7 @@ import fsPromises from 'fs/promises';
 import { query } from '../config/db';
 import { isAdminUser, requireAuth } from '../middlewares/authMiddleware';
 import { assertCanReadApp } from '../middlewares/authz';
-import { isDriveEnabled, deleteFromDrive, getDriveFileBuffer } from '../services/driveService';
+import { isDriveEnabled, getDriveFileBuffer, getDriveDownloadStream } from '../services/driveService';
 import { deleteSingleFile, type FileRow } from '../services/fileCleanup';
 import { extractReceiptData, extractCustomFields, CustomFieldSpec } from '../services/geminiService';
 import { env } from '../config/env';
@@ -24,7 +24,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
   try {
     const r = await query(
       `SELECT id, application_id, uploader_id, original_name, stored_path,
-              mime_type, drive_url
+              mime_type, drive_url, drive_file_id
        FROM uploaded_files WHERE id = $1`,
       [req.params.id],
     );
@@ -32,7 +32,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     const f = r.rows[0] as {
       id: string; application_id: string | null; uploader_id: string;
       original_name: string; stored_path: string; mime_type: string;
-      drive_url: string | null;
+      drive_url: string | null; drive_file_id: string | null;
     };
 
     // ── Authorization: if the file is attached to an application, the
@@ -46,10 +46,16 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    // Drive URL → redirect (browser handles auth via Google's signed link).
-    // Service account integration TODO: generate short-lived signed URL here.
-    if (f.drive_url) {
-      res.redirect(f.drive_url);
+    // Drive-stored → proxy the bytes through the backend. NEVER redirect to
+    // drive_url: only the service account is a member of the Shared Drive, so
+    // Google would show every other user a "request access" page. Proxying
+    // keeps the Drive fully private — app authz above is the only gate.
+    if (f.drive_file_id && isDriveEnabled()) {
+      const stream = await getDriveDownloadStream(f.drive_file_id);
+      res.setHeader('Content-Type', f.mime_type || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(f.original_name)}"`);
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      stream.pipe(res);
       return;
     }
 

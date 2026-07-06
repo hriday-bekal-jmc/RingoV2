@@ -62,3 +62,34 @@ export async function deleteSingleFile(f: FileRow): Promise<void> {
   await deletePhysicalFile(f);
   await query(`DELETE FROM uploaded_files WHERE id = $1`, [f.id]);
 }
+
+// Link uploaded files referenced in form data to their application.
+//
+// Files upload on file-pick — BEFORE the application exists — so their rows
+// start with application_id = NULL. Without this claim step nothing ever links
+// them, and the hourly orphan sweep (application_id IS NULL AND >24h) would
+// destroy receipts belonging to real submitted applications.
+//
+// Call inside the same transaction as any write that persists form data
+// (submit / draft save / resubmit / settlement). Idempotent; scoped to the
+// uploader so one user can never claim another's pending uploads.
+export async function claimFilesForApplication(
+  client:        PoolClient,
+  applicationId: string,
+  uploaderId:    string,
+  formData:      unknown,
+): Promise<void> {
+  const ids = [
+    ...new Set(
+      [...JSON.stringify(formData ?? {}).matchAll(/\/api\/files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/g)]
+        .map((m) => m[1]),
+    ),
+  ];
+  if (ids.length === 0) return;
+  await client.query(
+    `UPDATE uploaded_files
+     SET application_id = $1
+     WHERE id = ANY($2::uuid[]) AND uploader_id = $3 AND application_id IS NULL`,
+    [applicationId, ids, uploaderId],
+  );
+}

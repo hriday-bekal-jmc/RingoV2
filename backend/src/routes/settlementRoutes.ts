@@ -7,6 +7,7 @@ import { computeApplicationRecipients } from '../services/eventRecipients';
 import { skipStepsThroughApplicant, type ResolvedStep } from '../services/approvalStepService';
 import { resolveChainFromUserSlots } from '../services/approvalChainService';
 import { applyComputedFormData, validateFormData } from '../services/formValidation';
+import { claimFilesForApplication } from '../services/fileCleanup';
 import { notifyApplicationEvent }                 from '../services/notificationService';
 import type pg from 'pg';
 
@@ -81,6 +82,7 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
          RETURNING id`,
         [application_id, normalizedActualAmount, JSON.stringify(normalizedSettlementData)],
       );
+      await claimFilesForApplication(client, application_id, applicant_id, normalizedSettlementData);
 
       await client.query(
         `UPDATE applications SET status = 'PENDING_SETTLEMENT' WHERE id = $1`,
