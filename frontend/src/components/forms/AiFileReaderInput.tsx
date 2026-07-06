@@ -220,12 +220,15 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
         </p>
       </div>
 
+      {/* hidden (not sr-only): opened via ref.click(), never needs focus.
+          sr-only's 1px absolute box can trigger Chromium focus-scroll on
+          picker-open, scrolling overflow:hidden containers off-screen. */}
       <input
         ref={fileInputRef}
         type="file"
         multiple={field.multiple}
         accept="image/jpeg,image/png,image/webp,image/gif"
-        className="sr-only"
+        className="hidden"
         onChange={handleFileChange}
         disabled={disabled || uploading}
       />

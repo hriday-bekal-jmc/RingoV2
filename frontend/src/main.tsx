@@ -71,13 +71,16 @@ document.addEventListener('wheel', () => {
   if (el?.tagName === 'INPUT' && el.type === 'number') el.blur();
 }, { passive: true });
 
-// Chromium GPU-compositing bug: a native OS dialog (file picker, print dialog,
-// etc.) stealing window focus can leave backdrop-filter layers (our .glass
-// design) painted wrong. Fix: disable backdrop-filter while unfocused — see
-// the html.window-unfocused rule in index.css. Invisible to the user since
-// they're looking at the native dialog, not this window.
-window.addEventListener('blur',  () => document.documentElement.classList.add('window-unfocused'));
-window.addEventListener('focus', () => document.documentElement.classList.remove('window-unfocused'));
+// Safety net: html/body are overflow:hidden and must always sit at scroll 0,
+// but browsers CAN still scroll them programmatically — e.g. Chromium's
+// focus-scroll when a native file picker opens on a hidden input. If any
+// native dialog leaves the shell scrolled, snap it back on refocus.
+// Invisible when nothing is wrong (already at 0). Root fix lives on the file
+// inputs themselves (anchored/hidden), this catches any future leak.
+window.addEventListener('focus', () => {
+  document.documentElement.scrollTop = 0;
+  document.body.scrollTop = 0;
+});
 
 // document.getElementById('root') の後ろの "!" は「絶対にnullではない」とTypeScriptに伝えるマークです
 ReactDOM.createRoot(document.getElementById('root')!).render(

@@ -481,9 +481,12 @@ export default function StandardInput({
         <div className="space-y-2">
           <input type="hidden" {...register(field.name, { required: requiredRule })} />
 
-          {/* Drop zone */}
+          {/* Drop zone — `relative` anchors the sr-only input inside this label.
+              Without it the 1px absolute input lands at a distant ancestor,
+              and Chromium's focus-scroll on picker-open scrolls even
+              overflow:hidden containers toward it (page shifts up, bottom blank). */}
           <label
-            className={`flex items-center justify-center gap-2 w-full py-6 border-2 border-dashed rounded-xl cursor-pointer transition-all duration-150 ${
+            className={`relative flex items-center justify-center gap-2 w-full py-6 border-2 border-dashed rounded-xl cursor-pointer transition-all duration-150 ${
               uploading
                 ? 'border-ringo-300 bg-ringo-50/30 opacity-60'
                 : 'border-surface-300 hover:border-ringo-300 hover:bg-ringo-50/20 bg-white/40'
@@ -1427,7 +1430,7 @@ function RepeatFileInput({
 
   return (
     <div className="space-y-2">
-      <label className={`flex items-center justify-center gap-2 rounded-xl border border-dashed px-3 py-4 cursor-pointer transition-colors ${
+      <label className={`relative flex items-center justify-center gap-2 rounded-xl border border-dashed px-3 py-4 cursor-pointer transition-colors ${
         uploading ? 'border-ringo-300 bg-ringo-50/40 opacity-70' : 'border-surface-300 bg-white/50 hover:border-ringo-300 hover:bg-ringo-50/20'
       }`}>
         <input
@@ -1596,12 +1599,15 @@ function RepeatAiFileInput({
             : (lang === 'en' ? 'Upload receipt' : '領収書をアップロード')}
         </span>
       </div>
+      {/* hidden (not sr-only): opened via ref.click(), never needs focus.
+          sr-only's 1px absolute box can trigger Chromium focus-scroll on
+          picker-open, scrolling overflow:hidden containers off-screen. */}
       <input
         ref={fileInputRef}
         type="file"
         multiple={field.multiple}
         accept="image/jpeg,image/png,image/webp,image/gif"
-        className="sr-only"
+        className="hidden"
         onChange={handleFileChange}
         disabled={uploading}
       />
