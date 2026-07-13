@@ -136,19 +136,18 @@ function PatternEditor({ pattern, slots: initialSlots, onClose, showToast }: {
         />
       )}
 
-      {/* Slide-over panel — right side, page stays bright */}
-      <div className="fixed inset-0 z-50 flex justify-end">
-        {/* Subtle scrim — barely dims, just signals focus */}
-        <div
-          className="absolute inset-0 bg-warmgray-900/20"
-          onClick={onClose}
-        />
+      {/* Centered glass modal — matches DepartmentsPanel's design.
+          Portaled to body: without this, an ancestor .card/.glass using
+          backdrop-filter becomes a containing block for `fixed`, trapping the
+          modal inside the page's scroll instead of the viewport. */}
+      {createPortal(
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div className="absolute inset-0 bg-warmgray-900/40 backdrop-blur-sm" onClick={onClose} />
 
-        {/* Panel */}
-        <div className="relative w-full sm:w-[460px] h-full flex flex-col bg-white/95 backdrop-blur-xl border-l border-warmgray-200/60 shadow-[−8px_0_40px_rgba(60,40,20,0.10)] animate-slide-right">
+        <div className="relative glass rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl animate-scale-in">
 
           {/* Header */}
-          <div className="flex items-center justify-between px-6 py-4 border-b border-warmgray-100">
+          <div className="flex items-center justify-between px-6 py-4 border-b border-white/40 shrink-0">
             <div>
               <p className="text-base font-bold text-warmgray-800">
                 {isCreate ? '新規パターン作成' : 'パターン編集'}
@@ -159,7 +158,7 @@ function PatternEditor({ pattern, slots: initialSlots, onClose, showToast }: {
             </div>
             <button
               onClick={onClose}
-              className="w-8 h-8 rounded-full flex items-center justify-center text-warmgray-400 hover:text-warmgray-700 hover:bg-warmgray-100 transition-colors text-lg leading-none"
+              className="w-8 h-8 rounded-full flex items-center justify-center text-warmgray-400 hover:text-warmgray-700 hover:bg-white/60 transition-colors text-lg leading-none"
             >
               ×
             </button>
@@ -200,8 +199,8 @@ function PatternEditor({ pattern, slots: initialSlots, onClose, showToast }: {
             </div>
           </div>
 
-          {/* Sticky footer */}
-          <div className="px-6 py-4 border-t border-warmgray-100 bg-white/80 flex gap-2">
+          {/* Footer */}
+          <div className="px-6 py-4 border-t border-white/40 flex gap-2 shrink-0">
             <button
               disabled={!name.trim() || saveMutation.isPending}
               onClick={() => saveMutation.mutate()}
@@ -214,7 +213,9 @@ function PatternEditor({ pattern, slots: initialSlots, onClose, showToast }: {
             </button>
           </div>
         </div>
-      </div>
+      </div>,
+      document.body,
+      )}
     </>
   );
 }
@@ -225,7 +226,7 @@ function SlotDeleteConfirm({ usage, onConfirm, onCancel }: {
   onCancel: () => void;
 }) {
   const hasImpact = usage.user_assignments > 0 || usage.pattern_count > 0 || usage.condition_count > 0;
-  return (
+  return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={onCancel} />
       <div className="relative glass rounded-2xl shadow-2xl w-full max-w-sm p-5 space-y-4 animate-scale-in">
@@ -248,7 +249,8 @@ function SlotDeleteConfirm({ usage, onConfirm, onCancel }: {
           <button onClick={onCancel} className="btn-ghost text-warmgray-500">キャンセル</button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

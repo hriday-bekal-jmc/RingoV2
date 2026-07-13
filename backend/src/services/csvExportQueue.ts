@@ -15,6 +15,7 @@
 
 import { Queue } from 'bullmq';
 import { redis, bullConnection } from '../config/redis';
+import type { SettlementDateBasis } from './settlementDateBasis';
 
 export const CSV_EXPORT_QUEUE_NAME = 'csv-export';
 
@@ -40,9 +41,13 @@ export interface CsvExportPayload {
   userId: string;
   /** Specific settlement UUIDs to export (partial/manual selection). */
   ids?: string[];
-  /** Export all records matching date range — ignores `ids`. */
+  /** Export all records matching filter/date range — ignores `ids`. */
   selectAll?: boolean;
-  /** ISO date YYYY-MM-DD — inclusive lower bound on settlement/created date. */
+  /** Status filter applied alongside selectAll — matches the on-screen filter. */
+  filter?: 'ALL' | 'PENDING' | 'DONE';
+  /** Which date the from/to range applies to — matches the on-screen selector. */
+  dateBasis?: SettlementDateBasis;
+  /** ISO date YYYY-MM-DD — inclusive lower bound. */
   dateFrom?: string;
   /** ISO date YYYY-MM-DD — inclusive upper bound. */
   dateTo?: string;

@@ -21,6 +21,118 @@ const ROLES = [
   'SENMU', 'PRESIDENT',
 ];
 
+// ─── Departments panel — rename existing, add new. No delete (FK-referenced
+//     everywhere; not requested). No code field: it's a DB-only unique
+//     identifier the app never reads — server generates it, nobody types it.
+//
+//     Tile grid, not a list — the "add new" tile is always the first tile, so
+//     it never scrolls out of reach no matter how many departments exist.
+
+function DepartmentsPanel({ departments, onClose, showToast }: {
+  departments: Department[];
+  onClose: () => void;
+  showToast: (m: string, t?: 'success' | 'error' | 'info') => void;
+}) {
+  const queryClient = useQueryClient();
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [newName, setNewName] = useState('');
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ['admin', 'departments'] });
+
+  const renameMutation = useMutation({
+    mutationFn: async ({ id, name }: { id: string; name: string }) =>
+      (await apiClient.patch(`/admin/departments/${id}`, { name })).data,
+    onSuccess: () => { invalidate(); setEditingId(null); showToast('部署名を変更しました'); },
+    onError: (err: any) => showToast(`変更失敗: ${err.message}`, 'error'),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async () => (await apiClient.post('/admin/departments', { name: newName.trim() })).data,
+    onSuccess: () => { invalidate(); setNewName(''); showToast('部署を作成しました'); },
+    onError: (err: any) => showToast(`作成失敗: ${err.message}`, 'error'),
+  });
+
+  const startEdit = (d: Department) => { setEditingId(d.id); setEditName(d.name); };
+  const saveEdit = (id: string) => {
+    if (!editName.trim()) return;
+    renameMutation.mutate({ id, name: editName.trim() });
+  };
+  const submitNew = () => { if (newName.trim()) createMutation.mutate(); };
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-warmgray-900/40 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative glass rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl animate-scale-in">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/40 shrink-0">
+          <div>
+            <p className="text-base font-bold text-warmgray-800">部署管理</p>
+            <p className="text-xs text-warmgray-400 mt-0.5">名称変更・新規追加ができます</p>
+          </div>
+          <button onClick={onClose} className="w-8 h-8 rounded-full flex items-center justify-center text-warmgray-400 hover:text-warmgray-700 hover:bg-white/60 transition-colors text-lg leading-none">×</button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-6 py-4">
+          <table className="w-full">
+            <tbody className="divide-y divide-warmgray-100">
+              {/* Add-new row — always first, never requires scrolling to find */}
+              <tr className="bg-ringo-50/30">
+                <td className="py-3 pr-3">
+                  <input
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') submitNew(); }}
+                    placeholder="新しい部署名"
+                    className="input text-sm py-1.5 bg-white/80 w-full"
+                  />
+                </td>
+                <td className="py-3 w-28">
+                  <button
+                    disabled={!newName.trim() || createMutation.isPending}
+                    onClick={submitNew}
+                    className="btn-primary text-xs py-1.5 w-full disabled:opacity-40"
+                  >
+                    {createMutation.isPending ? '作成中...' : '＋ 追加'}
+                  </button>
+                </td>
+              </tr>
+
+              {departments.map((d) => (
+                <tr key={d.id}>
+                  <td className="py-3 pr-3">
+                    {editingId === d.id ? (
+                      <input
+                        autoFocus
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') saveEdit(d.id); if (e.key === 'Escape') setEditingId(null); }}
+                        className="input text-sm py-1.5 w-full"
+                      />
+                    ) : (
+                      <span className="text-sm font-semibold text-warmgray-800">{d.name}</span>
+                    )}
+                  </td>
+                  <td className="py-3 w-28">
+                    {editingId === d.id ? (
+                      <div className="flex gap-2">
+                        <button disabled={renameMutation.isPending} onClick={() => saveEdit(d.id)} className="flex-1 text-xs font-bold text-white bg-ringo-500 hover:bg-ringo-600 rounded-lg py-1.5 disabled:opacity-40">保存</button>
+                        <button onClick={() => setEditingId(null)} className="text-xs text-warmgray-400 hover:text-warmgray-600 px-1">✕</button>
+                      </div>
+                    ) : (
+                      <button onClick={() => startEdit(d)} className="text-xs text-warmgray-400 hover:text-ringo-500 transition-colors">編集</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 // ─── User Edit Modal ──────────────────────────────────────────────────────────
 
 interface UserModalProps {
@@ -468,6 +580,7 @@ export default function UsersTab({ showToast }: {
   } | null>(null);
   const [replaceToId, setReplaceToId] = useState<string>('__null__');
   const [replacing, setReplacing] = useState(false);
+  const [showDeptPanel, setShowDeptPanel] = useState(false);
 
   // Admin reference data — changes rarely (few times/month). Cache aggressively.
   const { data: users = [], isLoading } = useQuery<User[]>({
@@ -572,6 +685,14 @@ export default function UsersTab({ showToast }: {
         />
       )}
 
+      {showDeptPanel && (
+        <DepartmentsPanel
+          departments={departments}
+          onClose={() => setShowDeptPanel(false)}
+          showToast={showToast}
+        />
+      )}
+
       {/* Filters — full-width on mobile, inline on tablet+ */}
       <div className="space-y-3 mb-5">
         <div className="flex flex-wrap items-center gap-2 md:gap-3">
@@ -581,15 +702,28 @@ export default function UsersTab({ showToast }: {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          <CustomSelect
-            className="w-full sm:w-40"
-            options={[
-              { value: '', label: t('admin_filter_all_dept') },
-              ...departments.map((d) => ({ value: d.id, label: d.name })),
-            ]}
-            value={deptFilter}
-            onChange={setDeptFilter}
-          />
+          <div className="flex items-center gap-1 w-full sm:w-auto">
+            <CustomSelect
+              className="w-full sm:w-40"
+              options={[
+                { value: '', label: t('admin_filter_all_dept') },
+                ...departments.map((d) => ({ value: d.id, label: d.name })),
+              ]}
+              value={deptFilter}
+              onChange={setDeptFilter}
+            />
+            <button
+              type="button"
+              onClick={() => setShowDeptPanel(true)}
+              title="部署を管理"
+              className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-warmgray-400 hover:text-ringo-600 hover:bg-white/60 transition-colors"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M10.343 3.94c.09-.542.56-.94 1.11-.94h1.093c.55 0 1.02.398 1.11.94l.149.894c.07.424.384.764.78.93.398.164.855.142 1.205-.108l.737-.527a1.125 1.125 0 011.45.12l.773.774c.39.389.44 1.002.12 1.45l-.527.737c-.25.35-.272.806-.107 1.204.165.397.505.71.93.78l.893.15c.543.09.94.56.94 1.109v1.094c0 .55-.397 1.02-.94 1.11l-.893.149c-.425.07-.765.383-.93.78-.165.398-.143.854.107 1.204l.527.738c.32.447.269 1.06-.12 1.45l-.774.773a1.125 1.125 0 01-1.449.12l-.738-.526c-.35-.25-.806-.272-1.203-.107-.397.165-.71.505-.781.929l-.149.894c-.09.542-.56.94-1.11.94h-1.094c-.55 0-1.019-.398-1.11-.94l-.148-.894c-.071-.424-.384-.764-.781-.93-.398-.164-.854-.142-1.204.108l-.738.527c-.447.32-1.06.269-1.45-.12l-.773-.774a1.125 1.125 0 01-.12-1.45l.527-.737c.25-.35.272-.806.107-1.203-.165-.397-.505-.71-.929-.78l-.894-.15c-.542-.09-.94-.56-.94-1.109v-1.094c0-.55.398-1.02.94-1.11l.894-.149c.424-.07.764-.383.93-.78.165-.398.143-.854-.107-1.204l-.527-.738a1.125 1.125 0 01.12-1.45l.773-.773a1.125 1.125 0 011.45-.12l.737.527c.35.25.807.272 1.204.107.397-.165.71-.505.78-.929l.15-.894z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+            </button>
+          </div>
           <CustomSelect
             className="w-full sm:w-36"
             options={[

@@ -1,15 +1,17 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useState, useEffect, useMemo } from 'react';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
 import DynamicForm from '../components/forms/DynamicForm';
 import TransportationForm from '../components/forms/TransportationForm';
+import type { TransportFormData } from '../components/forms/TransportationForm';
 import { useLang } from '../context/LanguageContext';
 import CustomSelect from '../components/forms/CustomSelect';
 import RouteTimeline from '../components/common/RouteTimeline';
 import Toast, { useToast } from '../components/common/Toast';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
+import { sanitizeCopiedFormData, sanitizeCopiedTransportData } from '../utils/copyApplication';
 
 interface RouteStep {
   step_order: number;
@@ -38,6 +40,8 @@ interface RoutePreview {
 
 export default function NewApplication() {
   const { templateCode } = useParams<{ templateCode: string }>();
+  const [searchParams] = useSearchParams();
+  const copyFromId = searchParams.get('copyFrom');
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { t, lang } = useLang();
@@ -59,6 +63,33 @@ export default function NewApplication() {
   });
 
   const showTemplateLoader = useDelayedLoading(templateLoading);
+
+  // "Copy as new" — source application, reused via the same authz-gated
+  // detail endpoint. Sanitized against the CURRENT schema below (never the
+  // source's own — fields removed since then are simply dropped).
+  const { data: copySource, isLoading: copySourceLoading } = useQuery({
+    queryKey: ['application', copyFromId],
+    queryFn: async () => (await apiClient.get(`/applications/${copyFromId}`)).data,
+    enabled: !!copyFromId,
+    staleTime: 60_000,
+  });
+
+  // Matches DynamicForm's own activeSchema selection (isSettlementPhase below)
+  // so copied field names line up with what actually renders.
+  const copyInitialValues = useMemo(() => {
+    if (!copySource || !template || template.component_type === 'transportation') return undefined;
+    const schema = template.pattern_id === 2 ? template.settlement_schema : template.schema_definition;
+    return sanitizeCopiedFormData(schema?.fields ?? [], copySource.form_data ?? {});
+  }, [copySource, template]);
+
+  const copyTransportDefaults = useMemo((): Partial<TransportFormData> | undefined => {
+    if (!copySource || !template || template.component_type !== 'transportation') return undefined;
+    return sanitizeCopiedTransportData((copySource.form_data ?? {}) as TransportFormData);
+  }, [copySource, template]);
+
+  // Transportation's defaultValues is read once at mount (no reactive reset like
+  // DynamicForm's initialValues) — hold rendering until the copy source is ready.
+  const waitingForCopySource = !!copyFromId && copySourceLoading;
 
   // Reset selected pattern when template changes
   useEffect(() => { setSelectedPatternId(''); }, [template?.id]);
@@ -122,6 +153,16 @@ export default function NewApplication() {
           </svg>
           {lang === 'en' ? 'Back' : '戻る'}
         </button>
+
+        {/* Copy-source chip — traceability back to the application this was copied from */}
+        {copyFromId && copySource && (
+          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-50 border border-sky-200/60 text-sky-700 text-xs font-semibold animate-fade-up">
+            <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
+            </svg>
+            {lang === 'en' ? 'Copied from' : 'コピー元'}: <span className="font-mono">{copySource.application_number ?? copySource.id.slice(0, 8)}</span>
+          </div>
+        )}
 
         {/* Loading / Error — delayed so a fast template fetch shows no flash */}
         {showTemplateLoader && (
@@ -260,12 +301,15 @@ export default function NewApplication() {
           </div>
         )}
 
-        {template && template.component_type === 'transportation' && (
+        {/* TransportationForm reads defaultValues once at mount (no reactive
+            reset) — hold off rendering until the copy source has arrived. */}
+        {template && template.component_type === 'transportation' && !waitingForCopySource && (
           <TransportationForm
             template={template}
             onSubmit={handleFormSubmit}
             onDraft={handleDraft}
             disabled={routePreview?.department_has_route === false}
+            defaultValues={copyTransportDefaults}
           />
         )}
         {template && template.component_type !== 'transportation' && (
@@ -276,6 +320,7 @@ export default function NewApplication() {
             // pattern_id=2 → settlement-only form. Renders schema fields w/ "Settlement" header label.
             isSettlementPhase={template.pattern_id === 2}
             disabled={routePreview?.department_has_route === false}
+            initialValues={copyInitialValues}
           />
         )}
       </div>

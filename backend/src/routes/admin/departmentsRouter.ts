@@ -1,16 +1,24 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import { query } from '../../config/db';
 import { getJsonCache, setJsonCache } from '../../services/cache';
 import { validateBody } from '../../middlewares/validate';
 import {
   ADMIN_REF_CACHE_TTL_SEC,
   adminRefCacheKey,
+  invalidateAdminReferenceCache,
 } from '../../services/adminReferenceCache';
-import { upsertDeptSlotsSchema, type UpsertDeptSlotsBody } from '../../schemas/adminSchemas';
+import {
+  upsertDeptSlotsSchema, type UpsertDeptSlotsBody,
+  createDepartmentSchema, type CreateDepartmentBody,
+  updateDepartmentSchema, type UpdateDepartmentBody,
+} from '../../schemas/adminSchemas';
 
 const router = Router();
 
 // ─── Departments ──────────────────────────────────────────────────────────────
+// Rename + create only — no delete (departments are FK-referenced everywhere;
+// deletion needs a member-migration step nobody has asked for. Not built.)
 
 router.get('/departments', async (_req: Request, res: Response): Promise<void> => {
   try {
@@ -23,6 +31,58 @@ router.get('/departments', async (_req: Request, res: Response): Promise<void> =
     res.json(result.rows);
   } catch (err) {
     res.status(500).json({ error: '部署一覧の取得に失敗しました' });
+  }
+});
+
+// Opaque internal identifier — DB requires it (NOT NULL, UNIQUE) but nothing
+// in the app reads its value. Admins never type it, so a Japanese-only office
+// is never asked to invent an English code for a label nobody uses.
+function generateDeptCode(): string {
+  return `D${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+}
+
+router.post('/departments', validateBody(createDepartmentSchema), async (req: Request, res: Response): Promise<void> => {
+  const { name } = req.body as CreateDepartmentBody;
+  try {
+    const result = await query(
+      `INSERT INTO departments (name, code) VALUES ($1, $2) RETURNING id, name, code`,
+      [name, generateDeptCode()],
+    );
+    await query(
+      `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, 'DEPARTMENT_CREATE', 'department', $2, $3::jsonb)`,
+      [req.user!.id, result.rows[0].id, JSON.stringify({ name })],
+    );
+    void invalidateAdminReferenceCache('departments');
+    res.status(201).json(result.rows[0]);
+  } catch (err: unknown) {
+    const e = err as { code?: string; constraint?: string };
+    if (e.code === '23505') { res.status(409).json({ error: 'この部署名は既に使用されています' }); return; }
+    console.error('[admin] department create failed:', err);
+    res.status(500).json({ error: '部署の作成に失敗しました' });
+  }
+});
+
+router.patch('/departments/:id', validateBody(updateDepartmentSchema), async (req: Request, res: Response): Promise<void> => {
+  const { name } = req.body as UpdateDepartmentBody;
+  try {
+    const result = await query(
+      `UPDATE departments SET name = $1 WHERE id = $2 RETURNING id, name, code`,
+      [name, req.params.id],
+    );
+    if (result.rows.length === 0) { res.status(404).json({ error: '部署が見つかりません' }); return; }
+    await query(
+      `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, 'DEPARTMENT_UPDATE', 'department', $2, $3::jsonb)`,
+      [req.user!.id, req.params.id, JSON.stringify({ name })],
+    );
+    void invalidateAdminReferenceCache('departments');
+    res.json(result.rows[0]);
+  } catch (err: unknown) {
+    const e = err as { code?: string };
+    if (e.code === '23505') { res.status(409).json({ error: 'この部署名は既に使用されています' }); return; }
+    console.error('[admin] department update failed:', err);
+    res.status(500).json({ error: '部署の更新に失敗しました' });
   }
 });
 

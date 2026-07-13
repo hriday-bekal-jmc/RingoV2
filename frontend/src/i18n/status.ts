@@ -5,7 +5,9 @@ const status = {
     status_approved:        '稟議承認済',
     status_rejected:        '却下',
     status_returned:        '差し戻し',
-    status_pending_settle:  '未精算',
+    // NOT 未精算 — that name belongs to the "awaiting settlement input" bucket
+    // (APPROVED apps). This status = settlement submitted, now in approval.
+    status_pending_settle:  '精算承認待ち',
     status_settle_approved: '精算承認済',
     status_completed:       '完了',
     status_cancelled:       'キャンセル',

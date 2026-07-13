@@ -62,7 +62,9 @@ const STATUS_CLS: Record<string, string> = {
   CANCELLED:          'badge-draft',
 };
 
-const ALL_STATUS_KEYS = ['ALL', 'DRAFT', 'PENDING_APPROVAL', 'RETURNED', 'PENDING_SETTLEMENT', 'SETTLEMENT_APPROVED', 'COMPLETED'];
+// UNSETTLED = virtual bucket matching the dashboard's 未精算 drawer:
+// APPROVED (awaiting settlement input) + settlement-phase returns.
+const ALL_STATUS_KEYS = ['ALL', 'DRAFT', 'PENDING_APPROVAL', 'RETURNED', 'UNSETTLED', 'PENDING_SETTLEMENT', 'SETTLEMENT_APPROVED', 'COMPLETED'];
 
 export default function History() {
   const [searchParams] = useSearchParams();
@@ -165,11 +167,14 @@ export default function History() {
 
   const applications = data?.pages.flatMap(p => p.items) ?? [];
   // Client-side filter — no re-fetch on tab switch.
-  // Settlement-phase returns (status RETURNED + settlement_returned) belong in the
-  // PENDING_SETTLEMENT bucket (edit & resend), NOT the ringi返し戻し bucket.
+  // Settlement-phase returns (status RETURNED + settlement_returned) belong
+  // ONLY in the UNSETTLED bucket (edit & resend) — not ringi返し戻し, and not
+  // 精算承認待ち (that means "submitted, awaiting approval", which a returned
+  // settlement is not — it needs the user to fix and resend first).
   const matchesFilter = (a: Application, f: string): boolean => {
     if (f === 'ALL') return true;
-    if (f === 'PENDING_SETTLEMENT') return a.status === 'PENDING_SETTLEMENT' || !!a.settlement_returned;
+    if (f === 'UNSETTLED')          return a.status === 'APPROVED' || !!a.settlement_returned; // mirrors server UNSETTLED
+    if (f === 'PENDING_SETTLEMENT') return a.status === 'PENDING_SETTLEMENT' && !a.settlement_returned;
     if (f === 'RETURNED')           return a.status === 'RETURNED' && !a.settlement_returned;
     return a.status === f;
   };
@@ -350,7 +355,9 @@ export default function History() {
               </span>
               {ALL_STATUS_KEYS.map((s) => {
                 const isActive = statusFilter === s;
-                const label = s === 'ALL' ? (lang === 'en' ? 'All' : 'すべて') : (STATUS_LABEL[s] ?? s);
+                const label = s === 'ALL' ? (lang === 'en' ? 'All' : 'すべて')
+                  : s === 'UNSETTLED' ? (lang === 'en' ? 'Awaiting Settlement' : '未精算')
+                  : (STATUS_LABEL[s] ?? s);
                 return (
                   <button key={s} onClick={() => setStatusFilter(s)}
                     className={`px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-semibold transition-all duration-150
@@ -599,6 +606,14 @@ export default function History() {
                           onClick={(e) => { e.stopPropagation(); navigate(`/applications/${app.id}`); }}
                         >
                           ↩ {t('btn_correct_resend')}
+                        </button>
+                      )}
+                      {app.status === 'COMPLETED' && app.template_code && (
+                        <button
+                          className="btn-outline text-xs px-3 py-1.5 rounded-lg"
+                          onClick={(e) => { e.stopPropagation(); navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`); }}
+                        >
+                          {lang === 'en' ? 'Copy as new' : 'コピーして作成'}
                         </button>
                       )}
                     </div>

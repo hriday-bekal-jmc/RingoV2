@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useScrollEnd } from '../hooks/useScrollEnd';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
 import RingoLoader from '../components/common/RingoLoader';
@@ -428,17 +428,36 @@ export default function Accounting() {
   const { t, lang } = useLang();
   const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
 
-  const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'DONE'>('ALL');
-  const [selected, setSelected] = useState<Set<string>>(new Set());
-  // selectAllServer = user confirmed "select ALL server records" for current filters.
-  // Bypasses loaded-only limitation — CSV export sends filter params instead of IDs.
-  const [selectAllServer, setSelectAllServer] = useState(false);
-
-  // ── Date filters (server-side — changes queryKey → fresh fetch) ──────────────
+  // ── Filter state — synced to URL so the view is bookmarkable/shareable and
+  //    survives a refresh (industry standard for admin/reporting screens).
   type DatePreset = 'ALL' | 'THIS_MONTH' | 'LAST_MONTH' | 'CUSTOM';
-  const [datePreset, setDatePreset] = useState<DatePreset>('ALL');
-  const [customFrom, setCustomFrom] = useState('');
-  const [customTo,   setCustomTo]   = useState('');
+  type DateBasis  = 'submitted' | 'approved' | 'transfer';
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'DONE'>(
+    (searchParams.get('status') as 'ALL' | 'PENDING' | 'DONE' | null) ?? 'PENDING', // default: 精算中
+  );
+  const [dateBasis, setDateBasis] = useState<DateBasis>(
+    (searchParams.get('basis') as DateBasis | null) ?? 'submitted',
+  );
+  const [datePreset, setDatePreset] = useState<DatePreset>(
+    (searchParams.get('period') as DatePreset | null) ?? 'ALL',
+  );
+  const [customFrom, setCustomFrom] = useState(searchParams.get('from') ?? '');
+  const [customTo,   setCustomTo]   = useState(searchParams.get('to')   ?? '');
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+
+  // Keep the URL in sync (replace, not push — filter tweaks shouldn't spam history).
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (filter !== 'PENDING') next.set('status', filter);
+    if (dateBasis !== 'submitted') next.set('basis', dateBasis);
+    if (datePreset !== 'ALL') next.set('period', datePreset);
+    if (datePreset === 'CUSTOM' && customFrom) next.set('from', customFrom);
+    if (datePreset === 'CUSTOM' && customTo)   next.set('to', customTo);
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filter, dateBasis, datePreset, customFrom, customTo]);
 
   const { apiDateFrom, apiDateTo } = useMemo(() => {
     const now  = new Date();
@@ -469,12 +488,12 @@ export default function Accounting() {
     isFetchingNextPage,
     isLoading,
     isFetching,
-  } = useInfiniteQuery<{ items: Settlement[]; hasMore: boolean; offset: number; nextCursor?: string | null }>({
-    // Include date params in key — date filter change triggers fresh server fetch.
-    // Status filter (ALL/PENDING/DONE) is still client-side on already-loaded pages.
-    queryKey: ['accountingSettlements', apiDateFrom, apiDateTo],
+  } = useInfiniteQuery<{ items: Settlement[]; hasMore: boolean; offset: number; total: number | null; nextCursor?: string | null }>({
+    // Status + date basis are now server-side filters — CSV export must match
+    // exactly what's on screen, so both need to change the query, not just display.
+    queryKey: ['accountingSettlements', filter, dateBasis, apiDateFrom, apiDateTo],
     queryFn: async ({ pageParam = null }) => {
-      const params = new URLSearchParams({ filter: 'ALL', limit: String(PAGE) });
+      const params = new URLSearchParams({ filter, date_basis: dateBasis, limit: String(PAGE) });
       if (apiDateFrom) params.set('date_from', apiDateFrom);
       if (apiDateTo)   params.set('date_to',   apiDateTo);
       if (pageParam)   params.set('cursor',     encodeURIComponent(String(pageParam)));
@@ -489,28 +508,13 @@ export default function Accounting() {
 
   const showLoader = useDelayedLoading(isLoading);
 
-  const allItems = data?.pages.flatMap(p => p.items) ?? [];
-  // Client-side filter — no re-fetch on tab switch
-  // PENDING = settlement workflow approved, awaiting soumu transfer_date + proof + close
-  // DONE    = fully completed by accounting
-  // ALL     = all settlement-phase applications (including in-approval ones)
-  const filtered = filter === 'ALL' ? allItems
-    : filter === 'PENDING' ? allItems.filter(s => s.app_status === 'SETTLEMENT_APPROVED')
-    : allItems.filter(s => s.app_status === 'COMPLETED');
-
-  const MIN_VISIBLE = 8;
-  useEffect(() => {
-    if (filter === 'ALL') return;
-    if (filtered.length >= MIN_VISIBLE) return;
-    if (!hasNextPage || isFetchingNextPage) return;
-    fetchNextPage();
-  }, [filtered.length, hasNextPage, isFetchingNextPage, filter, fetchNextPage]);
+  const filtered = data?.pages.flatMap(p => p.items) ?? [];
+  const totalCount = data?.pages[0]?.total ?? filtered.length;
 
   // Reset selection whenever active filters change (data set changes → old selection stale)
   useEffect(() => {
-    setSelectAllServer(false);
     setSelected(new Set());
-  }, [apiDateFrom, apiDateTo, filter]);
+  }, [apiDateFrom, apiDateTo, filter, dateBasis]);
 
   const sentinelRef = useScrollEnd(
     useCallback(() => { if (hasNextPage && !isFetchingNextPage) fetchNextPage(); }, [hasNextPage, isFetchingNextPage, fetchNextPage]),
@@ -527,11 +531,7 @@ export default function Accounting() {
   };
 
   const toggleAll = () => {
-    if (selectAllServer) {
-      // Deselect everything
-      setSelectAllServer(false);
-      setSelected(new Set());
-    } else if (selected.size === filtered.length && filtered.length > 0) {
+    if (selected.size === filtered.length && filtered.length > 0) {
       setSelected(new Set());
     } else {
       setSelected(new Set(filtered.map((s) => s.settlement_id)));
@@ -543,6 +543,10 @@ export default function Accounting() {
   //   2. Poll GET /:jobId every 1.5s until status=ready (or failed)
   //   3. Trigger browser download via hidden anchor on /download URL
   // Avoids blocking the UI, avoids OOM on big exports.
+  //
+  // Nothing manually checked → export the FULL current filtered view (status +
+  // date basis/range), not just loaded rows — matches "フィルタをかけた状態の
+  //一覧で出力する". Checked rows always take precedence (explicit selection).
   const [csvBusy, setCsvBusy] = useState(false);
 
   const downloadCSV = async () => {
@@ -550,14 +554,15 @@ export default function Accounting() {
     setCsvBusy(true);
 
     try {
-      // selectAllServer = export all matching current date filter (bypass loaded-only limit)
       const body: Record<string, unknown> = {};
-      if (selectAllServer) {
+      if (selected.size > 0) {
+        body.ids = [...selected];
+      } else {
         body.selectAll = true;
+        body.filter    = filter;
+        body.dateBasis = dateBasis;
         if (apiDateFrom) body.dateFrom = apiDateFrom;
         if (apiDateTo)   body.dateTo   = apiDateTo;
-      } else if (selected.size > 0) {
-        body.ids = [...selected];
       }
       const enq = await apiClient.post('/accounting/settlements/csv/export', body);
       const jobId = enq.data?.jobId as string;
@@ -619,16 +624,38 @@ export default function Accounting() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
             </svg>
             {t('accounting_export_csv')}
-            {selectAllServer
-              ? ` (${lang === 'en' ? 'All in period' : '期間内全件'})`
-              : selected.size > 0
+            {selected.size > 0
               ? ` (${t('accounting_export_selected')} ${selected.size})`
-              : ` (${t('accounting_export_all')})`}
+              : ` (${totalCount})`}
           </button>
         </div>
 
         {/* Filter bar */}
         <div className="animate-fade-up space-y-3">
+
+          {/* Row 0: date basis — which date the period below applies to */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mr-1 shrink-0">
+              {lang === 'en' ? 'Date basis' : '日付基準'}
+            </span>
+            {([
+              { v: 'submitted', ja: '精算提出日', en: 'Submitted' },
+              { v: 'approved',  ja: '最終承認日', en: 'Last approved' },
+              { v: 'transfer',  ja: '振込日',     en: 'Transfer date' },
+            ] as { v: DateBasis; ja: string; en: string }[]).map(({ v, ja, en }) => (
+              <button
+                key={v}
+                onClick={() => setDateBasis(v)}
+                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all duration-150 ${
+                  dateBasis === v
+                    ? 'bg-teal-600 text-white shadow-sm'
+                    : 'bg-white/60 text-warmgray-500 hover:bg-white/90 border border-white/80 backdrop-blur-sm'
+                }`}
+              >
+                {lang === 'en' ? en : ja}
+              </button>
+            ))}
+          </div>
 
           {/* Row 1: date presets + custom range */}
           <div className="flex flex-wrap items-center gap-2">
@@ -726,41 +753,23 @@ export default function Accounting() {
           </div>
         </div>
 
-        {/* Select-all-server banners — shown above table when relevant */}
-        {!selectAllServer && !isLoading && hasNextPage && selected.size === filtered.length && filtered.length > 0 && (
+        {/* All loaded rows checked but more exist on server — CSV with a manual
+            selection only exports checked rows, so clarify how to get everything. */}
+        {!isLoading && hasNextPage && selected.size === filtered.length && filtered.length > 0 && (
           <div className="animate-fade-up flex items-center gap-3 px-4 py-3 rounded-2xl bg-blue-50/90 border border-blue-200/60 text-blue-700 text-xs font-semibold shadow-sm">
             <svg className="w-4 h-4 shrink-0 text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
             <span>
               {lang === 'en'
-                ? `${filtered.length} loaded records selected — more exist on server.`
-                : `読み込み済み${filtered.length}件を選択中。まだ未読み込みの件があります。`}
+                ? `${filtered.length} of ${totalCount} loaded and selected — export will only include these.`
+                : `${totalCount}件中${filtered.length}件を読み込み・選択中 — このままだと選択分のみ出力されます。`}
             </span>
             <button
-              onClick={() => setSelectAllServer(true)}
+              onClick={() => setSelected(new Set())}
               className="ml-auto whitespace-nowrap underline underline-offset-2 hover:text-blue-900 transition-colors"
             >
-              {lang === 'en' ? 'Select ALL in this period →' : 'この期間の全件を選択 →'}
-            </button>
-          </div>
-        )}
-        {selectAllServer && (
-          <div className="animate-fade-up flex items-center gap-3 px-4 py-3 rounded-2xl bg-blue-600/90 border border-blue-700/60 text-white text-xs font-semibold shadow-sm">
-            <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-            </svg>
-            <span>
-              {lang === 'en'
-                ? `All records in this period selected (including unloaded)`
-                : 'この期間の全件を選択中（未読み込み含む）'}
-              {apiDateFrom && apiDateTo ? ` — ${apiDateFrom} – ${apiDateTo}` : ''}
-            </span>
-            <button
-              onClick={() => { setSelectAllServer(false); setSelected(new Set()); }}
-              className="ml-auto whitespace-nowrap opacity-80 hover:opacity-100 underline underline-offset-2 transition-opacity"
-            >
-              {lang === 'en' ? '✕ Clear' : '✕ 解除'}
+              {lang === 'en' ? `Clear to export all ${totalCount} →` : `解除して全${totalCount}件を出力 →`}
             </button>
           </div>
         )}
@@ -834,9 +843,9 @@ export default function Accounting() {
                   <th className="w-8">
                     <input
                       type="checkbox"
-                      checked={selectAllServer || (selected.size === filtered.length && filtered.length > 0)}
+                      checked={selected.size === filtered.length && filtered.length > 0}
                       ref={(el) => {
-                        if (el) el.indeterminate = !selectAllServer && selected.size > 0 && selected.size < filtered.length;
+                        if (el) el.indeterminate = selected.size > 0 && selected.size < filtered.length;
                       }}
                       onChange={toggleAll}
                       className="rounded"

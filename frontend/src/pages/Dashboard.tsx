@@ -547,7 +547,7 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
         REJECTED: 'Rejected', RETURNED: 'Returned', PENDING_SETTLEMENT: 'Pending Settlement',
         SETTLEMENT_APPROVED: 'Settlement Approved', COMPLETED: 'Completed', CANCELLED: 'Cancelled' }
     : { DRAFT: '下書き', PENDING_APPROVAL: '承認待ち', APPROVED: '承認済み',
-        REJECTED: '却下', RETURNED: '差し戻し', PENDING_SETTLEMENT: '未精算',
+        REJECTED: '却下', RETURNED: '差し戻し', PENDING_SETTLEMENT: '精算承認待ち',
         SETTLEMENT_APPROVED: '精算承認済み', COMPLETED: '完了', CANCELLED: 'キャンセル' };
 
   // Filter chips — clicking with no search text navigates directly to filtered history
@@ -557,7 +557,7 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
         { key: 'DRAFT',            label: 'Draft',     cls: 'badge-draft'    },
         { key: 'RETURNED',         label: 'Returned',  cls: 'badge-returned' },
         { key: 'APPROVED',         label: 'Approved',  cls: 'badge-approved' },
-        { key: 'PENDING_SETTLEMENT', label: 'Unsettled', cls: 'badge-mustard' },
+        { key: 'PENDING_SETTLEMENT', label: 'In Settlement', cls: 'badge-mustard' },
         { key: 'COMPLETED',        label: 'Done',      cls: 'badge-approved' },
       ]
     : [
@@ -565,7 +565,7 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
         { key: 'DRAFT',            label: '下書き',    cls: 'badge-draft'    },
         { key: 'RETURNED',         label: '差し戻し',  cls: 'badge-returned' },
         { key: 'APPROVED',         label: '承認済み',  cls: 'badge-approved' },
-        { key: 'PENDING_SETTLEMENT', label: '未精算',  cls: 'badge-mustard'  },
+        { key: 'PENDING_SETTLEMENT', label: '精算承認待ち',  cls: 'badge-mustard'  },
         { key: 'COMPLETED',        label: '完了',      cls: 'badge-approved' },
       ];
 

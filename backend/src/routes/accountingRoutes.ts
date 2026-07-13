@@ -11,6 +11,7 @@ import { invalidateDashboardCache } from '../services/dashboardCache';
 import { addCsvExportJob, getCsvExportMeta } from '../services/csvExportQueue';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../services/pagination';
 import { pickAmount, resolveFinalAmount, type FormSchema } from '../services/settlementAmount';
+import { parseDateBasis, dateBasisExpr } from '../services/settlementDateBasis';
 import { notifyApplicationEvent } from '../services/notificationService';
 import type pg from 'pg';
 
@@ -33,6 +34,8 @@ const yen = (n: number): string => Math.round(n).toLocaleString('ja-JP');
 const CsvExportSchema = z.object({
   ids:       z.array(z.string().uuid()).optional(),
   selectAll: z.boolean().optional(),
+  filter:    z.enum(['ALL', 'PENDING', 'DONE']).optional(),
+  dateBasis: z.enum(['submitted', 'approved', 'transfer']).optional(),
   dateFrom:  z.string().optional(),
   dateTo:    z.string().optional(),
 });
@@ -64,18 +67,42 @@ router.use(requireAccounting);
 
 
 // ── GET /accounting/settlements  (paginated, server-side filter)
-// ?filter=ALL|PENDING|DONE  &date_from=YYYY-MM-DD  &date_to=YYYY-MM-DD  &limit=25
-// date_from/date_to filter on COALESCE(a.settlement_submitted_at, s.created_at)
-// to match the date shown in the UI.
+// ?filter=ALL|PENDING|DONE  &date_from=YYYY-MM-DD  &date_to=YYYY-MM-DD
+// &date_basis=submitted|approved|transfer  &limit=25
+// date_basis selects which date the from/to range applies to — 精算提出日
+// (default), 最終承認日, or 振込日. See settlementDateBasis.ts.
 const SETTLE_PAGE_SIZE = 25;
 router.get('/settlements', async (req: Request, res: Response): Promise<void> => {
-  const filter   = ((req.query.filter as string | undefined) ?? 'ALL').toUpperCase();
-  const dateFrom = (req.query.date_from as string | undefined) || null;
-  const dateTo   = (req.query.date_to   as string | undefined) || null;
-  const limit    = parsePageLimit(req.query.limit, SETTLE_PAGE_SIZE, 100);
-  const offset   = Math.max(Number(req.query.offset ?? 0), 0);
-  const cursor   = decodeCursor(req.query.cursor);
+  const filter    = ((req.query.filter as string | undefined) ?? 'ALL').toUpperCase();
+  const dateBasis = parseDateBasis(req.query.date_basis);
+  const dateExpr  = dateBasisExpr(dateBasis);
+  const dateFrom  = (req.query.date_from as string | undefined) || null;
+  const dateTo    = (req.query.date_to   as string | undefined) || null;
+  const limit     = parsePageLimit(req.query.limit, SETTLE_PAGE_SIZE, 100);
+  const offset    = Math.max(Number(req.query.offset ?? 0), 0);
+  const cursor    = decodeCursor(req.query.cursor);
   try {
+    // Total matching count — powers the export-count chip. The frontend only
+    // ever reads it off page 0 (queryKey changes on any filter edit, so page 0
+    // is always refetched fresh) — skip the COUNT entirely on cursor-paginated
+    // "load more" scroll requests, where the answer would just be discarded.
+    let total: number | null = null;
+    if (!cursor) {
+      const countResult = await query(
+        `SELECT COUNT(*)::int AS total
+         FROM settlements s
+         JOIN applications a ON a.id = s.application_id
+         WHERE (($1 = 'ALL'     AND a.status IN ('SETTLEMENT_APPROVED', 'COMPLETED'))
+            OR ($1 = 'PENDING' AND a.status = 'SETTLEMENT_APPROVED')
+            OR ($1 = 'DONE'    AND a.status = 'COMPLETED'))
+           AND a.archived_at IS NULL
+           AND ($2::date IS NULL OR ${dateExpr}::date >= $2::date)
+           AND ($3::date IS NULL OR ${dateExpr}::date <= $3::date)`,
+        [filter, dateFrom, dateTo],
+      );
+      total = countResult.rows[0].total as number;
+    }
+
     const result = await query(
       `SELECT
          s.id            AS settlement_id,
@@ -125,9 +152,9 @@ router.get('/settlements', async (req: Request, res: Response): Promise<void> =>
           OR ($1 = 'PENDING' AND a.status = 'SETTLEMENT_APPROVED')
           OR ($1 = 'DONE'    AND a.status = 'COMPLETED'))
          AND a.archived_at IS NULL
-         -- date range filter on display date (settlement submitted or settlement created)
-         AND ($6::date IS NULL OR COALESCE(a.settlement_submitted_at, s.created_at)::date >= $6::date)
-         AND ($7::date IS NULL OR COALESCE(a.settlement_submitted_at, s.created_at)::date <= $7::date)
+         -- date range filter on the selected basis (submitted / approved / transfer)
+         AND ($6::date IS NULL OR ${dateExpr}::date >= $6::date)
+         AND ($7::date IS NULL OR ${dateExpr}::date <= $7::date)
          AND (
            $2::timestamptz IS NULL
            OR (s.created_at, s.id) < ($2::timestamptz, $3::uuid)
@@ -173,6 +200,7 @@ router.get('/settlements', async (req: Request, res: Response): Promise<void> =>
       items,
       hasMore,
       offset,
+      total,
       nextCursor: hasMore
         ? encodeCursor({ created_at: rows[rows.length - 1].created_at, id: rows[rows.length - 1].settlement_id })
         : null,
@@ -459,12 +487,14 @@ router.post('/settlements/:id/close', async (req: Request, res: Response): Promi
 router.post('/settlements/csv/export', async (req: Request, res: Response): Promise<void> => {
   const parsed = CsvExportSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }); return; }
-  const { ids, selectAll, dateFrom, dateTo } = parsed.data;
+  const { ids, selectAll, filter, dateBasis, dateFrom, dateTo } = parsed.data;
   try {
     const jobId = await addCsvExportJob({
       userId:    req.user!.id,
       ids:       Array.isArray(ids) && ids.length > 0 ? ids : undefined,
       selectAll: selectAll === true,
+      filter:    filter ?? 'ALL',
+      dateBasis: dateBasis ?? 'submitted',
       dateFrom:  typeof dateFrom === 'string' && dateFrom ? dateFrom : undefined,
       dateTo:    typeof dateTo   === 'string' && dateTo   ? dateTo   : undefined,
     });

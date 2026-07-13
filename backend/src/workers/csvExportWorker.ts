@@ -31,6 +31,7 @@ import {
 } from '../services/csvExportQueue';
 import { withTransaction } from '../config/db';
 import { insertOutboxEvent } from '../services/eventOutbox';
+import { parseDateBasis, dateBasisExpr } from '../services/settlementDateBasis';
 
 // ── Output directory ─────────────────────────────────────────────────────────
 const EXPORTS_DIR = path.join(__dirname, '../../exports');
@@ -84,7 +85,9 @@ async function readBatch(cursor: CursorClient): Promise<Record<string, unknown>[
 // ── Job processor ────────────────────────────────────────────────────────────
 async function processCsvExport(job: Job<CsvExportPayload>): Promise<{ filename: string; rowCount: number }> {
   const jobId = job.id!;
-  const { userId, ids, selectAll, dateFrom, dateTo } = job.data;
+  const { userId, ids, selectAll, filter, dateFrom, dateTo } = job.data;
+  const dateBasis = parseDateBasis(job.data.dateBasis);
+  const dateExpr  = dateBasisExpr(dateBasis);
 
   await setCsvExportMeta(jobId, { status: 'processing' });
 
@@ -124,18 +127,25 @@ async function processCsvExport(job: Job<CsvExportPayload>): Promise<{ filename:
         JOIN users u           ON u.id = a.applicant_id
         LEFT JOIN departments d ON d.id = u.department_id`;
 
+    // Same status mapping as GET /accounting/settlements — keeps CSV exports
+    // an exact match for whatever the on-screen 状態 pill shows.
+    const STATUS_CLAUSE: Record<string, string> = {
+      ALL:     `a.status IN ('SETTLEMENT_APPROVED', 'COMPLETED')`,
+      PENDING: `a.status = 'SETTLEMENT_APPROVED'`,
+      DONE:    `a.status = 'COMPLETED'`,
+    };
+    const statusClause = STATUS_CLAUSE[filter ?? 'ALL'] ?? STATUS_CLAUSE.ALL;
+
     if (ids && ids.length > 0) {
       // Specific IDs — manual row selection
       sql    = `${SELECT_COLS} WHERE s.id = ANY($1::uuid[]) ORDER BY s.created_at DESC`;
       params = [ids];
-    } else if (selectAll && (dateFrom || dateTo)) {
-      // "Select all in period" — date-filtered export (no specific IDs)
-      // Only export accounting-ready rows: SETTLEMENT_APPROVED or COMPLETED.
-      // Filter matches the display date shown in the UI: settlement_submitted_at ?? s.created_at
+    } else if (selectAll) {
+      // Filtered export — status + date basis/range, matching the on-screen filter exactly.
       sql = `${SELECT_COLS}
-        WHERE ($1::date IS NULL OR COALESCE(a.settlement_submitted_at, s.created_at)::date >= $1::date)
-          AND ($2::date IS NULL OR COALESCE(a.settlement_submitted_at, s.created_at)::date <= $2::date)
-          AND a.status IN ('SETTLEMENT_APPROVED', 'COMPLETED')
+        WHERE ($1::date IS NULL OR ${dateExpr}::date >= $1::date)
+          AND ($2::date IS NULL OR ${dateExpr}::date <= $2::date)
+          AND ${statusClause}
           AND a.archived_at IS NULL
         ORDER BY s.created_at DESC`;
       params = [dateFrom ?? null, dateTo ?? null];

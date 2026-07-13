@@ -65,6 +65,19 @@ export const replaceApproverSchema = z.object({
 });
 export type ReplaceApproverBody = z.infer<typeof replaceApproverSchema>;
 
+// code is DB-required (NOT NULL, UNIQUE) but has no meaning anywhere in the
+// app — not shown, not exported, not synced externally. Admins never type it;
+// the server generates one. Rename only ever touches `name`.
+export const createDepartmentSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+});
+export type CreateDepartmentBody = z.infer<typeof createDepartmentSchema>;
+
+export const updateDepartmentSchema = z.object({
+  name: z.string().trim().min(1).max(100),
+});
+export type UpdateDepartmentBody = z.infer<typeof updateDepartmentSchema>;
+
 export const upsertDeptSlotsSchema = z.object({
   slots: z.array(z.object({
     slot_id:     z.string().uuid(),

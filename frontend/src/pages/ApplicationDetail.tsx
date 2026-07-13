@@ -39,6 +39,7 @@ interface ApplicationDetail {
   id: string;
   application_number: string | null;
   template_id: string;
+  template_code?: string;
   template_name: string;
   applicant_name: string;
   applicant_avatar?: string | null;
@@ -861,6 +862,18 @@ export default function ApplicationDetail() {
                 </div>
               </div>
               <div className="flex items-center gap-2.5 shrink-0">
+                {/* Copy as new — COMPLETED apps use the History row action instead */}
+                {app.status !== 'COMPLETED' && app.template_code && (
+                  <button
+                    onClick={() => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/60 border border-white/80 text-warmgray-600 hover:bg-white/90 hover:text-ringo-600 transition-colors text-xs font-semibold"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
+                    </svg>
+                    {lang === 'en' ? 'Copy as new' : 'コピーして作成'}
+                  </button>
+                )}
                 <UserAvatar name={app.applicant_name} avatarUrl={app.applicant_avatar} size={9} />
                 <div className="text-right">
                   <p className="text-[10px] uppercase tracking-widest text-warmgray-400 mb-0.5">{t('detail_applicant_lbl')}</p>
