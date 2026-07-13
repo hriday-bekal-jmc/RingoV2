@@ -32,9 +32,9 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
     //   (a) no row in template_permissions (= unrestricted), OR
     //   (b) template_permissions has a row matching user's department_id
     const sql = isAdmin
-      ? `SELECT id, code, title, title_ja, pattern_id, icon, gradient, description_ja, description_en, component_type
+      ? `SELECT id, code, title, title_ja, pattern_id, icon, icon_tone, gradient, description_ja, description_en, component_type
          FROM form_templates WHERE is_active = TRUE ORDER BY title_ja`
-      : `SELECT t.id, t.code, t.title, t.title_ja, t.pattern_id, t.icon, t.gradient, t.description_ja, t.description_en, t.component_type
+      : `SELECT t.id, t.code, t.title, t.title_ja, t.pattern_id, t.icon, t.icon_tone, t.gradient, t.description_ja, t.description_en, t.component_type
          FROM form_templates t
          WHERE t.is_active = TRUE
            AND (
@@ -62,7 +62,7 @@ router.get('/:code', async (req: Request, res: Response): Promise<void> => {
     const code = req.params['code'] as string;
     const result = await query(
       `SELECT t.id, t.code, t.title, t.title_ja, t.pattern_id,
-              t.component_type, t.icon, t.gradient, t.description_ja, t.description_en,
+              t.component_type, t.icon, t.icon_tone, t.gradient, t.description_ja, t.description_en,
               COALESCE(v.schema_definition,   t.schema_definition)   AS schema_definition,
               COALESCE(v.settlement_schema,   t.settlement_schema)   AS settlement_schema
        FROM form_templates t

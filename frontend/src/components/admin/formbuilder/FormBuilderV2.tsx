@@ -28,9 +28,17 @@ import PropertiesPanel from './PropertiesPanel';
 import DynamicForm from '../../forms/DynamicForm';
 import { catalogFor, fieldGlyph } from './fieldCatalog';
 import {
-  GRADIENT_OPTIONS, DEFAULT_REPEAT_MAX_ROWS, mirrorFields, genCode,
+  DEFAULT_REPEAT_MAX_ROWS, mirrorFields, genCode,
   type FormField, type TemplateDetail, type Department,
 } from './types';
+import Icon, { ICON_NAMES, type IconName } from '../../common/Icon';
+import { CHIP_TONE, type Tone } from '../../common/ActionButton';
+import IconPicker from '../IconPicker';
+
+const ICON_SET = new Set<string>(ICON_NAMES);
+const TONE_SET = new Set<string>(['ringo', 'mustard', 'warm']);
+function coerceIcon(v: string | null | undefined): IconName { return v && ICON_SET.has(v) ? (v as IconName) : 'file'; }
+function coerceTone(v: string | null | undefined): Tone { return v && TONE_SET.has(v) ? (v as Tone) : 'warm'; }
 
 // Stable per-field UID used as the dnd-kit sortable id. Lives only in builder
 // state — never written to the saved schema.
@@ -120,8 +128,8 @@ export default function FormBuilderV2({
   const [titleJa, setTitleJa]                 = useState('');
   const [titleEn, setTitleEn]                 = useState('');
   const [patternId, setPatternId]             = useState(1);
-  const [icon, setIcon]                       = useState('📋');
-  const [gradient, setGradient]               = useState('from-slate-400 to-slate-500');
+  const [icon, setIcon]                       = useState<IconName>('file');
+  const [iconTone, setIconTone]               = useState<Tone>('warm');
   const [descJa, setDescJa]                   = useState('');
   const [descEn, setDescEn]                   = useState('');
   const [appNumberPrefix, setAppNumberPrefix] = useState('RNG');
@@ -159,8 +167,8 @@ export default function FormBuilderV2({
     setTitleJa(detail.template.title_ja);
     setTitleEn(detail.template.title);
     setPatternId(detail.template.pattern_id);
-    setIcon(detail.template.icon ?? '📋');
-    setGradient(detail.template.gradient ?? 'from-slate-400 to-slate-500');
+    setIcon(coerceIcon(detail.template.icon));
+    setIconTone(coerceTone(detail.template.icon_tone));
     setDescJa(detail.template.description_ja ?? '');
     setDescEn(detail.template.description_en ?? '');
     setAppNumberPrefix(detail.template.app_number_prefix ?? 'RNG');
@@ -495,7 +503,7 @@ export default function FormBuilderV2({
       title:    titleEn || titleJa,
       title_ja: titleJa,
       pattern_id: patternId,
-      icon, gradient,
+      icon, icon_tone: iconTone,
       description_ja: descJa || null,
       description_en: descEn || null,
       app_number_prefix: appNumberPrefix.trim().toUpperCase() || 'RNG',
@@ -533,7 +541,7 @@ export default function FormBuilderV2({
     mutationFn: async () => (await apiClient.patch(`/admin/form-templates/${templateId}`, {
       title: titleEn || titleJa,
       title_ja: titleJa, pattern_id: patternId,
-      icon, gradient,
+      icon, icon_tone: iconTone,
       description_ja: descJa || null,
       description_en: descEn || null,
       app_number_prefix: appNumberPrefix.trim().toUpperCase() || 'RNG',
@@ -591,8 +599,8 @@ export default function FormBuilderV2({
       const metaChanged = titleJa !== detail?.template.title_ja
         || titleEn !== detail?.template.title
         || patternId !== detail?.template.pattern_id
-        || icon !== (detail?.template.icon ?? '📋')
-        || gradient !== (detail?.template.gradient ?? 'from-slate-400 to-slate-500')
+        || icon !== coerceIcon(detail?.template.icon)
+        || iconTone !== coerceTone(detail?.template.icon_tone)
         || descJa !== (detail?.template.description_ja ?? '')
         || descEn !== (detail?.template.description_en ?? '')
         || appNumberPrefix !== (detail?.template.app_number_prefix ?? 'RNG')
@@ -618,7 +626,9 @@ export default function FormBuilderV2({
         {/* Header */}
         <div className="px-4 py-3 sm:px-6 sm:py-3.5 border-b border-white/40 bg-white/60 backdrop-blur-sm flex items-center justify-between gap-2 sm:gap-4">
           <div className="flex items-center gap-2 min-w-0">
-            <span className={`flex items-center justify-center w-8 h-8 rounded-xl bg-gradient-to-br ${gradient} text-lg border border-white/60 shrink-0`}>{icon}</span>
+            <span className={`flex items-center justify-center w-8 h-8 rounded-xl border border-white/60 shrink-0 ${CHIP_TONE[iconTone]}`}>
+              <Icon name={icon} className="w-4 h-4" />
+            </span>
             <h2 className="text-sm sm:text-base font-bold text-warmgray-800 truncate min-w-0">
               {isNew ? (lang === 'en' ? 'New form' : '新規フォーム') : (titleJa || (lang === 'en' ? 'Edit form' : 'フォーム編集'))}
             </h2>
@@ -684,7 +694,7 @@ export default function FormBuilderV2({
               </div>
               <FormSettingsPanel
                 {...{ lang, isNew, patternId, setPatternId, titleJa, setTitleJa, icon, setIcon,
-                  gradient, setGradient, descJa, setDescJa, appNumberPrefix, setAppNumberPrefix,
+                  iconTone, setIconTone, descJa, setDescJa, appNumberPrefix, setAppNumberPrefix,
                   appNumberDigits, setAppNumberDigits, departments, allowedDepts, setAllowedDepts }}
               />
             </div>
@@ -913,15 +923,15 @@ function FormSettingsPanel(props: {
   lang: string; isNew: boolean;
   patternId: number; setPatternId: (n: number) => void;
   titleJa: string; setTitleJa: (s: string) => void;
-  icon: string; setIcon: (s: string) => void;
-  gradient: string; setGradient: (s: string) => void;
+  icon: IconName; setIcon: (s: IconName) => void;
+  iconTone: Tone; setIconTone: (t: Tone) => void;
   descJa: string; setDescJa: (s: string) => void;
   appNumberPrefix: string; setAppNumberPrefix: (s: string) => void;
   appNumberDigits: number; setAppNumberDigits: (n: number) => void;
   departments?: Department[]; allowedDepts: string[]; setAllowedDepts: (a: string[]) => void;
 }) {
   const {
-    lang, isNew, patternId, setPatternId, titleJa, setTitleJa, icon, setIcon, gradient, setGradient,
+    lang, isNew, patternId, setPatternId, titleJa, setTitleJa, icon, setIcon, iconTone, setIconTone,
     descJa, setDescJa, appNumberPrefix, setAppNumberPrefix, appNumberDigits, setAppNumberDigits,
     departments, allowedDepts, setAllowedDepts,
   } = props;
@@ -961,20 +971,10 @@ function FormSettingsPanel(props: {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div>
-          <label className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400">{lang === 'en' ? 'Icon' : 'アイコン'}</label>
-          <input type="text" value={icon} onChange={(e) => setIcon(e.target.value.slice(0, 4))} className="input mt-1 text-2xl text-center" placeholder="✈️" />
-        </div>
-        <div>
-          <label className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400">{lang === 'en' ? 'Color' : 'カラー'}</label>
-          <div className="grid grid-cols-5 gap-1.5 mt-1">
-            {GRADIENT_OPTIONS.map((g) => (
-              <button key={g.val} type="button" onClick={() => setGradient(g.val)} title={g.label}
-                className={`w-full aspect-square rounded-lg bg-gradient-to-br ${g.val} transition-all ${
-                  gradient === g.val ? 'ring-2 ring-warmgray-800 scale-110' : 'hover:scale-105'}`} />
-            ))}
-          </div>
+      <div>
+        <label className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400">{lang === 'en' ? 'Icon' : 'アイコン'}</label>
+        <div className="mt-1">
+          <IconPicker icon={icon} tone={iconTone} onChange={(i, t) => { setIcon(i); setIconTone(t); }} />
         </div>
       </div>
 

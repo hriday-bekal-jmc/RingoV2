@@ -1,7 +1,7 @@
 /**
  * Form selector page — shown when user clicks "作成" on dashboard.
- * Lists all active application forms as cards; click navigates to the
- * dedicated form entry page at /applications/new/:templateCode.
+ * Lists all active application forms as a vertical list (rakumo-style); click
+ * navigates to the dedicated form entry page at /applications/new/:templateCode.
  */
 
 import { useNavigate } from 'react-router-dom';
@@ -10,7 +10,11 @@ import { useAuth } from '../context/AuthContext';
 import { useLang } from '../context/LanguageContext';
 import Layout from '../components/common/Layout';
 import PatternBadge from '../components/common/PatternBadge';
+import Icon from '../components/common/Icon';
+import TruncateTooltip from '../components/common/TruncateTooltip';
+import { CHIP_TONE } from '../components/common/ActionButton';
 import { templateLabel } from '../config/templateLabels';
+import { resolveTemplateIconTone } from '../config/templateTones';
 import apiClient from '../services/apiClient';
 import RingoLoader from '../components/common/RingoLoader';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
@@ -22,18 +26,10 @@ interface TemplateTile {
   title_ja:       string;
   pattern_id:     number;
   icon:           string | null;
-  gradient:       string | null;
+  icon_tone:      string | null;
   description_ja: string | null;
   description_en: string | null;
 }
-
-const DEFAULT_GRADIENTS: Record<string, string> = {
-  BUSINESS_TRIP:    'from-amber-400  to-orange-500',
-  RECREATION:       'from-pink-400   to-rose-500',
-  ADDRESS_CHANGE:   'from-violet-400 to-purple-500',
-  TRANSPORT_EXPENSE:'from-sky-400    to-blue-500',
-  SALARY_BANK:      'from-emerald-400 to-teal-600',
-};
 
 export default function FormSelector() {
   const { loading } = useAuth();
@@ -51,7 +47,7 @@ export default function FormSelector() {
 
   return (
     <Layout title={lang === 'en' ? 'New Application' : '申請フォーム'}>
-      <div className="max-w-5xl mx-auto space-y-6">
+      <div className="max-w-6xl mx-auto space-y-6">
         {/* Header */}
         <div className="animate-fade-up">
           <button
@@ -72,47 +68,43 @@ export default function FormSelector() {
           </p>
         </div>
 
-        {/* Template grid */}
+        {/* Template list — each form its own card, title/description in separate columns */}
         {showLoader ? (
           <RingoLoader.Block />
         ) : isLoading ? null : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 animate-fade-up">
-            {(templates ?? []).map((tmpl, i) => {
-                          const label = templateLabel(tmpl.code, lang, tmpl.title_ja, tmpl.title);
-              const gradient = tmpl.gradient ?? DEFAULT_GRADIENTS[tmpl.code] ?? 'from-warmgray-400 to-warmgray-600';
+          <div className="space-y-2.5 stagger">
+            {(templates ?? []).map((tmpl) => {
+              const label = templateLabel(tmpl.code, lang, tmpl.title_ja, tmpl.title);
               const desc = lang === 'en' ? (tmpl.description_en ?? tmpl.description_ja) : tmpl.description_ja;
+              const { icon, tone } = resolveTemplateIconTone(tmpl);
 
               return (
                 <button
                   key={tmpl.id}
                   onClick={() => navigate(`/applications/new/${tmpl.code}`)}
-                  className="card text-left group hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 animate-fade-up cursor-pointer"
-                  style={{ animationDelay: `${Math.min(i, 8) * 50}ms` }}
+                  aria-label={label}
+                  className="group animate-fade-up card !py-3.5 w-full grid grid-cols-[auto_1fr_auto] sm:grid-cols-[auto_1fr_1fr_auto] items-center gap-4 text-left hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
                 >
-                  <div className="flex items-start gap-3">
-                    {/* Icon pill */}
-                    <div className={`w-11 h-11 rounded-xl bg-gradient-to-br ${gradient} flex items-center justify-center text-xl shrink-0 shadow-sm border border-white/40`}>
-                      {tmpl.icon ?? '📄'}
-                    </div>
-
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <p className="text-sm font-bold text-warmgray-800 group-hover:text-ringo-600 transition-colors leading-tight">
-                          {label}
-                        </p>
-                        <PatternBadge patternId={tmpl.pattern_id} size="sm" />
-                      </div>
-                      {desc && (
-                        <p className="text-[11px] text-warmgray-400 mt-1 leading-relaxed line-clamp-2">
-                          {desc}
-                        </p>
-                      )}
-                    </div>
-
-                    <svg className="w-4 h-4 text-warmgray-300 group-hover:text-ringo-400 shrink-0 mt-0.5 transition-colors" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-                    </svg>
+                  <div className={`shrink-0 w-11 h-11 rounded-xl flex items-center justify-center border border-white/60 ${CHIP_TONE[tone]}`}>
+                    <Icon name={icon} className="w-5 h-5" />
                   </div>
+
+                  <div className="min-w-0 flex items-center gap-2">
+                    <TruncateTooltip
+                      text={label}
+                      wrapClassName="min-w-0"
+                      className="text-sm font-bold text-warmgray-800 group-hover:text-ringo-600 transition-colors leading-tight"
+                    />
+                    <PatternBadge patternId={tmpl.pattern_id} size="sm" className="shrink-0" />
+                  </div>
+
+                  <TruncateTooltip
+                    text={desc ?? ''}
+                    wrapClassName="hidden sm:block min-w-0"
+                    className="text-[11px] text-warmgray-400 leading-relaxed"
+                  />
+
+                  <Icon name="arrow-right" className="w-4 h-4 text-warmgray-300 group-hover:text-ringo-400 shrink-0 transition-colors" />
                 </button>
               );
             })}

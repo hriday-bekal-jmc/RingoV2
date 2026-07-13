@@ -29,7 +29,7 @@ router.get('/form-templates', async (_req: Request, res: Response): Promise<void
       `SELECT
          t.id, t.code, t.title, t.title_ja, t.pattern_id, t.is_active,
          t.is_protected, t.component_type,
-         t.icon, t.gradient, t.description_ja, t.description_en,
+         t.icon, t.icon_tone, t.gradient, t.description_ja, t.description_en,
          t.app_number_prefix, t.app_number_digits,
          t.created_at, t.updated_at,
          v.id              AS active_version_id,
@@ -56,7 +56,7 @@ router.get('/form-templates/:id', async (req: Request, res: Response): Promise<v
     const tmpl = await query(
       `SELECT id, code, title, title_ja, pattern_id, is_active,
               is_protected, component_type,
-              icon, gradient, description_ja, description_en,
+              icon, icon_tone, gradient, description_ja, description_en,
               app_number_prefix, app_number_digits,
               created_at, updated_at
        FROM form_templates WHERE id = $1`,
@@ -102,7 +102,7 @@ router.get('/form-templates/:id', async (req: Request, res: Response): Promise<v
 router.post('/form-templates', async (req: Request, res: Response): Promise<void> => {
   const {
     code, title, title_ja, pattern_id,
-    icon, gradient, description_ja, description_en,
+    icon, icon_tone, gradient, description_ja, description_en,
     schema_definition, settlement_schema, notes,
     app_number_prefix, app_number_digits,
   } = req.body as {
@@ -111,6 +111,7 @@ router.post('/form-templates', async (req: Request, res: Response): Promise<void
     title_ja: string;
     pattern_id: number;
     icon?: string;
+    icon_tone?: string;
     gradient?: string;
     description_ja?: string;
     description_en?: string;
@@ -134,13 +135,13 @@ router.post('/form-templates', async (req: Request, res: Response): Promise<void
       // Insert template
       const t = await client.query(
         `INSERT INTO form_templates
-           (code, title, title_ja, pattern_id, icon, gradient, description_ja, description_en,
+           (code, title, title_ja, pattern_id, icon, icon_tone, gradient, description_ja, description_en,
             schema_definition, settlement_schema, is_active, app_number_prefix, app_number_digits)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE, $11, $12)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, TRUE, $12, $13)
          RETURNING id, code, title_ja, app_number_prefix, app_number_digits`,
         [
           code, title ?? title_ja, title_ja, pattern_id,
-          icon ?? '📋', gradient ?? 'from-slate-400 to-slate-500',
+          icon ?? 'file', icon_tone ?? 'warm', gradient ?? 'from-slate-400 to-slate-500',
           description_ja ?? null, description_en ?? null,
           JSON.stringify(schema_definition),
           settlement_schema ? JSON.stringify(settlement_schema) : null,
@@ -179,9 +180,9 @@ router.post('/form-templates', async (req: Request, res: Response): Promise<void
 // ── PATCH /admin/form-templates/:id ── update title/code metadata only ───────
 // (Schema edits go through /versions endpoint to keep history intact)
 router.patch('/form-templates/:id', async (req: Request, res: Response): Promise<void> => {
-  const { title, title_ja, is_active, pattern_id, icon, gradient, description_ja, description_en, app_number_prefix, app_number_digits } = req.body as {
+  const { title, title_ja, is_active, pattern_id, icon, icon_tone, gradient, description_ja, description_en, app_number_prefix, app_number_digits } = req.body as {
     title?: string; title_ja?: string; is_active?: boolean; pattern_id?: number;
-    icon?: string; gradient?: string; description_ja?: string; description_en?: string;
+    icon?: string; icon_tone?: string; gradient?: string; description_ja?: string; description_en?: string;
     app_number_prefix?: string; app_number_digits?: number;
   };
   const sets: string[] = [];
@@ -192,6 +193,7 @@ router.patch('/form-templates/:id', async (req: Request, res: Response): Promise
   if (is_active !== undefined)      { sets.push(`is_active = $${idx++}`);      vals.push(is_active); }
   if (pattern_id !== undefined)     { sets.push(`pattern_id = $${idx++}`);     vals.push(pattern_id); }
   if (icon !== undefined)           { sets.push(`icon = $${idx++}`);           vals.push(icon); }
+  if (icon_tone !== undefined)      { sets.push(`icon_tone = $${idx++}`);      vals.push(icon_tone); }
   if (gradient !== undefined)       { sets.push(`gradient = $${idx++}`);       vals.push(gradient); }
   if (description_ja !== undefined) { sets.push(`description_ja = $${idx++}`); vals.push(description_ja); }
   if (description_en !== undefined) { sets.push(`description_en = $${idx++}`); vals.push(description_en); }

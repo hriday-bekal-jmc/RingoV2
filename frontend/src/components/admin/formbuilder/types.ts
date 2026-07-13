@@ -124,6 +124,7 @@ export interface TemplateListItem {
   is_protected?:               boolean;
   component_type?:             string | null;
   icon:                        string | null;
+  icon_tone:                   string | null;
   gradient:                    string | null;
   description_ja:              string | null;
   description_en:              string | null;
@@ -159,6 +160,7 @@ export interface TemplateDetail {
     is_protected?:      boolean;
     component_type?:    string | null;
     icon:               string | null;
+    icon_tone:          string | null;
     gradient:           string | null;
     description_ja:     string | null;
     description_en:     string | null;

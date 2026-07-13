@@ -4,20 +4,17 @@ import { useQuery, useInfiniteQuery } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
 import Layout from '../components/common/Layout';
 import PatternBadge from '../components/common/PatternBadge';
+import ActionButton, { CHIP_TONE } from '../components/common/ActionButton';
+import Icon from '../components/common/Icon';
 import { useAuth } from '../context/AuthContext';
 import { useLang } from '../context/LanguageContext';
 import { usePermissions } from '../hooks/usePermissions';
 import { templateLabel } from '../config/templateLabels';
+import { resolveTemplateIconTone } from '../config/templateTones';
 import apiClient from '../services/apiClient';
 import RingoLoader from '../components/common/RingoLoader';
 import { useScrollEnd } from '../hooks/useScrollEnd';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
-
-interface TemplateTile {
-  id: string; code: string; title: string; title_ja: string;
-  pattern_id: number; icon: string | null; gradient: string | null;
-  description_ja: string | null; description_en: string | null;
-}
 
 interface DashboardSummary {
   status_counts: {
@@ -41,110 +38,16 @@ interface UnsettledApp {
   status: string; created_at: string; row_preview?: { text?: { value: string } | null; numbers?: Array<{ value: number | null }> } | null;
 }
 
-// ── Action tile — card-style with icon, gradient accent, count badge ──────────
-const TILE_ACCENT: Record<string, { bg: string; icon: string }> = {
-  // approve group
-  '未処理':        { bg: 'from-amber-400 to-orange-400',   icon: '⏳' },
-  'Pending':       { bg: 'from-amber-400 to-orange-400',   icon: '⏳' },
-  '代理承認':      { bg: 'from-violet-400 to-purple-500',  icon: '↔' },
-  'Proxy Approval':{ bg: 'from-violet-400 to-purple-500',  icon: '↔' },
-  '承認履歴':      { bg: 'from-slate-400 to-slate-500',    icon: '📋' },
-  'Approval History':{ bg: 'from-slate-400 to-slate-500',  icon: '📋' },
-  '回付予定':      { bg: 'from-amber-300 to-yellow-400',   icon: '🔁' },
-  'Confirm':       { bg: 'from-amber-300 to-yellow-400',   icon: '🔁' },
-  // submit group
-  '作成':          { bg: 'from-ringo-400 to-rose-500',     icon: '✏️' },
-  'New':           { bg: 'from-ringo-400 to-rose-500',     icon: '✏️' },
-  '下書き':        { bg: 'from-warmgray-400 to-warmgray-500', icon: '📄' },
-  'Drafts':        { bg: 'from-warmgray-400 to-warmgray-500', icon: '📄' },
-  '差し戻し':      { bg: 'from-rose-400 to-red-500',       icon: '↩️' },
-  'Returned':      { bg: 'from-rose-400 to-red-500',       icon: '↩️' },
-  '未精算':        { bg: 'from-teal-400 to-emerald-500',   icon: '💴' },
-  'Unsettled':     { bg: 'from-teal-400 to-emerald-500',   icon: '💴' },
-  '申請中':        { bg: 'from-sky-400 to-blue-500',       icon: '🔄' },
-  'In Progress':   { bg: 'from-sky-400 to-blue-500',       icon: '🔄' },
-  // search group
-  '検索':          { bg: 'from-ringo-400 to-rose-500',     icon: '🔍' },
-  'Search':        { bg: 'from-ringo-400 to-rose-500',     icon: '🔍' },
-  '申請履歴':      { bg: 'from-slate-400 to-slate-500',    icon: '🗂️' },
-  'Application History': { bg: 'from-slate-400 to-slate-500', icon: '🗂️' },
-  // admin group
-  '全体承認待ち':  { bg: 'from-amber-400 to-orange-400',   icon: '⏳' },
-  'All Pending':   { bg: 'from-amber-400 to-orange-400',   icon: '⏳' },
-  '精算承認中':    { bg: 'from-teal-400 to-emerald-500',   icon: '💴' },
-  'In Settlement': { bg: 'from-teal-400 to-emerald-500',   icon: '💴' },
-  '管理パネル':    { bg: 'from-indigo-400 to-violet-500',  icon: '⚙️' },
-  'Admin Panel':   { bg: 'from-indigo-400 to-violet-500',  icon: '⚙️' },
-  '精算管理':      { bg: 'from-teal-400 to-emerald-500',   icon: '💴' },
-  'Accounting':    { bg: 'from-teal-400 to-emerald-500',   icon: '💴' },
-  '全申請一覧':    { bg: 'from-slate-400 to-slate-500',    icon: '📁' },
-  'All Applications':{ bg: 'from-slate-400 to-slate-500',  icon: '📁' },
-};
-const DEFAULT_ACCENT = { bg: 'from-warmgray-400 to-warmgray-500', icon: '📌' };
-
-// Compact badge text. Alert badges cap at 99+ (a large actionable backlog only
-// needs to read "many"). Muted totals grow unbounded over months, so show
-// magnitude compactly: 1.2k, 12k, 1.5M — never overflows the pill.
-function badgeText(count: number, tone: 'alert' | 'muted'): string {
-  if (tone === 'alert') return count > 99 ? '99+' : String(count);
-  if (count < 1000) return String(count);
-  if (count < 1_000_000) {
-    const k = count / 1000;
-    return (k < 10 ? k.toFixed(1).replace(/\.0$/, '') : Math.round(k)) + 'k';
-  }
-  const m = count / 1_000_000;
-  return (m < 10 ? m.toFixed(1).replace(/\.0$/, '') : Math.round(m)) + 'M';
-}
-
-function ActionTile({
-  label, count, onClick, to, disabled, countTone = 'alert',
-}: {
-  label: string; count?: number; onClick?: () => void; to?: string; disabled?: boolean;
-  /** 'alert' = red badge (actionable / needs attention). 'muted' = neutral
-      total (informational, e.g. terminal statuses like Completed) — avoids
-      the false urgency of a red badge on counts that only ever grow. */
-  countTone?: 'alert' | 'muted';
-}) {
-  const { bg, icon } = TILE_ACCENT[label] ?? DEFAULT_ACCENT;
-  const cls = `relative flex flex-col items-center gap-1 px-2 py-2.5 rounded-xl border text-center select-none
-    transition-all duration-150 group
-    ${disabled
-      ? 'bg-warmgray-50/60 border-warmgray-100/60 cursor-default opacity-50'
-      : 'bg-white/90 border-warmgray-100/80 shadow-sm hover:shadow-md hover:bg-white hover:border-ringo-200/60 cursor-pointer'
-    }`;
-
-  const badgeCls = countTone === 'muted'
-    ? 'bg-warmgray-100 text-warmgray-500 ring-1 ring-warmgray-200/70'
-    : 'bg-ringo-500 text-white ring-2 ring-white';
-
-  const inner = (
-    <>
-      {count !== undefined && count > 0 && (
-        <span className={`absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center shadow-sm z-10 tabular-nums ${badgeCls}`}>
-          {badgeText(count, countTone)}
-        </span>
-      )}
-      <span className={`w-8 h-8 rounded-lg bg-gradient-to-br ${bg} flex items-center justify-center text-sm shadow-sm group-hover:shadow-md transition-all duration-150 shrink-0`}>
-        {icon}
-      </span>
-      <span className="text-[10px] font-semibold text-warmgray-600 group-hover:text-ringo-600 transition-colors leading-tight w-full break-words">{label}</span>
-    </>
-  );
-
-  if (to && !disabled) return <Link to={to} className={cls}>{inner}</Link>;
-  return <button className={cls} onClick={onClick} disabled={disabled}>{inner}</button>;
-}
-
-// ── Section block ─────────────────────────────────────────────────────────────
-function Section({ icon, title, children }: { icon: string; title: string; children: React.ReactNode }) {
+// ── Section block — app-wide section-title caption + thin rule, buttons in a
+//    dense 3-col grid so the whole quick-action panel fits without scrolling ─
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="animate-fade-up">
-      <div className="flex items-center gap-2 mb-3">
-        <span className="text-base leading-none">{icon}</span>
-        <h3 className="text-xs font-bold uppercase tracking-widest text-warmgray-400">{title}</h3>
+      <div className="flex items-center gap-2 mb-2">
+        <p className="section-title mb-0 whitespace-nowrap">{title}</p>
         <div className="flex-1 h-px bg-warmgray-100/80" />
       </div>
-      <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 min-w-0">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-2 xl:gap-3 stagger">
         {children}
       </div>
     </div>
@@ -534,6 +437,23 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
     placeholderData: (prev) => prev,
   });
 
+  // Also match the query against form *templates* — so typing e.g. "出張" finds
+  // both past applications AND the 出張伺い form itself, one tap to start a new one.
+  const { data: templates } = useQuery<Array<{ code: string; title: string; title_ja: string; icon: string | null; icon_tone: string | null; description_ja: string | null; description_en: string | null }>>({
+    queryKey: ['templates', 'active'],
+    queryFn: async () => (await apiClient.get('/templates')).data,
+    staleTime: 300_000,
+  });
+
+  const templateMatches = debouncedQ.length >= 2
+    ? (templates ?? []).filter((tmpl) => {
+        const q = debouncedQ.toLowerCase();
+        const label = templateLabel(tmpl.code, lang, tmpl.title_ja, tmpl.title).toLowerCase();
+        const desc = (lang === 'en' ? (tmpl.description_en ?? tmpl.description_ja) : tmpl.description_ja) ?? '';
+        return label.includes(q) || desc.toLowerCase().includes(q);
+      }).slice(0, 5)
+    : [];
+
   const STATUS_CLS: Record<string, string> = {
     DRAFT: 'badge-draft', PENDING_APPROVAL: 'badge-pending',
     APPROVED: 'badge-approved', REJECTED: 'badge-rejected',
@@ -571,7 +491,7 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
 
   const allResults = data?.items ?? [];
   const results = statusFilter ? allResults.filter(a => a.status === statusFilter) : allResults;
-  const showEmpty = debouncedQ.length >= 2 && !isFetching && results.length === 0;
+  const showEmpty = debouncedQ.length >= 2 && !isFetching && results.length === 0 && templateMatches.length === 0;
 
   const handleFilterChip = (key: string) => {
     if (statusFilter === key) { setStatusFilter(null); return; }
@@ -635,32 +555,68 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
               <p>{lang === 'en' ? 'No results found' : '該当する申請はありません'}</p>
             </div>
           ) : (
-            <ul className="divide-y divide-white/30">
-              {results.map((app, i) => (
-                <li key={app.id} className="animate-fade-up" style={{ animationDelay: `${Math.min(i, 8) * 20}ms` }}>
-                  <button
-                    className="w-full flex items-center gap-3 px-5 py-3.5 hover:bg-white/40 transition-colors text-left"
-                    onClick={() => { onClose(); navigate(`/applications/${app.id}`); }}
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <p className="text-sm font-semibold text-warmgray-800 truncate">
-                          {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
-                        </p>
-                        <span className={STATUS_CLS[app.status] ?? 'badge-draft'}>{STATUS_LABEL[app.status] ?? app.status.replace(/_/g, ' ')}</span>
-                      </div>
-                      {app.row_preview?.text && (
-                        <p className="text-[11px] text-warmgray-500 truncate mt-0.5">{app.row_preview.text.value}</p>
-                      )}
-                      <p className="text-[11px] text-warmgray-400 font-mono mt-0.5">
-                        {app.application_number ?? '—'} · {new Date(app.created_at).toLocaleDateString(dateLocale)}
-                      </p>
-                    </div>
-                    <svg className="w-3.5 h-3.5 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"/></svg>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <>
+              {templateMatches.length > 0 && (
+                <div className="pt-3">
+                  <p className="section-title mb-0 px-5">{lang === 'en' ? 'Start new application' : '新規作成'}</p>
+                  <ul>
+                    {templateMatches.map((tmpl, i) => {
+                      const { icon, tone } = resolveTemplateIconTone(tmpl);
+                      return (
+                        <li key={tmpl.code} className="animate-fade-up" style={{ animationDelay: `${i * 20}ms` }}>
+                          <button
+                            className="w-full flex items-center gap-3 px-5 py-2.5 hover:bg-white/40 transition-colors text-left"
+                            onClick={() => { onClose(); navigate(`/applications/new/${tmpl.code}`); }}
+                          >
+                            <span className={`shrink-0 w-8 h-8 rounded-lg flex items-center justify-center border border-white/60 ${CHIP_TONE[tone]}`}>
+                              <Icon name={icon} className="w-4 h-4" />
+                            </span>
+                            <p className="flex-1 min-w-0 text-sm font-semibold text-warmgray-800 truncate">
+                              {templateLabel(tmpl.code, lang, tmpl.title_ja, tmpl.title)}
+                            </p>
+                            <Icon name="plus" className="w-3.5 h-3.5 text-ringo-400 shrink-0" />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+
+              {results.length > 0 && (
+                <div className="pt-2 pb-1">
+                  {templateMatches.length > 0 && (
+                    <p className="section-title mb-0 px-5 pt-2">{lang === 'en' ? 'Application history' : '申請履歴'}</p>
+                  )}
+                  <ul className="divide-y divide-white/30">
+                    {results.map((app, i) => (
+                      <li key={app.id} className="animate-fade-up" style={{ animationDelay: `${Math.min(i, 8) * 20}ms` }}>
+                        <button
+                          className="w-full flex items-center gap-3 px-5 py-3.5 hover:bg-white/40 transition-colors text-left"
+                          onClick={() => { onClose(); navigate(`/applications/${app.id}`); }}
+                        >
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <p className="text-sm font-semibold text-warmgray-800 truncate">
+                                {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
+                              </p>
+                              <span className={STATUS_CLS[app.status] ?? 'badge-draft'}>{STATUS_LABEL[app.status] ?? app.status.replace(/_/g, ' ')}</span>
+                            </div>
+                            {app.row_preview?.text && (
+                              <p className="text-[11px] text-warmgray-500 truncate mt-0.5">{app.row_preview.text.value}</p>
+                            )}
+                            <p className="text-[11px] text-warmgray-400 font-mono mt-0.5">
+                              {app.application_number ?? '—'} · {new Date(app.created_at).toLocaleDateString(dateLocale)}
+                            </p>
+                          </div>
+                          <svg className="w-3.5 h-3.5 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"/></svg>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -695,18 +651,26 @@ export default function Dashboard() {
   const [showSearch, setShowSearch]           = useState(false);
   const [adminView, setAdminView]             = useState(false);
 
+  // Ctrl/Cmd+K opens search from anywhere on the dashboard, like every other
+  // app with a command-style search. Skipped while typing in a field so it
+  // doesn't hijack the keystroke inside e.g. an already-open drawer's input.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'k' || !(e.ctrlKey || e.metaKey)) return;
+      const target = e.target as HTMLElement | null;
+      if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return;
+      e.preventDefault();
+      setShowSearch(true);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const { data: summary } = useQuery<DashboardSummary>({
     queryKey: ['dashboard', 'summary'],
     queryFn: async () => (await apiClient.get('/dashboard/summary')).data,
     enabled: !loading,
     staleTime: 60_000,
-  });
-
-  const { data: templates } = useQuery<TemplateTile[]>({
-    queryKey: ['templates', 'active'],
-    queryFn: async () => (await apiClient.get('/templates')).data,
-    enabled: !loading,
-    staleTime: 300_000,
   });
 
   const { data: overview } = useQuery<AdminOverview>({
@@ -733,24 +697,10 @@ export default function Dashboard() {
   const hour      = new Date().getHours();
   const greeting  = hour < 12 ? t('greeting_morning') : hour < 18 ? t('greeting_day') : t('greeting_evening');
 
-  // Recent 4 unique templates from recent applications
-  const recentTemplateCodes = [...new Set(recentApps.map(a => a.template_code))].slice(0, 4);
-  const recentTemplates = recentTemplateCodes
-    .map(code => templates?.find(t => t.code === code))
-    .filter(Boolean) as TemplateTile[];
-
   const companyTotal   = overview ? Object.values(overview.status_counts).reduce((s, n) => s + n, 0) : 0;
   const companyPending = overview?.status_counts.PENDING_APPROVAL ?? 0;
   const companySettle  = (overview?.status_counts.PENDING_SETTLEMENT ?? 0) + (overview?.status_counts.SETTLEMENT_APPROVED ?? 0);
   const companyDone    = overview?.status_counts.COMPLETED ?? 0;
-
-  const DEFAULT_GRADIENTS: Record<string, string> = {
-    BUSINESS_TRIP:    'from-amber-400  to-orange-500',
-    RECREATION:       'from-pink-400   to-rose-500',
-    ADDRESS_CHANGE:   'from-violet-400 to-purple-500',
-    TRANSPORT_EXPENSE:'from-sky-400    to-blue-500',
-    SALARY_BANK:      'from-emerald-400 to-teal-600',
-  };
 
   return (
     <Layout title={t('title_dashboard')}>
@@ -794,25 +744,25 @@ export default function Dashboard() {
 
               {/* Admin-specific action tiles */}
               <div className="card !p-4 sm:!p-6 space-y-5 animate-fade-up">
-                <div className="flex items-center justify-between -mb-1">
-                  <span className="text-xs font-bold uppercase tracking-widest text-warmgray-400">{lang === 'en' ? 'Quick Actions' : 'クイックアクション'}</span>
+                <div className="flex items-center justify-between gap-2 flex-wrap -mb-1">
+                  <p className="section-title mb-0">{lang === 'en' ? 'Quick Actions' : 'クイックアクション'}</p>
                   <button
                     onClick={() => setShowSearch(true)}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-ringo-50 border border-ringo-200/60 text-ringo-500 hover:bg-ringo-100 hover:text-ringo-600 transition-all duration-150 text-xs font-semibold"
                     title={lang === 'en' ? 'Search' : '検索'}
                   >
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 11A6 6 0 105 11a6 6 0 0012 0z"/></svg>
+                    <Icon name="search" className="w-3.5 h-3.5" />
                     {lang === 'en' ? 'Search' : '検索'}
                   </button>
                 </div>
-                <Section icon="📊" title={lang === 'en' ? 'Monitor' : '監視'}>
-                  <ActionTile label={lang === 'en' ? 'All Pending' : '全体承認待ち'} count={companyPending} to="/approvals?system=1" />
-                  <ActionTile label={lang === 'en' ? 'In Settlement' : '精算承認中'} count={companySettle} to="/accounting" />
+                <Section title={lang === 'en' ? 'Monitor' : '監視'}>
+                  <ActionButton icon="inbox" tone="ringo" label={lang === 'en' ? 'All Pending' : '全体承認待ち'} count={companyPending} to="/approvals?system=1" />
+                  <ActionButton icon="wallet" tone="mustard" label={lang === 'en' ? 'In Settlement' : '精算承認中'} count={companySettle} to="/accounting" />
                 </Section>
-                <Section icon="⚙️" title={lang === 'en' ? 'Admin' : '管理'}>
-                  <ActionTile label={lang === 'en' ? 'Admin Panel' : '管理パネル'} to="/admin" />
-                  <ActionTile label={lang === 'en' ? 'Accounting' : '精算管理'} to="/accounting" />
-                  <ActionTile label={lang === 'en' ? 'All Applications' : '全申請一覧'} to="/admin?tab=applications" />
+                <Section title={lang === 'en' ? 'Admin' : '管理'}>
+                  <ActionButton icon="cog" tone="warm" label={lang === 'en' ? 'Admin Panel' : '管理パネル'} to="/admin" />
+                  <ActionButton icon="wallet" tone="mustard" label={lang === 'en' ? 'Accounting' : '精算管理'} to="/accounting" />
+                  <ActionButton icon="file" tone="warm" label={lang === 'en' ? 'All Applications' : '全申請一覧'} to="/admin?tab=applications" />
                 </Section>
               </div>
 
@@ -909,7 +859,7 @@ export default function Dashboard() {
 
           ) : (
             /* ══════════════════════════════════════════════════════════════
-               PERSONAL VIEW
+               PERSONAL VIEW — quick actions own the page, wide and legible.
             ════════════════════════════════════════════════════════════════ */
             <>
               {/* ── Alert bar — action required ─────────────────────────── */}
@@ -934,142 +884,48 @@ export default function Dashboard() {
                 </div>
               )}
 
-              {/* ── Main layout — 2 columns when the right side has content,
-                    full-width single column otherwise (no awkward empty gap) */}
-              <div className={`grid gap-5 items-start ${
-                (perms.canApprove && pendingApprovalsTotal > 0) || recentApps.length > 0
-                  ? 'lg:grid-cols-[3fr_2fr]'
-                  : ''
-              }`}>
-
-                {/* LEFT: Action tiles */}
-                <div className="space-y-4">
-                  <div className="card !p-4 sm:!p-6 space-y-5 animate-fade-up">
-                    <div className="flex items-center justify-between -mb-1">
-                      <span className="text-xs font-bold uppercase tracking-widest text-warmgray-400">{lang === 'en' ? 'Quick Actions' : 'クイックアクション'}</span>
-                      <button
-                        onClick={() => setShowSearch(true)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-ringo-50 border border-ringo-200/60 text-ringo-500 hover:bg-ringo-100 hover:text-ringo-600 transition-all duration-150 text-xs font-semibold"
-                      >
-                        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-4.35-4.35M17 11A6 6 0 105 11a6 6 0 0012 0z"/></svg>
-                        {lang === 'en' ? 'Search' : '検索'}
-                      </button>
-                    </div>
-                    <Section icon="📝" title={lang === 'en' ? 'Submit' : '申請する'}>
-                      <ActionTile label={lang === 'en' ? 'New' : '作成'} onClick={() => navigate('/applications/new')} />
-                      <ActionTile label={lang === 'en' ? 'Drafts' : '下書き'} count={draftCount} to="/history?filter=DRAFT" />
-                      <ActionTile label={lang === 'en' ? 'In Progress' : '申請中'} count={pendingCount} to="/history?filter=PENDING_APPROVAL" />
-                      <ActionTile label={lang === 'en' ? 'Unsettled' : '未精算'} count={approvedCount} onClick={() => setShowUnsettled(true)} />
-                      <ActionTile label={lang === 'en' ? 'Returned' : '差し戻し'} count={returnedCount} to="/history?filter=RETURNED" />
-                    </Section>
-                    {perms.canApprove && (
-                      <Section icon="✅" title={lang === 'en' ? 'Approve' : '承認する'}>
-                        <ActionTile label={lang === 'en' ? 'Pending' : '未処理'} count={pendingApprovalsTotal} onClick={() => setShowAllPending(true)} />
-                        <ActionTile label={lang === 'en' ? 'Confirm' : '回付予定'} count={confirmTotal} to="/approvals?action=confirm" />
-                        <ActionTile label={lang === 'en' ? 'Proxy Approval' : '代理承認'} count={scheduledReviewTotal} to="/approvals?proxy=1" />
-                      </Section>
-                    )}
-                    <Section icon="🔍" title={lang === 'en' ? 'Search' : '探す'}>
-                      <ActionTile label={lang === 'en' ? 'Search' : '検索'} onClick={() => setShowSearch(true)} />
-                      <ActionTile label={lang === 'en' ? 'Application History' : '申請履歴'} to="/history" />
-                      {perms.canApprove && (
-                        <ActionTile label={lang === 'en' ? 'Approval History' : '承認履歴'} to="/approval-history" />
-                      )}
-                    </Section>
-                  </div>
-
-                  {/* Forms grid — recently used when history exists, otherwise all
-                      available forms (covers brand-new users and approve-only users) */}
-                  {(() => {
-                    const showRecent = recentTemplates.length > 0;
-                    const gridTemplates = showRecent ? recentTemplates : (templates ?? []);
-                    if (gridTemplates.length === 0) return null;
-                    return (
-                      <div className="animate-fade-up space-y-2">
-                        <div className="flex items-center justify-between">
-                          <h3 className="section-title">
-                            {showRecent
-                              ? (lang === 'en' ? 'Recently used forms' : 'よく使うフォーム')
-                              : (lang === 'en' ? 'Available forms' : '利用可能なフォーム')}
-                          </h3>
-                          <button onClick={() => navigate('/applications/new')} className="text-xs font-semibold text-ringo-500 hover:text-ringo-600 transition-colors">{lang === 'en' ? 'All forms →' : 'すべて見る →'}</button>
-                        </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                          {gridTemplates.map((tmpl, i) => {
-                            const label = templateLabel(tmpl.code, lang, tmpl.title_ja, tmpl.title);
-                            const gradient = tmpl.gradient ?? DEFAULT_GRADIENTS[tmpl.code] ?? 'from-warmgray-400 to-warmgray-600';
-                            return (
-                              <button key={tmpl.id} onClick={() => navigate(`/applications/new/${tmpl.code}`)} className="card !p-4 text-left group hover:shadow-card-hover hover:-translate-y-0.5 transition-all duration-200 animate-fade-up" style={{ animationDelay: `${i * 60}ms` }}>
-                                <div className={`w-9 h-9 rounded-xl bg-gradient-to-br ${gradient} flex items-center justify-center text-lg mb-3 border border-white/40`}>{tmpl.icon ?? '📄'}</div>
-                                <p className="text-xs font-bold text-warmgray-800 group-hover:text-ringo-600 transition-colors leading-tight line-clamp-2">{label}</p>
-                                <PatternBadge patternId={tmpl.pattern_id} size="sm" className="mt-1.5" />
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })()}
+              <div className="max-w-4xl xl:max-w-5xl 2xl:max-w-none mx-auto w-full card !p-5 sm:!p-6 xl:!p-8 space-y-5 xl:space-y-6 animate-fade-up">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="section-title mb-0">{lang === 'en' ? 'Quick Actions' : 'クイックアクション'}</p>
+                  <button
+                    onClick={() => setShowSearch(true)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-ringo-50 border border-ringo-200/60 text-ringo-500 hover:bg-ringo-100 hover:text-ringo-600 transition-all duration-150 text-xs font-semibold"
+                  >
+                    <Icon name="search" className="w-3.5 h-3.5" />
+                    {lang === 'en' ? 'Search' : '検索'}
+                    <kbd className="hidden sm:inline-block ml-1 px-1.5 py-0.5 rounded-md bg-white/70 border border-ringo-200/50 text-[10px] font-mono font-semibold text-ringo-400">
+                      Ctrl K
+                    </kbd>
+                  </button>
                 </div>
 
-                {/* RIGHT: Live data — omitted entirely when empty (left column goes full width) */}
-                {((perms.canApprove && pendingApprovalsTotal > 0) || recentApps.length > 0) && (
-                <div className="space-y-4">
-                  {/* Pending approvals — inline */}
-                  {perms.canApprove && pendingApprovalsTotal > 0 && (
-                    <div className="animate-fade-up space-y-2">
-                      <div className="flex items-center justify-between">
-                        <h3 className="section-title">{lang === 'en' ? 'Pending approvals' : '承認待ち一覧'}</h3>
-                        <Link to="/approvals" className="text-xs font-semibold text-ringo-500 hover:text-ringo-600 transition-colors">{lang === 'en' ? `${pendingApprovalsTotal} total →` : `全${pendingApprovalsTotal}件 →`}</Link>
-                      </div>
-                      <div className="card !p-0 overflow-hidden">
-                        <ul className="divide-y divide-white/30">
-                          {(summary?.pending_approvals?.items ?? []).slice(0, 5).map((item: PendingItem, i: number) => (
-                            <li key={item.id} className="animate-fade-up" style={{ animationDelay: `${i * 30}ms` }}>
-                              <Link to={`/applications/${item.application_id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-white/40 transition-colors">
-                                <div className="flex-1 min-w-0">
-                                  <p className="text-sm font-semibold text-warmgray-800 truncate">
-                                    {templateLabel(item.template_code, lang, item.template_name, item.template_title_en)}
-                                  </p>
-                                  <p className="text-[11px] text-warmgray-400 mt-0.5">
-                                    {item.applicant_name}
-                                    {item.application_number && <span className="ml-1.5 font-mono text-warmgray-300">#{item.application_number}</span>}
-                                  </p>
-                                </div>
-                                {item.action_type === 'CONFIRM'
-                                  ? <span className="shrink-0 text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 ring-1 ring-amber-200/60">{lang === 'en' ? 'Confirm' : '確認'}</span>
-                                  : <span className="badge-pending shrink-0 text-[10px]">{lang === 'en' ? 'Pending' : '承認待ち'}</span>
-                                }
-                                <svg className="w-3.5 h-3.5 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" /></svg>
-                              </Link>
-                            </li>
-                          ))}
-                        </ul>
-                        {pendingApprovalsTotal > 5 && (
-                          <div className="px-4 py-2.5 border-t border-white/30">
-                            <Link to="/approvals" className="text-xs text-ringo-500 font-semibold hover:text-ringo-600 transition-colors">
-                              {lang === 'en' ? `View all ${pendingApprovalsTotal} →` : `残り${pendingApprovalsTotal - 5}件を見る →`}
-                            </Link>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
+                <Section title={lang === 'en' ? 'Submit' : '申請する'}>
+                  <ActionButton
+                    icon="plus" primary className="sm:col-span-2 lg:col-span-3 xl:col-span-4 2xl:col-span-5"
+                    label={lang === 'en' ? 'New Application' : '作成する'}
+                    onClick={() => navigate('/applications/new')}
+                  />
+                  <ActionButton icon="file" tone="warm" label={lang === 'en' ? 'Drafts' : '下書き'} count={draftCount} to="/history?filter=DRAFT" />
+                  <ActionButton icon="history" tone="warm" label={lang === 'en' ? 'In Progress' : '申請中'} count={pendingCount} to="/history?filter=PENDING_APPROVAL" />
+                  <ActionButton icon="wallet" tone="mustard" label={lang === 'en' ? 'Unsettled' : '未精算'} count={approvedCount} onClick={() => setShowUnsettled(true)} />
+                  <ActionButton icon="arrow-back" tone="ringo" label={lang === 'en' ? 'Returned' : '差し戻し'} count={returnedCount} to="/history?filter=RETURNED" />
+                </Section>
 
-                  {/* Recent applications */}
-                  {recentApps.length > 0 && (
-                    <div className="animate-fade-up space-y-2">
-                      <div className="flex items-center justify-between">
-                        <h3 className="section-title">{lang === 'en' ? 'Recent applications' : '最近の申請'}</h3>
-                        <Link to="/history" className="text-xs font-semibold text-ringo-500 hover:text-ringo-600 transition-colors">{lang === 'en' ? 'All →' : 'すべて見る →'}</Link>
-                      </div>
-                      <RecentAppsList apps={recentApps} lang={lang} dateLocale={dateLocale} t={t} />
-                    </div>
-                  )}
-                </div>
+                {perms.canApprove && (
+                  <Section title={lang === 'en' ? 'Approve' : '承認する'}>
+                    <ActionButton icon="inbox" tone="ringo" label={lang === 'en' ? 'Pending' : '未処理'} count={pendingApprovalsTotal} onClick={() => setShowAllPending(true)} />
+                    <ActionButton icon="check" tone="warm" label={lang === 'en' ? 'Confirm' : '回付予定'} count={confirmTotal} to="/approvals?action=confirm" />
+                    <ActionButton icon="users" tone="warm" label={lang === 'en' ? 'Proxy Approval' : '代理承認'} count={scheduledReviewTotal} to="/approvals?proxy=1" />
+                  </Section>
                 )}
-              </div>
 
+                <Section title={lang === 'en' ? 'History' : '履歴'}>
+                  <ActionButton icon="history" tone="warm" label={lang === 'en' ? 'Application History' : '申請履歴'} to="/history" />
+                  {perms.canApprove && (
+                    <ActionButton icon="history" tone="warm" label={lang === 'en' ? 'Approval History' : '承認履歴'} to="/approval-history" />
+                  )}
+                </Section>
+              </div>
             </>
           )}
 
