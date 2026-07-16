@@ -264,7 +264,14 @@ export default function FormBuilderV2({
       return;
     }
     const uid = genUid();
-    setCurrentFields([...currentFields, newFieldOfType(type, currentFields.length)]);
+    const nf = newFieldOfType(type, currentFields.length);
+    // Safe default: the first text field in a form becomes the subject, so no
+    // form ever ships with a blank subject column in History/Approvals.
+    const isTextType = type === 'text' || type === 'textarea';
+    const hasSubject = currentFields.some((f) =>
+      f.row_role === 'subject' || (f.show_in_row && ['text', 'textarea', 'select'].includes(f.type)));
+    if (isTextType && !hasSubject) { nf.row_role = 'subject'; nf.show_in_row = true; }
+    setCurrentFields([...currentFields, nf]);
     setCurrentIds([...currentIds, uid]);
     setSelectedUid(uid); setSelectedChild(null);
     setMobileTab('edit');

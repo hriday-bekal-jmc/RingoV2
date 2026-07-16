@@ -261,3 +261,10 @@ export function getPermissions(role?: string, isAdmin = false): RolePermissions 
 }
 
 export { ROLE_MAP };
+
+// Single source of truth for "selectable business roles" (excludes ADMIN,
+// which is the separate is_admin flag, not a role a user is assigned in these
+// dropdowns). Derived from ROLE_MAP so a new role added there needs no other
+// frontend edit — was previously hand-copied into UsersTab.tsx and
+// RoutesTab.tsx as a literal array that could silently drift out of sync.
+export const BUSINESS_ROLES = (Object.keys(ROLE_MAP) as Role[]).filter((r) => r !== 'ADMIN');

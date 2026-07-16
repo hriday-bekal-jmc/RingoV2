@@ -7,7 +7,8 @@ export type IconName =
   | 'users' | 'user' | 'user-plus' | 'search' | 'history' | 'clock' | 'arrow-right' | 'cog'
   | 'plane' | 'cart' | 'laptop' | 'calendar' | 'sun' | 'train' | 'warning' | 'sparkle'
   | 'route' | 'gift' | 'clipboard' | 'glass'
-  | 'briefcase' | 'building' | 'home' | 'phone' | 'mail' | 'star' | 'shield' | 'heart' | 'car' | 'globe';
+  | 'briefcase' | 'building' | 'home' | 'phone' | 'mail' | 'star' | 'shield' | 'heart' | 'car' | 'globe'
+  | 'x' | 'pencil' | 'trash' | 'copy' | 'dots';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   plus:          <path d="M12 5v14M5 12h14" />,
@@ -46,6 +47,11 @@ const PATHS: Record<IconName, React.ReactNode> = {
   heart:         <path d="M12 20s-7-4.5-9.5-9A5 5 0 0112 5a5 5 0 019.5 6c-2.5 4.5-9.5 9-9.5 9z" />,
   car:           <><path d="M4 16l1.5-5A2 2 0 017.4 9.5h9.2A2 2 0 0118.5 11L20 16" /><rect x="2" y="16" width="20" height="4" rx="1" /><circle cx="7" cy="20" r="1.2" /><circle cx="17" cy="20" r="1.2" /></>,
   globe:         <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 010 18M12 3a14 14 0 000 18" /></>,
+  x:             <path d="M6 6l12 12M6 18L18 6" />,
+  pencil:        <path d="M4 20h4L18.5 9.5a2.1 2.1 0 00-3-3L5 17v3zM13.5 6.5l3 3" />,
+  trash:         <path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M6 7l1 13a1 1 0 001 1h8a1 1 0 001-1l1-13" />,
+  copy:          <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M4 16V6a2 2 0 012-2h10" /></>,
+  dots:          <><circle cx="12" cy="5" r="1.4" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" /><circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none" /></>,
 };
 
 // Runtime list of every icon name — powers the admin IconPicker without

@@ -312,6 +312,27 @@
   .glow-ringo  { box-shadow: 0 0 24px rgba(154, 46, 34, 0.24); }
   .glow-mustard { box-shadow: 0 0 24px rgba(201, 162, 39, 0.18); }
 
+  /* Branded scrollbar — warm, thin, ringo-tinted thumb. The border+background-clip
+     trick pads the thumb so it reads slim without a fixed narrow track. */
+  .ringo-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(154, 46, 34, 0.32) transparent;
+  }
+  .ringo-scroll::-webkit-scrollbar        { height: 12px; width: 12px; }
+  .ringo-scroll::-webkit-scrollbar-track  { background: transparent; }
+  .ringo-scroll::-webkit-scrollbar-thumb  {
+    background: rgba(154, 46, 34, 0.30);
+    border-radius: 9999px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  .ringo-scroll::-webkit-scrollbar-thumb:hover { background: rgba(154, 46, 34, 0.52); background-clip: content-box; }
+
+  /* Hide a native scrollbar while keeping the element scrollable (used on the
+     table body — the visible control is the synced sticky top scrollbar). */
+  .scrollbar-none { scrollbar-width: none; }
+  .scrollbar-none::-webkit-scrollbar { display: none; }
+
   /* Slow idle breathing glow — draws the eye to a single primary CTA
      without looping fast enough to feel like a notification/alert. */
   .glow-breathe-ringo {

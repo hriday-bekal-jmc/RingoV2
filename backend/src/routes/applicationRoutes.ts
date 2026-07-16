@@ -1134,7 +1134,7 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
       `SELECT
          a.id, a.application_number, a.status, a.created_at, a.submitted_at,
          a.settlement_submitted_at, a.archived_at,
-         a.form_data, a.settlement_data, a.template_id,
+         a.form_data, a.settlement_data, a.template_id, a.template_version_id,
          t.title_ja AS template_name, t.title AS template_title_en, t.code AS template_code,
          t.settlement_schema IS NOT NULL AS has_settlement,
          t.pattern_id,
@@ -1160,7 +1160,16 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
             SELECT 1 FROM approval_steps sr
             WHERE sr.application_id = a.id
               AND sr.stage = 'SETTLEMENT' AND sr.status = 'RETURNED'
-         )) AS settlement_returned
+         )) AS settlement_returned,
+         -- Phase-strip columns (1 row per application, both phases shown at once)
+         ringi_appr.approved_at    AS ringi_approved_at,
+         settle_appr.approved_at   AS settlement_approved_at,
+         -- processed_at (not transfer_date) — transfer_date can be entered by
+         -- soumu BEFORE they actually complete/close the settlement, so it can
+         -- show a date too early. processed_at is only set the instant they
+         -- press "complete".
+         st.processed_at AS transfer_date, st.actual_amount, st.expected_amount,
+         rc.receipt_count, rc.first_receipt_number
        FROM applications a
        JOIN form_templates t ON a.template_id = t.id
        LEFT JOIN LATERAL (
@@ -1169,6 +1178,30 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
          WHERE s.application_id = a.id AND s.status = 'PENDING'
          ORDER BY s.step_order ASC LIMIT 1
        ) ps ON TRUE
+       -- "Approved" date for a stage only counts once EVERY step in that stage
+       -- is done (no PENDING/WAITING left) — otherwise MAX(acted_at) would show
+       -- the first approver's timestamp as if the whole phase were finished.
+       LEFT JOIN LATERAL (
+         SELECT MAX(acted_at) AS approved_at FROM approval_steps
+         WHERE application_id = a.id AND stage = 'RINGI' AND status = 'APPROVED'
+           AND NOT EXISTS (
+             SELECT 1 FROM approval_steps p
+             WHERE p.application_id = a.id AND p.stage = 'RINGI' AND p.status IN ('PENDING', 'WAITING')
+           )
+       ) ringi_appr ON TRUE
+       LEFT JOIN LATERAL (
+         SELECT MAX(acted_at) AS approved_at FROM approval_steps
+         WHERE application_id = a.id AND stage = 'SETTLEMENT' AND status = 'APPROVED'
+           AND NOT EXISTS (
+             SELECT 1 FROM approval_steps p
+             WHERE p.application_id = a.id AND p.stage = 'SETTLEMENT' AND p.status IN ('PENDING', 'WAITING')
+           )
+       ) settle_appr ON TRUE
+       LEFT JOIN settlements st ON st.application_id = a.id
+       LEFT JOIN LATERAL (
+         SELECT COUNT(*)::int AS receipt_count, MIN(receipt_number) AS first_receipt_number
+         FROM receipts WHERE settlement_id = st.id
+       ) rc ON TRUE
        WHERE a.applicant_id = $1
          AND (
            $2 = 'ALL'
@@ -1215,10 +1248,22 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
     const hasMore = rows.length > limit;
     if (hasMore) rows.pop();
 
-    // Batch-load active schemas for unique templates in this page.
-    // Uses idx_form_template_versions_active (partial index, fast).
+    // Batch-load each app's LOCKED schema version so the row preview is extracted
+    // against the schema the app was actually submitted with — renaming/re-marking
+    // fields in a later version never corrupts an old row's subject/amount.
+    // Legacy apps with no version_id fall back to the template's active version.
+    const versionIds  = [...new Set(rows.map((r: any) => r.template_version_id).filter(Boolean) as string[])];
     const templateIds = [...new Set(rows.map((r: any) => r.template_id as string))];
-    const schemaMap = new Map<string, { schema_definition: any; settlement_schema: any }>();
+    const byVersion  = new Map<string, { schema_definition: any; settlement_schema: any }>();
+    const byTemplate = new Map<string, { schema_definition: any; settlement_schema: any }>();
+    if (versionIds.length > 0) {
+      const sr = await query(
+        `SELECT id, schema_definition, settlement_schema
+         FROM form_template_versions WHERE id = ANY($1::uuid[])`,
+        [versionIds],
+      );
+      for (const s of sr.rows) byVersion.set(s.id as string, { schema_definition: s.schema_definition, settlement_schema: s.settlement_schema });
+    }
     if (templateIds.length > 0) {
       const sr = await query(
         `SELECT template_id, schema_definition, settlement_schema
@@ -1226,24 +1271,19 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
          WHERE is_active = TRUE AND template_id = ANY($1::uuid[])`,
         [templateIds],
       );
-      for (const s of sr.rows) {
-        schemaMap.set(s.template_id as string, {
-          schema_definition: s.schema_definition,
-          settlement_schema: s.settlement_schema,
-        });
-      }
+      for (const s of sr.rows) byTemplate.set(s.template_id as string, { schema_definition: s.schema_definition, settlement_schema: s.settlement_schema });
     }
 
     // Extract row_preview per row; exclude raw form_data / settlement_data / template_id
     const items = rows.map((r: any) => {
-      const schemas = schemaMap.get(r.template_id);
+      const schemas = (r.template_version_id && byVersion.get(r.template_version_id)) || byTemplate.get(r.template_id);
       const row_preview = extractRowPreview(
         schemas?.schema_definition,
         r.form_data,
         schemas?.settlement_schema,
         r.settlement_data,
       );
-      const { form_data: _fd, settlement_data: _sd, template_id: _tid, ...rest } = r;
+      const { form_data: _fd, settlement_data: _sd, template_id: _tid, template_version_id: _tvid, ...rest } = r;
       return { ...rest, row_preview };
     });
 

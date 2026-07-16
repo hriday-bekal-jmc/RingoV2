@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDelayedLoading } from '../../hooks/useDelayedLoading';
 import apiClient from '../../services/apiClient';
 import { ROLE_MAP, type Role } from '../../config/permissions';
+import { useRoles } from '../../hooks/useRoles';
 import RingoLoader from '../common/RingoLoader';
 import { useLang } from '../../context/LanguageContext';
 import { RoleBadge } from './RoleBadge';
@@ -42,6 +43,16 @@ export default function PermissionsTab({ showToast }: { showToast: (msg: string,
     queryFn: async () => (await apiClient.get('/admin/role-permissions')).data,
     staleTime: 0,
   });
+
+  // Role catalog — includes any custom role an admin created via the Users
+  // tab's role tile, not just the 12 built into ROLE_MAP.
+  const { data: dbRoles = [] } = useRoles();
+  const roleLabel = (role: string, lang: 'ja' | 'en'): string => {
+    const dbRole = dbRoles.find((r) => r.code === role);
+    if (dbRole) return lang === 'en' ? dbRole.label_en : dbRole.label_ja;
+    const staticRole = ROLE_MAP[role as Role];
+    return (lang === 'en' ? staticRole?.label_en : staticRole?.label) ?? role;
+  };
 
   const showLoader = useDelayedLoading(isLoading);
 
@@ -89,7 +100,7 @@ export default function PermissionsTab({ showToast }: { showToast: (msg: string,
     setDirty((prev) => ({ ...prev, [role]: true }));
   };
 
-  const PERM_ROLES = Object.keys(ROLE_MAP) as Role[];
+  const PERM_ROLES = dbRoles.length > 0 ? dbRoles.map((r) => r.code) : Object.keys(ROLE_MAP);
 
   if (showLoader) {
     return <RingoLoader.Block />;
@@ -139,7 +150,7 @@ export default function PermissionsTab({ showToast }: { showToast: (msg: string,
                       )}
                     </div>
                     <div className="text-[10px] text-warmgray-400 mt-0.5">
-                      {t(`role_${role}`) !== `role_${role}` ? t(`role_${role}`) : (lang === 'en' ? ROLE_MAP[role as Role]?.label_en : ROLE_MAP[role as Role]?.label)}
+                      {t(`role_${role}`) !== `role_${role}` ? t(`role_${role}`) : roleLabel(role, lang)}
                     </div>
                   </td>
 
@@ -227,7 +238,7 @@ export default function PermissionsTab({ showToast }: { showToast: (msg: string,
                     )}
                   </div>
                   <div className="text-[10px] text-warmgray-400 mt-0.5">
-                    {lang === 'en' ? ROLE_MAP[role].label_en : ROLE_MAP[role].label}
+                    {roleLabel(role, lang)}
                   </div>
                 </div>
                 <button

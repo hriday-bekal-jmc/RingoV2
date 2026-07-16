@@ -1,17 +1,18 @@
 import { z } from 'zod';
 
-const BUSINESS_ROLES = [
-  'SHITSUCHO', 'GM', 'SENIOR_MANAGER', 'MANAGER', 'SUB_MANAGER',
-  'SUB_MANAGER_TSUKI', 'LEADER', 'SUB_LEADER', 'CHIEF', 'MEMBER',
-  'SENMU', 'PRESIDENT',
-] as const;
 const STAGES = ['RINGI', 'SETTLEMENT'] as const;
 const ACTION_TYPES = ['APPROVE', 'CONFIRM'] as const;
+
+// Role is a bounded string, not a static enum — admins can create custom roles
+// (Users tab role tile) beyond the 12 built-in ones. The users_role_fkey FK
+// (migration 076) is the actual validity check; an unknown role fails the
+// UPDATE/INSERT with 23503, caught in usersRouter.ts.
+const roleField = z.string().trim().min(1).max(32);
 
 export const createUserSchema = z.object({
   full_name:     z.string().min(1).max(100),
   email:         z.string().email().max(255),
-  role:          z.enum(BUSINESS_ROLES),
+  role:          roleField,
   is_admin:      z.boolean().optional(),
   department_id: z.string().uuid().optional().nullable(),
   password:      z.string().min(8).max(128).optional(),
@@ -22,7 +23,7 @@ export type CreateUserBody = z.infer<typeof createUserSchema>;
 export const updateUserSchema = z.object({
   full_name:     z.string().min(1).max(100).optional(),
   email:         z.string().email().max(255).optional(),
-  role:          z.enum(BUSINESS_ROLES).optional(),
+  role:          roleField.optional(),
   is_admin:      z.boolean().optional(),
   department_id: z.string().uuid().optional().nullable(),
   password:      z.string().min(8).max(128).optional(),
@@ -77,6 +78,20 @@ export const updateDepartmentSchema = z.object({
   name: z.string().trim().min(1).max(100),
 });
 export type UpdateDepartmentBody = z.infer<typeof updateDepartmentSchema>;
+
+// Japanese only — English display is an i18n dictionary key (role_<CODE>)
+// added by a developer when needed, not admin-authored per role. label_en is
+// still stored (mirrored from label_ja) purely as the graceful fallback for
+// languages/roles with no i18n entry yet — see rolesRouter.ts.
+export const createRoleSchema = z.object({
+  label_ja: z.string().trim().min(1).max(50),
+});
+export type CreateRoleBody = z.infer<typeof createRoleSchema>;
+
+export const updateRoleSchema = z.object({
+  label_ja: z.string().trim().min(1).max(50),
+});
+export type UpdateRoleBody = z.infer<typeof updateRoleSchema>;
 
 export const upsertDeptSlotsSchema = z.object({
   slots: z.array(z.object({

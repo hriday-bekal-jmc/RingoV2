@@ -4,8 +4,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDelayedLoading } from '../../hooks/useDelayedLoading';
 import { useScrollLock } from '../../hooks/useScrollLock';
 import apiClient from '../../services/apiClient';
-import { ROLE_MAP, type Role } from '../../config/permissions';
-import { useAssignableRoles } from '../../hooks/useRoles';
+import { ROLE_MAP, BUSINESS_ROLES as ROLES, type Role } from '../../config/permissions';
+import { useRoles, useAssignableRoles, type RoleEntry } from '../../hooks/useRoles';
 import InlineConfirm from '../common/InlineConfirm';
 import RingoLoader from '../common/RingoLoader';
 import CustomSelect from '../forms/CustomSelect';
@@ -14,12 +14,6 @@ import UserAvatar from '../common/UserAvatar';
 import { RoleBadge } from './RoleBadge';
 import ApproverPicker from './ApproverPicker';
 import type { User, Department } from './adminTypes';
-
-const ROLES = [
-  'SHITSUCHO', 'GM', 'SENIOR_MANAGER', 'MANAGER', 'SUB_MANAGER',
-  'SUB_MANAGER_TSUKI', 'LEADER', 'SUB_LEADER', 'CHIEF', 'MEMBER',
-  'SENMU', 'PRESIDENT',
-];
 
 // ─── Departments panel — rename existing, add new. No delete (FK-referenced
 //     everywhere; not requested). No code field: it's a DB-only unique
@@ -120,6 +114,138 @@ function DepartmentsPanel({ departments, onClose, showToast }: {
                       </div>
                     ) : (
                       <button onClick={() => startEdit(d)} className="text-xs text-warmgray-400 hover:text-ringo-500 transition-colors">編集</button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+// ─── Roles panel — rename existing, add new, delete unused custom roles.
+//     Mirrors DepartmentsPanel exactly. A new role gets submit-only default
+//     capabilities (role_permissions row); fine-tune can_approve/settle/admin
+//     + nav pages in the Permissions tab, same as every other role.
+//     No code field — same reasoning as departments: server-generated,
+//     nothing in the app ever displays it, so nobody has to invent one.
+
+function RolesPanel({ roles, onClose, showToast }: {
+  roles: RoleEntry[];
+  onClose: () => void;
+  showToast: (m: string, t?: 'success' | 'error' | 'info') => void;
+}) {
+  const queryClient = useQueryClient();
+  const [editingCode, setEditingCode] = useState<string | null>(null);
+  const [editJa, setEditJa] = useState('');
+  const [newJa, setNewJa] = useState('');
+  const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
+
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ['admin', 'roles'] });
+    queryClient.invalidateQueries({ queryKey: ['permissions'] });
+  };
+
+  const renameMutation = useMutation({
+    mutationFn: async ({ code, label_ja }: { code: string; label_ja: string }) =>
+      (await apiClient.patch(`/admin/roles/${code}`, { label_ja })).data,
+    onSuccess: () => { invalidate(); setEditingCode(null); showToast('ロール名を変更しました'); },
+    onError: (err: any) => showToast(`変更失敗: ${err.response?.data?.error ?? err.message}`, 'error'),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async () => (await apiClient.post('/admin/roles', { label_ja: newJa.trim() })).data,
+    onSuccess: () => { invalidate(); setNewJa(''); showToast('ロールを作成しました'); },
+    onError: (err: any) => showToast(`作成失敗: ${err.response?.data?.error ?? err.message}`, 'error'),
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (code: string) => (await apiClient.delete(`/admin/roles/${code}`)).data,
+    onSuccess: () => { invalidate(); setConfirmDeleteCode(null); showToast('ロールを削除しました'); },
+    onError: (err: any) => { showToast(`削除失敗: ${err.response?.data?.error ?? err.message}`, 'error'); setConfirmDeleteCode(null); },
+  });
+
+  const startEdit = (r: RoleEntry) => { setEditingCode(r.code); setEditJa(r.label_ja); };
+  const saveEdit = (code: string) => {
+    if (!editJa.trim()) return;
+    renameMutation.mutate({ code, label_ja: editJa.trim() });
+  };
+  const submitNew = () => { if (newJa.trim()) createMutation.mutate(); };
+
+  return createPortal(
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="absolute inset-0 bg-warmgray-900/40 backdrop-blur-sm" onClick={onClose} />
+      <div className="relative glass rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl animate-scale-in">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-white/40 shrink-0">
+          <div>
+            <p className="text-base font-bold text-warmgray-800">ロール管理</p>
+            <p className="text-xs text-warmgray-400 mt-0.5">名称変更・新規追加ができます。権限（承認・精算・管理・表示ページ）は権限タブで設定してください。</p>
+          </div>
+          <button onClick={onClose} className="w-8 h-8 rounded-full flex items-center justify-center text-warmgray-400 hover:text-warmgray-700 hover:bg-white/60 transition-colors text-lg leading-none">×</button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto px-6 py-4">
+          <table className="w-full">
+            <tbody className="divide-y divide-warmgray-100">
+              {/* Add-new row — always first, never requires scrolling to find */}
+              <tr className="bg-ringo-50/30">
+                <td className="py-3 pr-2">
+                  <input
+                    value={newJa}
+                    onChange={(e) => setNewJa(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') submitNew(); }}
+                    placeholder="ロール名"
+                    className="input text-sm py-1.5 bg-white/80 w-full"
+                  />
+                </td>
+                <td className="py-3 w-28">
+                  <button
+                    disabled={!newJa.trim() || createMutation.isPending}
+                    onClick={submitNew}
+                    className="btn-primary text-xs py-1.5 w-full disabled:opacity-40"
+                  >
+                    {createMutation.isPending ? '作成中...' : '＋ 追加'}
+                  </button>
+                </td>
+              </tr>
+
+              {roles.map((r) => (
+                <tr key={r.code}>
+                  <td className="py-3 pr-2">
+                    {editingCode === r.code ? (
+                      <input
+                        autoFocus
+                        value={editJa}
+                        onChange={(e) => setEditJa(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') saveEdit(r.code); if (e.key === 'Escape') setEditingCode(null); }}
+                        className="input text-sm py-1.5 w-full"
+                      />
+                    ) : (
+                      <span className="text-sm font-semibold text-warmgray-800">{r.label_ja}</span>
+                    )}
+                  </td>
+                  <td className="py-3 w-28">
+                    {editingCode === r.code ? (
+                      <div className="flex gap-2">
+                        <button disabled={renameMutation.isPending} onClick={() => saveEdit(r.code)} className="flex-1 text-xs font-bold text-white bg-ringo-500 hover:bg-ringo-600 rounded-lg py-1.5 disabled:opacity-40">保存</button>
+                        <button onClick={() => setEditingCode(null)} className="text-xs text-warmgray-400 hover:text-warmgray-600 px-1">✕</button>
+                      </div>
+                    ) : confirmDeleteCode === r.code ? (
+                      <div className="flex gap-1.5">
+                        <button disabled={deleteMutation.isPending} onClick={() => deleteMutation.mutate(r.code)} className="flex-1 text-xs font-bold text-white bg-red-500 hover:bg-red-600 rounded-lg py-1.5 disabled:opacity-40">削除</button>
+                        <button onClick={() => setConfirmDeleteCode(null)} className="text-xs text-warmgray-400 hover:text-warmgray-600 px-1">✕</button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2 justify-end">
+                        <button onClick={() => startEdit(r)} className="text-xs text-warmgray-400 hover:text-ringo-500 transition-colors">編集</button>
+                        {!r.is_system && (
+                          <button onClick={() => setConfirmDeleteCode(r.code)} className="text-xs text-warmgray-300 hover:text-red-500 transition-colors">削除</button>
+                        )}
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -581,6 +707,7 @@ export default function UsersTab({ showToast }: {
   const [replaceToId, setReplaceToId] = useState<string>('__null__');
   const [replacing, setReplacing] = useState(false);
   const [showDeptPanel, setShowDeptPanel] = useState(false);
+  const [showRolePanel, setShowRolePanel] = useState(false);
 
   // Admin reference data — changes rarely (few times/month). Cache aggressively.
   const { data: users = [], isLoading } = useQuery<User[]>({
@@ -598,6 +725,16 @@ export default function UsersTab({ showToast }: {
     staleTime: 10 * 60_000,
     gcTime:    15 * 60_000,
   });
+
+  const { data: roles = [] } = useRoles();
+  // ADMIN excluded — it's the separate is_admin flag, not a role users are assigned.
+  const businessRoles = roles.filter((r) => r.code !== 'ADMIN');
+  // Role filter/select options: live DB roles when loaded, static ROLE_MAP as
+  // instant fallback before the first fetch resolves (same pattern as the
+  // user-edit modal's roleOptions).
+  const roleOptions = businessRoles.length > 0
+    ? businessRoles.map((r) => ({ value: r.code, label: r.label_ja }))
+    : ROLES.map((r) => ({ value: r, label: ROLE_MAP[r as Role]?.label ?? r }));
 
   const createUser = useMutation({
     mutationFn: async (data: Record<string, any>) => (await apiClient.post('/admin/users', data)).data,
@@ -692,6 +829,13 @@ export default function UsersTab({ showToast }: {
           showToast={showToast}
         />
       )}
+      {showRolePanel && (
+        <RolesPanel
+          roles={roles}
+          onClose={() => setShowRolePanel(false)}
+          showToast={showToast}
+        />
+      )}
 
       {/* Filters — full-width on mobile, inline on tablet+ */}
       <div className="space-y-3 mb-5">
@@ -724,15 +868,28 @@ export default function UsersTab({ showToast }: {
               </svg>
             </button>
           </div>
-          <CustomSelect
-            className="w-full sm:w-36"
-            options={[
-              { value: '', label: t('admin_filter_all_role') },
-              ...ROLES.map((r) => ({ value: r, label: ROLE_MAP[r as Role]?.label ?? r })),
-            ]}
-            value={roleFilter}
-            onChange={setRoleFilter}
-          />
+          <div className="flex items-center gap-1 w-full sm:w-auto">
+            <CustomSelect
+              className="w-full sm:w-36"
+              options={[
+                { value: '', label: t('admin_filter_all_role') },
+                ...roleOptions,
+              ]}
+              value={roleFilter}
+              onChange={setRoleFilter}
+            />
+            <button
+              type="button"
+              onClick={() => setShowRolePanel(true)}
+              title="ロールを管理"
+              className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-warmgray-400 hover:text-ringo-600 hover:bg-white/60 transition-colors"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M10.343 3.94c.09-.542.56-.94 1.11-.94h1.093c.55 0 1.02.398 1.11.94l.149.894c.07.424.384.764.78.93.398.164.855.142 1.205-.108l.737-.527a1.125 1.125 0 011.45.12l.773.774c.39.389.44 1.002.12 1.45l-.527.737c-.25.35-.272.806-.107 1.204.165.397.505.71.93.78l.893.15c.543.09.94.56.94 1.109v1.094c0 .55-.397 1.02-.94 1.11l-.893.149c-.425.07-.765.383-.93.78-.165.398-.143.854.107 1.204l.527.738c.32.447.269 1.06-.12 1.45l-.774.773a1.125 1.125 0 01-1.449.12l-.738-.526c-.35-.25-.806-.272-1.203-.107-.397.165-.71.505-.781.929l-.149.894c-.09.542-.56.94-1.11.94h-1.094c-.55 0-1.019-.398-1.11-.94l-.148-.894c-.071-.424-.384-.764-.781-.93-.398-.164-.854-.142-1.204.108l-.738.527c-.447.32-1.06.269-1.45-.12l-.773-.774a1.125 1.125 0 01-.12-1.45l.527-.737c.25-.35.272-.806.107-1.203-.165-.397-.505-.71-.929-.78l-.894-.15c-.542-.09-.94-.56-.94-1.109v-1.094c0-.55.398-1.02.94-1.11l.894-.149c.424-.07.764-.383.93-.78.165-.398.143-.854-.107-1.204l-.527-.738a1.125 1.125 0 01.12-1.45l.773-.773a1.125 1.125 0 011.45-.12l.737.527c.35.25.807.272 1.204.107.397-.165.71-.505.78-.929l.15-.894z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+            </button>
+          </div>
           <div className="flex rounded-xl overflow-hidden border border-white/70 w-full sm:w-auto">
             {(['all', 'active', 'inactive'] as const).map((v) => (
               <button

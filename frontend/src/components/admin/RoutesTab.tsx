@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDelayedLoading } from '../../hooks/useDelayedLoading';
 import apiClient from '../../services/apiClient';
-import { ROLE_MAP, type Role } from '../../config/permissions';
+import { ROLE_MAP, BUSINESS_ROLES as ROLES, type Role } from '../../config/permissions';
+import { useRoles } from '../../hooks/useRoles';
 import InlineConfirm from '../common/InlineConfirm';
 import RingoLoader from '../common/RingoLoader';
 import CustomSelect from '../forms/CustomSelect';
@@ -10,12 +11,6 @@ import { useLang } from '../../context/LanguageContext';
 import UserAvatar from '../common/UserAvatar';
 import { RoleBadge } from './RoleBadge';
 import type { User, Department, ApprovalRoute, Template } from './adminTypes';
-
-const ROLES = [
-  'SHITSUCHO', 'GM', 'SENIOR_MANAGER', 'MANAGER', 'SUB_MANAGER',
-  'SUB_MANAGER_TSUKI', 'LEADER', 'SUB_LEADER', 'CHIEF', 'MEMBER',
-  'SENMU', 'PRESIDENT',
-];
 
 // ─── Approver Picker ─────────────────────────────────────────────────────────
 
@@ -32,6 +27,10 @@ function ApproverPicker({ users, departments, value, onChange }: ApproverPickerP
   const [search, setSearch] = useState('');
   const [deptFilter, setDeptFilter] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
+  const { data: dbRoles = [] } = useRoles();
+  const roleOptions = dbRoles.length > 0
+    ? dbRoles.filter((r) => r.code !== 'ADMIN').map((r) => ({ value: r.code, label: lang === 'en' ? r.label_en : r.label_ja }))
+    : ROLES.map((r) => ({ value: r, label: ROLE_MAP[r as Role]?.label ?? r }));
 
   // Toggle a user: append to the end if new (preserves click order), remove otherwise.
   const toggle = (id: string) =>
@@ -80,7 +79,7 @@ function ApproverPicker({ users, departments, value, onChange }: ApproverPickerP
           className="w-32"
           options={[
             { value: '', label: t('admin_filter_all_role') },
-            ...ROLES.map((r) => ({ value: r, label: ROLE_MAP[r as Role]?.label ?? r })),
+            ...roleOptions,
           ]}
           value={roleFilter}
           onChange={setRoleFilter}

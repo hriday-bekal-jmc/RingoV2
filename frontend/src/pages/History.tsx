@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import CustomSelect from '../components/forms/CustomSelect';
@@ -10,7 +11,7 @@ import ConfirmDialog from '../components/common/ConfirmDialog';
 import { useLang } from '../context/LanguageContext';
 import { templateLabel } from '../config/templateLabels';
 import RingoLoader from '../components/common/RingoLoader';
-import PatternBadge from '../components/common/PatternBadge';
+import Icon from '../components/common/Icon';
 import { Sk } from '../components/common/Skeleton';
 
 interface RowTextPreview { label: string; label_en: string; value: string }
@@ -19,7 +20,7 @@ interface RowNumberPreview {
   compare_label?: string; compare_label_en?: string; compare_value?: number | null;
   is_different: boolean;
 }
-interface RowPreview { text: RowTextPreview | null; numbers: RowNumberPreview[] }
+interface RowPreview { text: RowTextPreview | null; chips?: RowTextPreview[]; numbers: RowNumberPreview[] }
 
 interface Application {
   id: string;
@@ -38,15 +39,151 @@ interface Application {
   /** RETURNED app whose returned step was in the SETTLEMENT phase → belongs in
       the settlement-pending bucket (edit & resend), not the ringi返し戻し bucket. */
   settlement_returned?: boolean;
+  // Phase strip (two-phase / pattern-3 apps) — both phases' dates in one row.
+  submitted_at?: string | null;
+  ringi_approved_at?: string | null;
+  settlement_submitted_at?: string | null;
+  settlement_approved_at?: string | null;
+  transfer_date?: string | null;
+  actual_amount?: number | null;
+  expected_amount?: number | null;
+  receipt_count?: number;
+  first_receipt_number?: string | null;
+}
+
+// Compact m/d date for the phase strip — '—' when the phase hasn't happened yet.
+function fmtShortDate(iso: string | null | undefined, dateLocale: string): string {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleDateString(dateLocale, { month: 'numeric', day: 'numeric' });
+}
+
+// Synced horizontal scrollbar that sits ABOVE the table (sticky to the top of
+// the scroll area) instead of at the bottom of a very long list. It only shows
+// when the table actually overflows horizontally (e.g. sidebar open), and mirrors
+// scroll position with the table body both ways. Styled via .ringo-scroll.
+function TopScrollbar({ targetRef }: { targetRef: React.RefObject<HTMLDivElement | null> }) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  const [overflowing, setOverflowing] = useState(false);
+  const lock = useRef(false);
+
+  useEffect(() => {
+    const target = targetRef.current;
+    if (!target) return;
+    const measure = () => {
+      setWidth(target.scrollWidth);
+      setOverflowing(target.scrollWidth > target.clientWidth + 1);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(target);
+    const onTarget = () => {
+      if (lock.current || !barRef.current) return;
+      lock.current = true; barRef.current.scrollLeft = target.scrollLeft; lock.current = false;
+    };
+    target.addEventListener('scroll', onTarget, { passive: true });
+    return () => { ro.disconnect(); target.removeEventListener('scroll', onTarget); };
+  }, [targetRef]);
+
+  const onBar = () => {
+    const target = targetRef.current, bar = barRef.current;
+    if (!target || !bar || lock.current) return;
+    lock.current = true; target.scrollLeft = bar.scrollLeft; lock.current = false;
+  };
+
+  return (
+    <div
+      ref={barRef}
+      onScroll={onBar}
+      aria-hidden
+      className="ringo-scroll sticky top-0 z-20 overflow-x-auto overflow-y-hidden overscroll-x-contain transition-[height] duration-150"
+      style={{ height: overflowing ? 14 : 0 }}
+    >
+      <div style={{ width, height: 1 }} />
+    </div>
+  );
+}
+
+// Shared column template — header and every row use the exact same grid so
+// values line up vertically like a spreadsheet. Each phase date is its own
+// column (稟議申請 / 稟議承認 / 精算申請 / 精算承認 / 振込). Phase-advancing
+// actions live IN the date cell they'll eventually fill (submit → 稟議申請,
+// 精算入力 → 精算申請, 訂正 → 精算承認); copy/edit/delete live in a kebab menu.
+const GRID_COLS = 'grid-cols-[96px_150px_minmax(120px,1fr)_88px_64px_92px_80px_64px_92px_44px]';
+
+// Per-row overflow menu (copy / edit / delete). Portal-rendered at the button's
+// screen rect so it's never clipped by the table's overflow-x container, and
+// closes on outside click / scroll / resize. Renders nothing when empty.
+interface RowMenuItem { label: string; onClick: () => void; danger?: boolean }
+function RowActionsMenu({ items }: { items: RowMenuItem[] }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(false);
+    const onDoc = (e: MouseEvent) => { if (btnRef.current && !btnRef.current.contains(e.target as Node)) setOpen(false); };
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    document.addEventListener('mousedown', onDoc);
+    return () => {
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+      document.removeEventListener('mousedown', onDoc);
+    };
+  }, [open]);
+
+  if (items.length === 0) return null;
+
+  const toggle = () => {
+    const r = btnRef.current?.getBoundingClientRect();
+    if (r) setPos({ top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) });
+    setOpen((o) => !o);
+  };
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        onClick={toggle}
+        title="操作"
+        className="p-1.5 rounded-lg text-warmgray-400 hover:text-warmgray-700 hover:bg-white/60 transition-colors"
+      >
+        <Icon name="dots" className="w-4 h-4" />
+      </button>
+      {open && pos && createPortal(
+        <div
+          className="fixed z-[60] min-w-[132px] bg-white rounded-xl shadow-[0_8px_28px_rgba(60,40,20,0.18)] border border-warmgray-100 py-1 animate-scale-in origin-top-right"
+          style={{ top: pos.top, right: pos.right }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {items.map((it, i) => (
+            <button
+              key={i}
+              onClick={() => { it.onClick(); setOpen(false); }}
+              className={`w-full text-left px-3 py-2 text-xs font-medium hover:bg-warmgray-50 transition-colors ${it.danger ? 'text-red-500' : 'text-warmgray-700'}`}
+            >
+              {it.label}
+            </button>
+          ))}
+        </div>,
+        document.body,
+      )}
+    </>
+  );
 }
 
 function Toast({ message, type }: { message: string; type: 'success' | 'error' }) {
-  return (
-    <div className={`fixed top-6 right-6 z-50 animate-scale-in flex items-center gap-3 px-5 py-3.5 rounded-2xl shadow-lg text-sm font-semibold
+  // Portal to <body> so position:fixed pins to the viewport, not a .glass card
+  // ancestor whose backdrop-filter would otherwise trap it (see common/Toast).
+  return createPortal(
+    <div className={`fixed top-6 right-6 z-[70] animate-scale-in flex items-center gap-3 px-5 py-3.5 rounded-2xl shadow-lg text-sm font-semibold
       ${type === 'success' ? 'bg-emerald-500 text-white' : 'bg-ringo-500 text-white'}`}>
       <span className="text-base">{type === 'success' ? '✓' : '✕'}</span>
       {message}
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -219,6 +356,10 @@ export default function History() {
     fetchNextPage();
   }, [sorted.length, hasNextPage, isFetchingNextPage, statusFilter, fetchNextPage]);
 
+  // Desktop table scrolls horizontally within scrollRef (top synced scrollbar);
+  // the page (viewport) is the vertical scroller for both desktop + mobile, so
+  // the shared sentinel is observed against the viewport (default root).
+  const scrollRef = useRef<HTMLDivElement>(null);
   const sentinelRef = useScrollEnd(
     useCallback(() => { if (hasNextPage && !isFetchingNextPage) fetchNextPage(); }, [hasNextPage, isFetchingNextPage, fetchNextPage]),
     hasNextPage ?? false,
@@ -450,172 +591,317 @@ export default function History() {
             )}
           </div>
         ) : (
-          <div className={`card !p-0 overflow-hidden transition-opacity duration-200 ${isFetching && !isFetchingNextPage ? 'opacity-60 pointer-events-none' : 'opacity-100'}`}>
-            {/*
-              key={statusFilter} forces React to remount the list when the
-              filter pill changes. That triggers the fade-up animation on
-              every <li> below, giving a smooth filter transition instead
-              of a choppy in-place swap.
-            */}
-            <ul key={statusFilter} className="divide-y divide-white/30">
+          <div className={`transition-opacity duration-200 ${isFetching && !isFetchingNextPage ? 'opacity-60 pointer-events-none' : 'opacity-100'}`}>
+            {/* ══ DESKTOP / tablet — spreadsheet table (md+) ══ */}
+            <div className="hidden md:block">
+            {/* Synced horizontal scrollbar above the table — sticky to the top so
+                it's reachable without scrolling to the last row, and only shown
+                when the table overflows (e.g. sidebar open). */}
+            <TopScrollbar targetRef={scrollRef} />
+            <div className="card !p-0 overflow-hidden">
+            <div ref={scrollRef} className="overflow-x-auto scrollbar-none">
+              <div className="min-w-[980px]">
+                {/* Header — same column template as every row, one column per phase date. */}
+                <div className={`grid ${GRID_COLS} gap-2 px-4 py-2.5 border-b border-white/40 bg-warmgray-50/50 sticky top-0 z-10`}>
+                  <span className="section-title mb-0">{lang === 'en' ? 'Status' : 'ステータス'}</span>
+                  <span className="section-title mb-0">{lang === 'en' ? 'Type' : '申請区分'}</span>
+                  <span className="section-title mb-0">{lang === 'en' ? 'Subject' : '件名'}</span>
+                  <span className="section-title mb-0 text-right leading-tight">{lang === 'en' ? 'Ringi' : '稟議'}<br /><span className="text-warmgray-300 normal-case tracking-normal">{lang === 'en' ? 'submit' : '申請'}</span></span>
+                  <span className="section-title mb-0 text-right leading-tight">{lang === 'en' ? 'Ringi' : '稟議'}<br /><span className="text-warmgray-300 normal-case tracking-normal">{lang === 'en' ? 'appr' : '承認'}</span></span>
+                  <span className="section-title mb-0 text-right leading-tight">{lang === 'en' ? 'Settle' : '精算'}<br /><span className="text-warmgray-300 normal-case tracking-normal">{lang === 'en' ? 'submit' : '申請'}</span></span>
+                  <span className="section-title mb-0 text-right leading-tight">{lang === 'en' ? 'Settle' : '精算'}<br /><span className="text-warmgray-300 normal-case tracking-normal">{lang === 'en' ? 'appr' : '承認'}</span></span>
+                  <span className="section-title mb-0 text-right leading-tight">{lang === 'en' ? 'Transfer' : '振込'}<br /><span className="text-warmgray-300 normal-case tracking-normal">{lang === 'en' ? 'date' : '予定'}</span></span>
+                  <span className="section-title mb-0 text-right">{lang === 'en' ? 'Amount' : '合計金額'}</span>
+                  <span className="section-title mb-0 text-right">{lang === 'en' ? '' : '操作'}</span>
+                </div>
+
+                {/*
+                  key={statusFilter} forces React to remount the list when the
+                  filter pill changes. That triggers the fade-up animation on
+                  every row below, giving a smooth filter transition instead
+                  of a choppy in-place swap.
+                */}
+                <ul key={statusFilter} className="divide-y divide-white/30">
+                  {sorted.map((app, idx) => {
+                    const isSettlementReturned = !!app.settlement_returned;
+                    const cls = STATUS_CLS[app.status] ?? 'badge-draft';
+                    const label = STATUS_LABEL[app.status] ?? app.status;
+                    const isDraft = app.status === 'DRAFT';
+                    const isReturned = app.status === 'RETURNED';
+                    const isSettleable = app.status === 'APPROVED' && app.has_settlement;
+                    const hasDiff = app.row_preview?.numbers.some((n) => n.is_different) ?? false;
+
+                    // Two-phase (立替精算申請) apps show both phases' columns; single-phase show '—'.
+                    const isTakekai = app.has_settlement;
+                    const amount = isTakekai ? (app.actual_amount ?? app.expected_amount) : (app.row_preview?.numbers?.[0]?.value ?? null);
+
+                    return (
+                      <li
+                        key={app.id}
+                        className={`group list-virt relative grid ${GRID_COLS} gap-2 items-center px-4 py-3 hover:bg-white/40 transition-colors duration-100 animate-fade-up cursor-pointer${hasDiff ? ' border-l-[3px] border-amber-500' : ''}`}
+                        style={{ animationDelay: `${Math.min(idx, 12) * 30}ms` }}
+                        onClick={() => navigate(`/applications/${app.id}`)}
+                      >
+                        {/* Status */}
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <div className={`w-2 h-2 rounded-full shrink-0 ${
+                            isDraft ? 'bg-warmgray-400' :
+                            app.status === 'PENDING_APPROVAL' ? 'bg-amber-400' :
+                            app.status === 'PENDING_SETTLEMENT' ? 'bg-teal-400' :
+                            app.status === 'APPROVED' || app.status === 'COMPLETED' ? 'bg-emerald-400' :
+                            app.status === 'REJECTED' ? 'bg-red-400' :
+                            app.status === 'RETURNED' ? 'bg-amber-500' :
+                            'bg-warmgray-300'
+                          }`} />
+                          {isSettlementReturned
+                            ? <span className="badge-returned text-[10px] truncate">↩ {t('unsettled_returned_badge')}</span>
+                            : <span className={`${cls} text-[10px] truncate`}>{label}</span>}
+                        </div>
+
+                        {/* Type — template name + application ID (one ID per application) */}
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-warmgray-800 truncate">
+                            {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
+                          </p>
+                          <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+                            <span className="text-[10px] text-warmgray-400 font-mono truncate" title={app.application_number ?? undefined}>
+                              {app.application_number ?? '—'}
+                            </span>
+                            {(isDraft || isReturned) && (
+                              <span className="text-[9px] text-warmgray-400 font-medium shrink-0">{t('history_editable')}</span>
+                            )}
+                            {app.archived_at && (
+                              <span className="text-[9px] font-semibold px-1 py-0.5 rounded-full bg-warmgray-100 text-warmgray-500 ring-1 ring-warmgray-200/70 shrink-0">
+                                {lang === 'en' ? 'Archived' : 'アーカイブ'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Subject — primary value on top, remaining show_in_row fields as one
+                            truncated chip line below (never wraps → no vertical clipping) */}
+                        <div className="min-w-0">
+                          <p className="text-xs text-warmgray-700 truncate font-medium">
+                            {app.row_preview?.text?.value ?? '—'}
+                          </p>
+                          {app.row_preview?.chips && app.row_preview.chips.length > 1 && (
+                            <p className="text-[10px] text-warmgray-400 truncate mt-0.5">
+                              {app.row_preview.chips.slice(1).map((c, ci) => (
+                                <span key={ci}>
+                                  {ci > 0 && <span className="text-warmgray-300"> · </span>}
+                                  <span className="text-warmgray-400">{lang === 'en' ? c.label_en : c.label}:</span>{' '}{c.value}
+                                </span>
+                              ))}
+                            </p>
+                          )}
+                          {(app.status === 'PENDING_APPROVAL' || app.status === 'PENDING_SETTLEMENT') && app.current_step != null && app.total_steps ? (
+                            <div className="flex items-center gap-1 mt-0.5">
+                              {Array.from({ length: app.total_steps }).map((_, sidx) => {
+                                const n = sidx + 1;
+                                const cur = app.current_step!;
+                                return <span key={sidx} className={`w-1.5 h-1.5 rounded-full ${n < cur ? 'bg-emerald-400' : n === cur ? 'bg-ringo-500 ring-2 ring-ringo-200' : 'bg-surface-200'}`} />;
+                              })}
+                              <span className="text-[9px] text-warmgray-400 ml-1">{app.current_step}/{app.total_steps}</span>
+                            </div>
+                          ) : null}
+                        </div>
+
+                        {/* 稟議申請日 — or the draft's 申請する button (date blank until submitted) */}
+                        <div className="text-right min-w-0">
+                          {isDraft ? (
+                            <button
+                              className="btn-primary text-[11px] px-2 py-1 rounded-lg whitespace-nowrap"
+                              disabled={submitDraft.isPending}
+                              onClick={(e) => { e.stopPropagation(); setConfirmSubmit(app); }}
+                              title={t('btn_submit')}
+                            >
+                              {t('btn_submit')}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-warmgray-600 tabular-nums">{fmtShortDate(app.submitted_at, dateLocale)}</span>
+                          )}
+                        </div>
+
+                        {/* 稟議承認日 */}
+                        <span className="text-xs text-warmgray-600 text-right tabular-nums">{fmtShortDate(app.ringi_approved_at, dateLocale)}</span>
+
+                        {/* 精算申請日 — or the 精算入力 button (date blank until settlement submitted) */}
+                        <div className="text-right min-w-0">
+                          {isSettleable ? (
+                            <button
+                              className="btn-primary text-[11px] px-2 py-1 rounded-lg bg-teal-500 hover:bg-teal-600 border-teal-500 hover:border-teal-600 whitespace-nowrap"
+                              onClick={(e) => { e.stopPropagation(); navigate(`/applications/${app.id}/settlement`); }}
+                              title={t('btn_settle')}
+                            >
+                              {t('btn_settle')}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-warmgray-600 tabular-nums">{isTakekai ? fmtShortDate(app.settlement_submitted_at, dateLocale) : '—'}</span>
+                          )}
+                        </div>
+
+                        {/* 精算承認日 — or the ↩訂正 fix button (date blank for a returned settlement) */}
+                        <div className="text-right min-w-0">
+                          {isSettlementReturned ? (
+                            <button
+                              className="btn-primary text-[11px] px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 border-amber-500 hover:border-amber-600 whitespace-nowrap"
+                              onClick={(e) => { e.stopPropagation(); navigate(`/applications/${app.id}`); }}
+                              title={t('btn_correct_resend')}
+                            >
+                              ↩ {lang === 'en' ? 'Fix' : '訂正'}
+                            </button>
+                          ) : (
+                            <span className="text-xs text-warmgray-600 tabular-nums">{isTakekai ? fmtShortDate(app.settlement_approved_at, dateLocale) : '—'}</span>
+                          )}
+                        </div>
+
+                        {/* 振込予定日 */}
+                        <span className="text-xs text-warmgray-600 text-right tabular-nums">{isTakekai ? fmtShortDate(app.transfer_date, dateLocale) : '—'}</span>
+
+                        {/* 合計金額 — before→after compare, amber when settlement differs from ringi */}
+                        <div className="flex flex-col items-end gap-0.5 min-w-0">
+                          {app.row_preview?.numbers && app.row_preview.numbers.length > 0 ? (
+                            app.row_preview.numbers.map((n, ni) => (
+                              <div key={ni} className="flex items-baseline gap-1 justify-end w-full">
+                                {n.compare_value !== undefined && n.compare_value !== null && (
+                                  <span className={`text-[10px] tabular-nums ${n.is_different ? 'text-amber-500' : 'text-warmgray-400'}`}>
+                                    {n.compare_value.toLocaleString()}→
+                                  </span>
+                                )}
+                                <span className={`text-xs font-bold tabular-nums ${n.is_different ? 'text-amber-600' : 'text-warmgray-700'}`}>
+                                  {n.value !== null ? n.value.toLocaleString() : '—'}
+                                </span>
+                              </div>
+                            ))
+                          ) : (
+                            <span className="text-xs font-bold tabular-nums text-warmgray-700">
+                              {amount != null ? amount.toLocaleString() : '—'}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* 操作 — copy / edit / delete tucked into a compact kebab menu */}
+                        <div className="flex justify-end" onClick={(e) => e.stopPropagation()}>
+                          <RowActionsMenu
+                            items={[
+                              ...(isDraft ? [
+                                { label: t('history_edit'),   onClick: () => navigate(`/applications/${app.id}`) },
+                                { label: t('history_delete'), onClick: () => setConfirmDelete(app), danger: true },
+                              ] : []),
+                              ...(app.status === 'COMPLETED' && app.template_code ? [
+                                { label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
+                              ] : []),
+                            ]}
+                          />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            </div>
+            </div>
+            </div>
+
+            {/* ══ MOBILE — stacked cards (<md) ══ */}
+            <ul className="md:hidden space-y-2.5">
               {sorted.map((app, idx) => {
                 const isSettlementReturned = !!app.settlement_returned;
                 const cls = STATUS_CLS[app.status] ?? 'badge-draft';
                 const label = STATUS_LABEL[app.status] ?? app.status;
                 const isDraft = app.status === 'DRAFT';
-                const isReturned = app.status === 'RETURNED';
                 const isSettleable = app.status === 'APPROVED' && app.has_settlement;
                 const hasDiff = app.row_preview?.numbers.some((n) => n.is_different) ?? false;
-
-                // Phase badge for 立替精算申請 (two-stage)
                 const isTakekai = app.has_settlement;
-                const phaseBadge: { text: string; cls: string } | null = isTakekai
-                  ? app.status === 'PENDING_APPROVAL'
-                    ? { text: t('phase_ringi'),          cls: 'bg-ringo-50 text-ringo-600 border border-ringo-200/60' }
-                    : app.status === 'APPROVED'
-                    ? { text: t('phase_waiting_settle'), cls: 'bg-amber-50 text-amber-600 border border-amber-200/60' }
-                    : app.status === 'PENDING_SETTLEMENT'
-                    ? { text: t('phase_settlement'),     cls: 'bg-teal-50 text-teal-600 border border-teal-200/60' }
-                    : null
-                  : null;
+                const amount = isTakekai ? (app.actual_amount ?? app.expected_amount) : (app.row_preview?.numbers?.[0]?.value ?? null);
+                const menuItems: RowMenuItem[] = [
+                  ...(isDraft ? [
+                    { label: t('history_edit'),   onClick: () => navigate(`/applications/${app.id}`) },
+                    { label: t('history_delete'), onClick: () => setConfirmDelete(app), danger: true },
+                  ] : []),
+                  ...(app.status === 'COMPLETED' && app.template_code ? [
+                    { label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
+                  ] : []),
+                ];
 
                 return (
                   <li
                     key={app.id}
-                    className={`list-virt flex items-center gap-4 px-5 py-4 hover:bg-white/40 transition-colors duration-100 animate-fade-up cursor-pointer${hasDiff ? ' border-l-[3px] border-amber-500' : ''}`}
+                    className={`card !p-4 space-y-2 animate-fade-up cursor-pointer active:scale-[0.99] transition-transform${hasDiff ? ' border-l-[3px] border-amber-500' : ''}`}
                     style={{ animationDelay: `${Math.min(idx, 12) * 30}ms` }}
                     onClick={() => navigate(`/applications/${app.id}`)}
                   >
-                    {/* Status dot */}
-                    <div className={`w-2 h-2 rounded-full shrink-0 ${
-                      isDraft ? 'bg-warmgray-400' :
-                      app.status === 'PENDING_APPROVAL' ? 'bg-amber-400' :
-                      app.status === 'PENDING_SETTLEMENT' ? 'bg-teal-400' :
-                      app.status === 'APPROVED' || app.status === 'COMPLETED' ? 'bg-emerald-400' :
-                      app.status === 'REJECTED' ? 'bg-red-400' :
-                      app.status === 'RETURNED' ? 'bg-amber-500' :
-                      'bg-warmgray-300'
-                    }`} />
-
-                    {/* Main info */}
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <p className="text-sm font-semibold text-warmgray-800 truncate">
-                          {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
-                        </p>
-                        <PatternBadge patternId={app.pattern_id} />
-                        {isSettlementReturned
-                          ? <span className="badge-returned">↩ {t('unsettled_returned_badge')}</span>
-                          : <span className={cls}>{label}</span>}
-                        {phaseBadge && (
-                          <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${phaseBadge.cls}`}>
-                            {phaseBadge.text}
-                          </span>
-                        )}
-                        {(isDraft || isReturned) && (
-                          <span className="text-[10px] text-warmgray-400 font-medium">{t('history_editable')}</span>
-                        )}
-                        {app.archived_at && (
-                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-warmgray-100 text-warmgray-500 ring-1 ring-warmgray-200/70">
-                            {lang === 'en' ? 'Archived' : 'アーカイブ'}
-                          </span>
-                        )}
-                      </div>
-                      {app.row_preview?.text && (
-                        <p className="text-[11px] text-warmgray-600 mt-0.5 truncate font-medium">
-                          {lang === 'en' ? app.row_preview.text.label_en : app.row_preview.text.label}
-                          {': '}
-                          {app.row_preview.text.value}
-                        </p>
-                      )}
-                      {(app.status === 'PENDING_APPROVAL' || app.status === 'PENDING_SETTLEMENT') && app.current_step != null && app.total_steps ? (
-                        <div className="flex items-center gap-1.5 mt-1">
-                          {Array.from({ length: app.total_steps }).map((_, idx) => {
-                            const n = idx + 1;
-                            const cur = app.current_step!;
-                            return <span key={idx} className={`w-2 h-2 rounded-full ${n < cur ? 'bg-emerald-400' : n === cur ? 'bg-ringo-500 ring-2 ring-ringo-200' : 'bg-surface-200'}`} />;
-                          })}
-                          <span className="text-[10px] text-warmgray-400 ml-1">{app.current_step}/{app.total_steps}</span>
-                        </div>
-                      ) : null}
-                      <p className="text-[11px] text-warmgray-400 mt-0.5">
-                        {app.application_number ? (
-                          <span className="font-mono mr-2">{app.application_number}</span>
-                        ) : null}
-                        {new Date(app.created_at).toLocaleDateString(dateLocale, {
-                          year: 'numeric', month: 'long', day: 'numeric',
-                        })}
-                      </p>
+                    {/* Row 1: status + app no. + kebab */}
+                    <div className="flex items-center gap-2">
+                      <div className={`w-2 h-2 rounded-full shrink-0 ${
+                        isDraft ? 'bg-warmgray-400' :
+                        app.status === 'PENDING_APPROVAL' ? 'bg-amber-400' :
+                        app.status === 'PENDING_SETTLEMENT' ? 'bg-teal-400' :
+                        app.status === 'APPROVED' || app.status === 'COMPLETED' ? 'bg-emerald-400' :
+                        app.status === 'REJECTED' ? 'bg-red-400' :
+                        app.status === 'RETURNED' ? 'bg-amber-500' : 'bg-warmgray-300'
+                      }`} />
+                      {isSettlementReturned
+                        ? <span className="badge-returned text-[10px]">↩ {t('unsettled_returned_badge')}</span>
+                        : <span className={`${cls} text-[10px]`}>{label}</span>}
+                      <span className="text-[10px] text-warmgray-400 font-mono ml-auto truncate">{app.application_number ?? '—'}</span>
+                      <div onClick={(e) => e.stopPropagation()}><RowActionsMenu items={menuItems} /></div>
                     </div>
 
-                    {/* Row preview numbers */}
-                    {app.row_preview?.numbers && app.row_preview.numbers.length > 0 && (
-                      <div className="hidden sm:flex flex-col items-end gap-0.5 shrink-0">
-                        {app.row_preview.numbers.map((n, ni) => (
-                          <div key={ni} className="flex items-baseline gap-1">
-                            {n.compare_value !== undefined && n.compare_value !== null && (
-                              <span className={`text-[10px] tabular-nums ${n.is_different ? 'text-amber-500' : 'text-warmgray-400'}`}>
-                                {n.compare_value.toLocaleString()} {'→'}
-                              </span>
-                            )}
-                            <span className={`text-xs font-bold tabular-nums ${n.is_different ? 'text-amber-600' : 'text-warmgray-700'}`}>
-                              {n.value !== null ? n.value.toLocaleString() : '—'}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    {/* Row 2: template + subject */}
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-warmgray-800 truncate">
+                        {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
+                      </p>
+                      {app.row_preview?.text?.value && (
+                        <p className="text-xs text-warmgray-600 truncate mt-0.5">{app.row_preview.text.value}</p>
+                      )}
+                    </div>
 
-                    {/* Actions */}
-                    <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0 justify-end">
-                      {isDraft && (
+                    {/* Row 3: phase dates as labeled key-value pairs (no arrows) */}
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-warmgray-400">{lang === 'en' ? 'Ringi submit' : '稟議申請'}</span>
+                        <span className="tabular-nums text-warmgray-600">{fmtShortDate(app.submitted_at, dateLocale)}</span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-warmgray-400">{lang === 'en' ? 'Ringi appr' : '稟議承認'}</span>
+                        <span className="tabular-nums text-warmgray-600">{fmtShortDate(app.ringi_approved_at, dateLocale)}</span>
+                      </div>
+                      {isTakekai && (
                         <>
-                          <button
-                            className="btn-primary text-xs px-3 py-1.5 rounded-lg"
-                            disabled={submitDraft.isPending}
-                            onClick={(e) => { e.stopPropagation(); setConfirmSubmit(app); }}
-                          >
-                            {t('btn_submit')}
-                          </button>
-                          <Link
-                            to={`/applications/${app.id}`}
-                            className="btn-outline text-xs px-3 py-1.5 rounded-lg"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            {t('history_edit')}
-                          </Link>
-                          <button
-                            className="text-[11px] text-warmgray-400 hover:text-red-500 transition-colors font-medium"
-                            onClick={(e) => { e.stopPropagation(); setConfirmDelete(app); }}
-                          >
-                            {t('history_delete')}
-                          </button>
+                          <div className="flex justify-between gap-2">
+                            <span className="text-warmgray-400">{lang === 'en' ? 'Settle submit' : '精算申請'}</span>
+                            <span className="tabular-nums text-warmgray-600">{fmtShortDate(app.settlement_submitted_at, dateLocale)}</span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="text-warmgray-400">{lang === 'en' ? 'Settle appr' : '精算承認'}</span>
+                            <span className="tabular-nums text-warmgray-600">{fmtShortDate(app.settlement_approved_at, dateLocale)}</span>
+                          </div>
+                          <div className="flex justify-between gap-2">
+                            <span className="text-warmgray-400">{lang === 'en' ? 'Transfer' : '振込予定'}</span>
+                            <span className="tabular-nums text-warmgray-600">{fmtShortDate(app.transfer_date, dateLocale)}</span>
+                          </div>
                         </>
                       )}
-                      {isSettleable && (
-                        <button
-                          className="btn-primary text-xs px-3 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-600 border-teal-500 hover:border-teal-600"
-                          onClick={(e) => { e.stopPropagation(); navigate(`/applications/${app.id}/settlement`); }}
-                        >
-                          💴 {t('btn_settle')}
-                        </button>
-                      )}
-                      {isSettlementReturned && (
-                        <button
-                          className="btn-primary text-xs px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 border-amber-500 hover:border-amber-600 whitespace-nowrap"
-                          onClick={(e) => { e.stopPropagation(); navigate(`/applications/${app.id}`); }}
-                        >
-                          ↩ {t('btn_correct_resend')}
-                        </button>
-                      )}
-                      {app.status === 'COMPLETED' && app.template_code && (
-                        <button
-                          className="btn-outline text-xs px-3 py-1.5 rounded-lg"
-                          onClick={(e) => { e.stopPropagation(); navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`); }}
-                        >
-                          {lang === 'en' ? 'Copy as new' : 'コピーして作成'}
-                        </button>
-                      )}
+                    </div>
+
+                    {/* Row 4: amount + primary action */}
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <span className={`text-sm font-bold tabular-nums ${hasDiff ? 'text-amber-600' : 'text-warmgray-800'}`}>
+                        {amount != null ? `¥${amount.toLocaleString()}` : '—'}
+                      </span>
+                      <div onClick={(e) => e.stopPropagation()}>
+                        {isDraft && (
+                          <button className="btn-primary text-xs px-3 py-1.5 rounded-lg" disabled={submitDraft.isPending} onClick={() => setConfirmSubmit(app)}>{t('btn_submit')}</button>
+                        )}
+                        {isSettleable && (
+                          <button className="btn-primary text-xs px-3 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-600 border-teal-500" onClick={() => navigate(`/applications/${app.id}/settlement`)}>{t('btn_settle')}</button>
+                        )}
+                        {isSettlementReturned && (
+                          <button className="btn-primary text-xs px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 border-amber-500" onClick={() => navigate(`/applications/${app.id}`)}>↩ {lang === 'en' ? 'Fix' : '訂正'}</button>
+                        )}
+                      </div>
                     </div>
                   </li>
                 );
@@ -626,11 +912,11 @@ export default function History() {
             <div ref={sentinelRef} className="h-px" />
 
             {isFetchingNextPage ? (
-              <div className="px-5 py-3 flex items-center justify-center border-t border-white/20">
+              <div className="px-5 py-3 flex items-center justify-center">
                 <RingoLoader.Inline />
               </div>
             ) : hasNextPage ? (
-              <div className="px-5 py-3 flex items-center gap-2.5 border-t border-amber-200/40 bg-amber-50/60 text-amber-700 text-xs">
+              <div className="mt-2 px-5 py-3 flex items-center gap-2.5 rounded-2xl border border-amber-200/40 bg-amber-50/60 text-amber-700 text-xs">
                 <svg className="w-4 h-4 shrink-0 text-amber-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                   <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
                 </svg>
@@ -648,7 +934,7 @@ export default function History() {
                 </button>
               </div>
             ) : sorted.length >= PAGE ? (
-              <div className="px-5 py-3 flex items-center justify-center text-warmgray-300 text-xs border-t border-white/20">
+              <div className="px-5 py-3 flex items-center justify-center text-warmgray-300 text-xs">
                 {lang === 'en' ? 'All records loaded' : '全件表示済み'}
               </div>
             ) : null}

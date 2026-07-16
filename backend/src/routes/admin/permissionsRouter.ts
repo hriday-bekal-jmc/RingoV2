@@ -8,12 +8,6 @@ import type pg from 'pg';
 
 const router = Router();
 
-const KNOWN_ROLES = new Set([
-  'SHITSUCHO', 'GM', 'SENIOR_MANAGER', 'MANAGER', 'SUB_MANAGER',
-  'SUB_MANAGER_TSUKI', 'LEADER', 'SUB_LEADER', 'CHIEF', 'MEMBER',
-  'SENMU', 'PRESIDENT', 'ADMIN',
-]);
-
 interface RolePermRowAdmin {
   role: string;
   can_submit: boolean;
@@ -57,10 +51,9 @@ router.get('/role-permissions', async (_req: Request, res: Response): Promise<vo
 router.patch('/role-permissions/:role', validateBody(updatePermissionsSchema), async (req: Request, res: Response): Promise<void> => {
   const role = String(req.params.role);
 
-  if (!KNOWN_ROLES.has(role)) {
-    res.status(400).json({ error: '無効なロールです' });
-    return;
-  }
+  // Role validity is enforced by the role_permissions_role_fkey FK to roles(code)
+  // (migration 076) — an unknown role fails the INSERT below with 23503, caught
+  // in the catch block. No app-level role list to keep in sync.
   if (role === 'ADMIN') {
     res.status(403).json({ error: 'システム管理者の権限は変更できません' });
     return;
@@ -110,7 +103,9 @@ router.patch('/role-permissions/:role', validateBody(updatePermissionsSchema), a
       canAdmin:   updated.can_admin,
       navPages:   updated.nav_pages,
     });
-  } catch (err) {
+  } catch (err: unknown) {
+    const e = err as { code?: string };
+    if (e.code === '23503') { res.status(400).json({ error: '無効なロールです' }); return; }
     console.error('[admin] role-permissions update failed:', err);
     res.status(500).json({ error: '権限の更新に失敗しました' });
   }

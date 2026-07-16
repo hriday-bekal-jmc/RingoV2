@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useRef } from 'react';
 import { useLang } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
 import CalendarPicker from './CalendarPicker';
@@ -9,19 +9,17 @@ import CustomSelect from './CustomSelect';
 export interface TransportRoute {
   id: string;
   mode?: string;        // transport mode value (e.g. 'train', 'taxi') — optional
-  mode_custom?: string; // free-text label when mode === 'other'
+  mode_custom?: string; // free-text label when mode === 'other' (legacy data)
   from_station: string;
   to_station: string;
   fare: number;
+  round_trip?: boolean; // 往復 → the entered fare counts twice
 }
 
 export const TRANSPORT_MODE_OPTIONS = [
-  { value: 'train',    label_ja: '電車・地下鉄', label_en: 'Train / Subway' },
-  { value: 'bus',      label_ja: 'バス',          label_en: 'Bus' },
-  { value: 'taxi',     label_ja: 'タクシー',      label_en: 'Taxi' },
-  { value: 'car',      label_ja: '自家用車',      label_en: 'Private Car' },
-  { value: 'airplane', label_ja: '飛行機',        label_en: 'Airplane' },
-  { value: 'other',    label_ja: 'その他',        label_en: 'Other' },
+  { value: 'train', label_ja: '電車',     label_en: 'Train' },
+  { value: 'bus',   label_ja: 'バス',     label_en: 'Bus' },
+  { value: 'taxi',  label_ja: 'タクシー', label_en: 'Taxi' },
 ];
 
 /**
@@ -70,6 +68,8 @@ interface SchemaField {
   custom_rate?: number;
   /** route_entry: show copy-return button. Default true when undefined */
   show_copy_return?: boolean;
+  /** route_entry: show a per-route 片道/往復 toggle (往復 doubles the fare) */
+  show_round_trip?: boolean;
   /** route_entry: show mode selector per route row. Options array defines choices */
   show_mode?: boolean;
 }
@@ -97,13 +97,13 @@ const FALLBACK_ALLOWANCE_OPTIONS = [
 ];
 
 const FALLBACK_ENTRY_FIELDS: SchemaField[] = [
-  { name: 'date',           label: '日付',          label_en: 'Date',           type: 'date',          required: true,  entry_field: true },
-  { name: 'destination',    label: '出張先',        label_en: 'Destination',    type: 'text',          required: true,  entry_field: true },
-  { name: 'purpose',        label: '訪問先（用務）', label_en: 'Purpose',        type: 'text',          required: false, entry_field: true },
-  { name: 'routes',         label: '交通費',        label_en: 'Routes',         type: 'route_entry',   required: false, entry_field: true, show_mode: true, options: TRANSPORT_MODE_OPTIONS },
-  { name: 'allowance_days', label: '日当支給日数',  label_en: 'Allowance Days', type: 'allowance_days',required: false, entry_field: true, options: FALLBACK_ALLOWANCE_OPTIONS },
-  { name: 'other_expense',  label: 'その他費用',    label_en: 'Other Expenses', type: 'number',        required: false, entry_field: true, validation: { min: 0 } },
-  { name: 'note',           label: '備考',          label_en: 'Note',           type: 'text',          required: false, entry_field: true },
+  { name: 'date',           label: '日付',         label_en: 'Date',             type: 'date',          required: true,  entry_field: true },
+  { name: 'destination',    label: '訪問先',       label_en: 'Visit destination', type: 'text',         required: true,  entry_field: true },
+  { name: 'purpose',        label: '用務',         label_en: 'Business / duty',  type: 'text',          required: false, entry_field: true },
+  { name: 'routes',         label: '交通費',       label_en: 'Routes',           type: 'route_entry',   required: false, entry_field: true, show_mode: true, show_round_trip: true, options: TRANSPORT_MODE_OPTIONS },
+  { name: 'allowance_days', label: '日当支給日数', label_en: 'Allowance Days',   type: 'allowance_days',required: false, entry_field: true, options: FALLBACK_ALLOWANCE_OPTIONS },
+  { name: 'other_expense',  label: 'その他費用',   label_en: 'Other Expenses',   type: 'number',        required: false, entry_field: true, validation: { min: 0 } },
+  { name: 'note',           label: '備考',         label_en: 'Note',             type: 'text',          required: false, entry_field: true },
 ];
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -118,7 +118,12 @@ function autoTitle(): string {
 }
 
 function newRoute(): TransportRoute {
-  return { id: crypto.randomUUID(), mode: '', from_station: '', to_station: '', fare: 0 };
+  return { id: crypto.randomUUID(), mode: '', from_station: '', to_station: '', fare: 0, round_trip: false };
+}
+
+// A route's contribution to the total — 往復 (round trip) counts the fare twice.
+function routeFare(r: TransportRoute): number {
+  return (Number(r.fare) || 0) * (r.round_trip ? 2 : 1);
 }
 
 function newEntry(entryFields: SchemaField[]): TransportEntry {
@@ -146,9 +151,8 @@ function entryRoutes(e: TransportEntry, entryFields: SchemaField[]): TransportRo
 }
 
 function entryFare(e: TransportEntry, entryFields: SchemaField[]): number {
-  // Sum fares as entered — no automatic doubling.
-  // Use the copy-return button to add return routes explicitly.
-  return entryRoutes(e, entryFields).reduce((s, r) => s + (Number(r.fare) || 0), 0);
+  // Sum each route's contribution (往復 routes count twice — see routeFare).
+  return entryRoutes(e, entryFields).reduce((s, r) => s + routeFare(r), 0);
 }
 
 function getAllowanceRate(field: SchemaField, userDailyRate: number | null): number {
@@ -252,14 +256,31 @@ export default function TransportationForm({
     defaultValues?.entries ?? [],
   );
   const [currentEntry, setCurrentEntry] = useState<TransportEntry>(() => newEntry(entryFields));
+  // id of the saved entry currently loaded into the editor (null = adding new)
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [headerData, setHeaderData] = useState<Record<string, string>>(() => {
-    const hd: Record<string, string> = {};
-    if (defaultValues?.title) hd['title'] = defaultValues.title;
-    return hd;
+    // Subject defaults to the current 年月分 (e.g. 2026年7月分) — editable by the user.
+    return { title: defaultValues?.title ?? autoTitle() };
   });
   const [errors, setErrors] = useState<EntryErrors>({});
+  const [validationMsg, setValidationMsg] = useState<string | null>(null);
   const [isDrafting, setIsDrafting] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const entryFormRef = useRef<HTMLDivElement>(null);
+
+  // Scroll the entry-input form into view (used when editing a row, and when a
+  // validation error needs the user's attention). Then focus the first errored
+  // field so the reason for a failed save is obvious.
+  const scrollToEntryForm = useCallback((focusError = false) => {
+    requestAnimationFrame(() => {
+      entryFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (focusError) {
+        const el = entryFormRef.current?.querySelector<HTMLElement>('[data-field-error="true"]');
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el?.querySelector<HTMLElement>('input, textarea, select')?.focus({ preventScroll: true });
+      }
+    });
+  }, []);
 
   const busy = disabled || isDrafting || isSubmitting;
 
@@ -270,7 +291,7 @@ export default function TransportationForm({
   );
 
   const currentTransportFare = useMemo(
-    () => currentRoutes.reduce((s, r) => s + (Number(r.fare) || 0), 0),
+    () => currentRoutes.reduce((s, r) => s + routeFare(r), 0),
     [currentRoutes],
   );
 
@@ -284,8 +305,19 @@ export default function TransportationForm({
   const hasDuplicateDate = useMemo(() => {
     if (!dateField) return false;
     const d = currentEntry[dateField.name] as string | undefined;
-    return !!d && entries.some((e) => (e[dateField.name] as string) === d);
-  }, [entries, currentEntry, dateField]);
+    // Exclude the entry currently being edited — its own date isn't a conflict.
+    return !!d && entries.some((e) => e.id !== editingId && (e[dateField.name] as string) === d);
+  }, [entries, currentEntry, dateField, editingId]);
+
+  // Sort saved entries by date ascending (blank dates sink to the end).
+  const sortByDateAsc = useCallback((list: TransportEntry[]): TransportEntry[] => {
+    if (!dateField) return list;
+    return [...list].sort((a, b) => {
+      const da = (a[dateField.name] as string) || '9999-99-99';
+      const db = (b[dateField.name] as string) || '9999-99-99';
+      return da < db ? -1 : da > db ? 1 : 0;
+    });
+  }, [dateField]);
 
   // ── Payload builder ───────────────────────────────────────────────────────
   const buildPayload = useCallback(
@@ -330,21 +362,54 @@ export default function TransportationForm({
 
   // ── 一時保存 (save today's entry to list) ────────────────────────────────
   const handleSaveEntry = useCallback(async () => {
-    if (!validateEntry()) return;
-    const newEntries = [...entries, currentEntry];
+    if (!validateEntry()) {
+      setValidationMsg(lang === 'ja' ? '入力内容に不備があります。赤い項目を確認してください。' : 'Please fix the highlighted fields.');
+      scrollToEntryForm(true);
+      return;
+    }
+    if (hasDuplicateDate && dateField) {
+      setErrors((prev) => ({ ...prev, [dateField.name]: lang === 'ja' ? 'この日付は既に保存されています' : 'This date is already saved' }));
+      setValidationMsg(lang === 'ja' ? 'この日付は既に保存されています。日付を変更してください。' : 'This date is already saved.');
+      scrollToEntryForm(true);
+      return;
+    }
+    setValidationMsg(null);
+    // Editing an existing entry replaces it in place; otherwise append. Always
+    // re-sorted by date ascending so the list stays chronological.
+    const merged = editingId
+      ? entries.map((e) => (e.id === editingId ? currentEntry : e))
+      : [...entries, currentEntry];
+    const newEntries = sortByDateAsc(merged);
     setEntries(newEntries);
     setCurrentEntry(newEntry(entryFields));
+    setEditingId(null);
     setErrors({});
     if (onDraft) {
       setIsDrafting(true);
       try { await onDraft(buildPayload(newEntries)); } finally { setIsDrafting(false); }
     }
-  }, [currentEntry, entries, entryFields, validateEntry, onDraft, buildPayload]);
+  }, [currentEntry, entries, entryFields, validateEntry, onDraft, buildPayload, hasDuplicateDate, dateField, lang, editingId, sortByDateAsc, scrollToEntryForm]);
+
+  // ── Edit a saved entry — load it back into the editor + scroll to it ───────
+  const handleEditEntry = useCallback((entry: TransportEntry) => {
+    setCurrentEntry({ ...entry });
+    setEditingId(entry.id);
+    setErrors({});
+    setValidationMsg(null);
+    scrollToEntryForm();
+  }, [scrollToEntryForm]);
+
+  const handleCancelEdit = useCallback(() => {
+    setCurrentEntry(newEntry(entryFields));
+    setEditingId(null);
+    setErrors({});
+  }, [entryFields]);
 
   // ── Delete saved entry ────────────────────────────────────────────────────
   const handleDeleteEntry = useCallback((id: string) => {
     setEntries((prev) => prev.filter((e) => e.id !== id));
-  }, []);
+    if (editingId === id) handleCancelEdit();
+  }, [editingId, handleCancelEdit]);
 
   // ── 下書き保存 (save all as draft) ───────────────────────────────────────
   const isCurrentEntryPartiallyFilled = useCallback((): boolean => {
@@ -371,10 +436,15 @@ export default function TransportationForm({
 
   // ── 申請する (submit all) ─────────────────────────────────────────────────
   const handleSubmit = useCallback(async () => {
-    if (entries.length === 0) return;
+    if (entries.length === 0) {
+      setValidationMsg(lang === 'ja' ? '明細を1件以上追加してから申請してください。' : 'Add at least one entry before submitting.');
+      scrollToEntryForm();
+      return;
+    }
+    setValidationMsg(null);
     setIsSubmitting(true);
     try { await onSubmit(buildPayload(entries)); } finally { setIsSubmitting(false); }
-  }, [entries, onSubmit, buildPayload]);
+  }, [entries, onSubmit, buildPayload, lang, scrollToEntryForm]);
 
   // ── Route row helpers ─────────────────────────────────────────────────────
   const updateRoute = useCallback((ri: number, updated: TransportRoute) => {
@@ -411,23 +481,6 @@ export default function TransportationForm({
         i === ri ? { ...r, from_station: r.to_station, to_station: r.from_station } : r,
       ),
     }));
-  }, [routeField]);
-
-  const copyReturnRoute = useCallback(() => {
-    if (!routeField) return;
-    const name = routeField.name;
-    setCurrentEntry((p) => {
-      const routes = p[name] as TransportRoute[];
-      const last = routes[routes.length - 1];
-      if (!last) return p;
-      return {
-        ...p,
-        [name]: [
-          ...routes,
-          { id: crypto.randomUUID(), mode: last.mode, mode_custom: last.mode_custom, from_station: last.to_station, to_station: last.from_station, fare: last.fare },
-        ],
-      };
-    });
   }, [routeField]);
 
   // ── Field change helper ───────────────────────────────────────────────────
@@ -541,6 +594,30 @@ export default function TransportationForm({
                       </button>
                     )}
                   </div>
+                  {/* 片道 / 往復 toggle — 往復 doubles this route's fare */}
+                  {f.show_round_trip && (
+                    <div className="flex items-center gap-2">
+                      <div className="flex rounded-lg border border-warmgray-300 overflow-hidden">
+                        <button
+                          type="button" disabled={busy}
+                          onClick={() => updateRoute(ri, { ...route, round_trip: false })}
+                          className={`px-3 py-1 text-[11px] font-semibold transition-colors ${!route.round_trip ? 'bg-ringo-500 text-white' : 'bg-white text-warmgray-500 hover:text-ringo-600'}`}
+                        >
+                          {lang === 'ja' ? '片道' : 'One-way'}
+                        </button>
+                        <button
+                          type="button" disabled={busy}
+                          onClick={() => updateRoute(ri, { ...route, round_trip: true })}
+                          className={`px-3 py-1 text-[11px] font-semibold border-l border-warmgray-300 transition-colors ${route.round_trip ? 'bg-ringo-500 text-white' : 'bg-white text-warmgray-500 hover:text-ringo-600'}`}
+                        >
+                          {lang === 'ja' ? '往復' : 'Round trip'}
+                        </button>
+                      </div>
+                      {route.round_trip && route.fare > 0 && (
+                        <span className="text-[11px] text-ringo-600 font-semibold tabular-nums">= {yen(routeFare(route))}</span>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
 
@@ -558,19 +635,6 @@ export default function TransportationForm({
                   </svg>
                   {lang === 'ja' ? '経路追加' : 'Add route'}
                 </button>
-                {f.show_copy_return !== false && (
-                  <button
-                    type="button"
-                    onClick={copyReturnRoute}
-                    disabled={busy || currentRoutes.length === 0}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-amber-400/70 bg-amber-50/60 px-3 py-1.5 text-xs font-semibold text-amber-700 hover:bg-amber-50 disabled:opacity-40 transition-colors"
-                  >
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-                    </svg>
-                    {lang === 'ja' ? '復路コピー' : 'Copy return'}
-                  </button>
-                )}
               </div>
             </div>
           </div>
@@ -737,6 +801,15 @@ export default function TransportationForm({
   return (
     <div className="card space-y-6">
 
+      {/* ── Validation banner ─────────────────────────────────────────────── */}
+      {validationMsg && (
+        <div className="flex items-center gap-2 px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm font-medium animate-fade-up">
+          <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 9v4m0 4h.01M10.3 3.9L2.4 18a2 2 0 001.7 3h15.8a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z" /></svg>
+          <span>{validationMsg}</span>
+          <button type="button" onClick={() => setValidationMsg(null)} className="ml-auto text-red-400 hover:text-red-600 shrink-0">✕</button>
+        </div>
+      )}
+
       {/* ── Header: admin-editable schema fields ─────────────────────────── */}
       <div className="space-y-4">
         {headerFields.map((f) => (
@@ -783,16 +856,31 @@ export default function TransportationForm({
       </div>
 
       {/* ── New entry input form ──────────────────────────────────────────── */}
-      <div className="bg-white rounded-2xl border border-warmgray-200 shadow-sm overflow-hidden">
-        <div className="px-5 py-3 bg-ringo-50 border-b border-ringo-100">
-          <h3 className="text-sm font-bold text-ringo-700">
-            {lang === 'ja' ? '＋ 今日の明細を入力' : '+ Enter today\'s entry'}
+      <div
+        ref={entryFormRef}
+        className={`rounded-2xl border shadow-sm overflow-hidden transition-colors ${editingId ? 'bg-amber-50/40 border-amber-300 ring-1 ring-amber-200' : 'bg-white border-warmgray-200'}`}
+      >
+        <div className={`px-5 py-3 border-b flex items-center justify-between gap-2 ${editingId ? 'bg-amber-100/70 border-amber-200' : 'bg-ringo-50 border-ringo-100'}`}>
+          <h3 className={`text-sm font-bold flex items-center gap-1.5 ${editingId ? 'text-amber-800' : 'text-ringo-700'}`}>
+            {editingId
+              ? (lang === 'ja' ? '✎ この明細を編集しています' : '✎ Editing this entry')
+              : (lang === 'ja' ? '＋ 今日の明細を入力' : '+ Enter today\'s entry')}
           </h3>
+          {editingId && (
+            <button type="button" onClick={handleCancelEdit} disabled={busy}
+              className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-white/70 border border-amber-300 text-amber-700 hover:bg-white transition-colors">
+              {lang === 'ja' ? '編集をやめる' : 'Cancel edit'}
+            </button>
+          )}
         </div>
 
         <div className="p-5 space-y-4">
-          {/* Render all entry fields dynamically */}
-          {entryFields.map((f) => renderEntryField(f))}
+          {/* Render all entry fields dynamically (wrapped so scroll-to-error can find them) */}
+          {entryFields.map((f) => (
+            <div key={f.name} data-field-error={errors[f.name] ? 'true' : undefined}>
+              {renderEntryField(f)}
+            </div>
+          ))}
 
           {/* Entry footer: subtotal + save button */}
           <div className="flex items-center justify-between rounded-xl bg-ringo-50 border border-ringo-100 px-4 py-2.5">
@@ -818,7 +906,9 @@ export default function TransportationForm({
                   {lang === 'ja' ? '保存中…' : 'Saving…'}
                 </>
               ) : (
-                lang === 'ja' ? '一時保存' : 'Save entry'
+                editingId
+                  ? (lang === 'ja' ? '更新' : 'Update')
+                  : (lang === 'ja' ? '一時保存' : 'Save entry')
               )}
             </button>
           </div>
@@ -861,7 +951,7 @@ export default function TransportationForm({
               return (
                 <div
                   key={e.id}
-                  className="rounded-xl border border-warmgray-200 bg-white px-4 py-3 flex items-start justify-between gap-3 shadow-sm"
+                  className={`rounded-xl border bg-white px-4 py-3 flex items-start justify-between gap-3 shadow-sm transition-colors ${editingId === e.id ? 'border-ringo-400 ring-1 ring-ringo-200' : 'border-warmgray-200'}`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
@@ -875,8 +965,19 @@ export default function TransportationForm({
                       {otherAmt > 0 && <span>その他: {yen(otherAmt)}</span>}
                     </div>
                   </div>
-                  <div className="shrink-0 flex items-center gap-2">
-                    <span className="text-sm font-bold text-ringo-700 tabular-nums">{yen(sub)}</span>
+                  <div className="shrink-0 flex items-center gap-1.5">
+                    <span className="text-sm font-bold text-ringo-700 tabular-nums mr-1">{yen(sub)}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleEditEntry(e)}
+                      disabled={busy}
+                      className="w-6 h-6 flex items-center justify-center rounded-md text-warmgray-400 hover:text-ringo-600 hover:bg-ringo-50 transition-colors disabled:opacity-30"
+                      title={lang === 'ja' ? '編集' : 'Edit'}
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M4 20h4L18.5 9.5a2.1 2.1 0 00-3-3L5 17v3zM13.5 6.5l3 3" />
+                      </svg>
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleDeleteEntry(e.id)}

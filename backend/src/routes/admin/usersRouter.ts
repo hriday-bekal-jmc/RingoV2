@@ -17,15 +17,6 @@ import {
 
 const router = Router();
 
-const USER_ROLES = new Set([
-  'SHITSUCHO', 'GM', 'SENIOR_MANAGER', 'MANAGER', 'SUB_MANAGER',
-  'SUB_MANAGER_TSUKI', 'LEADER', 'SUB_LEADER', 'CHIEF', 'MEMBER',
-  'SENMU', 'PRESIDENT',
-]);
-// ponytail: kept for future validation use; currently only hasOtherActiveAdmin uses it indirectly
-export const isValidBusinessRole = (role: unknown): role is string =>
-  typeof role === 'string' && USER_ROLES.has(role);
-
 async function hasOtherActiveAdmin(userId: string): Promise<boolean> {
   const r = await query(
     `SELECT EXISTS (
@@ -85,7 +76,7 @@ router.post('/users', validateBody(createUserSchema), async (req: Request, res: 
   } catch (err: unknown) {
     const e = err as { code?: string; message?: string };
     if (e.code === '23505') { res.status(409).json({ error: 'このメールアドレスは既に使用されています' }); return; }
-    if (e.code === '23514') { res.status(400).json({ error: `無効なロール: ${role}` }); return; }
+    if (e.code === '23503') { res.status(400).json({ error: `無効なロール: ${role}` }); return; }
     console.error('[admin] user create failed:', err);
     res.status(500).json({ error: 'ユーザーの作成に失敗しました' });
   }
@@ -194,6 +185,7 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
   } catch (err: unknown) {
     const e = err as { code?: string };
     if (e.code === '23505') { res.status(409).json({ error: 'このメールアドレスは既に使用されています' }); return; }
+    if (e.code === '23503') { res.status(400).json({ error: `無効なロール: ${role}` }); return; }
     console.error('[admin] user update failed:', err);
     res.status(500).json({ error: 'ユーザーの更新に失敗しました' });
   }

@@ -3,6 +3,7 @@ import { requireAuth, requireAdmin } from '../middlewares/authMiddleware';
 import { mutationLimiter } from '../middlewares/rateLimit';
 import usersRouter from './admin/usersRouter';
 import departmentsRouter from './admin/departmentsRouter';
+import rolesRouter from './admin/rolesRouter';
 import legacyRoutesRouter from './admin/legacyRoutesRouter';
 import applicationsRouter from './admin/applicationsRouter';
 import permissionsRouter from './admin/permissionsRouter';
@@ -20,6 +21,7 @@ router.use(mutationLimiter);
 
 router.use('/', usersRouter);
 router.use('/', departmentsRouter);
+router.use('/', rolesRouter);
 router.use('/', legacyRoutesRouter);
 router.use('/', applicationsRouter);
 router.use('/', permissionsRouter);

@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 
 export interface ToastState {
   message: string;
@@ -17,7 +18,11 @@ const COLORS = {
 };
 
 export default function Toast({ message, type, onDismiss }: ToastProps) {
-  return (
+  // Portal to <body>: pages render <Toast> inside .glass cards, whose
+  // backdrop-filter creates a containing block that would trap position:fixed
+  // (making the toast scroll away instead of pinning to the viewport). Rendering
+  // through the body escapes that so top-right is always visible, at any scroll.
+  return createPortal(
     <div
       className={`fixed top-6 right-6 z-[70] animate-scale-in flex items-center gap-3
         px-5 py-3.5 rounded-2xl shadow-xl text-sm font-semibold max-w-sm cursor-pointer
@@ -26,7 +31,8 @@ export default function Toast({ message, type, onDismiss }: ToastProps) {
     >
       <span className="text-base leading-none">{ICONS[type]}</span>
       <span>{message}</span>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

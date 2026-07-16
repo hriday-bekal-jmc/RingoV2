@@ -579,9 +579,9 @@ export default function PropertiesPanel({
             {/* route_entry */}
             {field.type === 'route_entry' && (
               <Box tone="emerald" title={en ? 'Route options' : 'ルートオプション'}>
-                <Toggle checked={field.show_copy_return !== false} accent="emerald"
-                  onChange={(v) => onUpdate({ show_copy_return: v ? undefined : false })}
-                  label={en ? 'Show "copy return route" button' : '「復路コピー」ボタン'} />
+                <Toggle checked={field.show_round_trip !== false} accent="emerald"
+                  onChange={(v) => onUpdate({ show_round_trip: v ? true : undefined, show_copy_return: false })}
+                  label={en ? 'Per-route one-way / round-trip toggle' : '各経路に片道／往復の選択'} />
                 <Toggle checked={!!field.show_mode} accent="emerald"
                   onChange={(v) => onUpdate({ show_mode: v || undefined })}
                   label={en ? 'Transport mode per row' : '各経路に交通手段'} />
@@ -1004,15 +1004,36 @@ export default function PropertiesPanel({
             )}
 
             {/* List row + accounting */}
-            {!isHeader && !isGroup && (
+            {!isHeader && !isGroup && (() => {
+              const canAmount = isNumber || field.type === 'user_picker' || field.type === 'route_entry';
+              const legacyRole: 'subject' | 'amount' | 'note' =
+                ['text', 'textarea', 'select'].includes(field.type) ? 'subject' : canAmount ? 'amount' : 'note';
+              const curRole = field.row_role ?? (field.show_in_row ? legacyRole : 'none');
+              const setRole = (v: string) => onUpdate({
+                row_role:   v === 'none' ? undefined : (v as 'subject' | 'amount' | 'note'),
+                show_in_row: v === 'none' ? undefined : true,
+                ...(v !== 'amount' ? { row_compare_with: undefined } : {}),
+              });
+              return (
               <Box tone="warmgray" title={en ? 'List & accounting' : '一覧・会計'}>
-                <Toggle checked={field.show_in_row ?? false} onChange={(v) => onUpdate({ show_in_row: v || undefined })}
-                  label={en ? 'Show in list row' : '一覧行に表示'} hint={en ? 'Value appears in the Approvals / History list rows.' : '承認・履歴の一覧行に値を表示。'} />
+                <Field
+                  label={en ? 'List column' : '一覧の表示列'}
+                  hint={en
+                    ? 'Where this field appears in the Approvals / History list. Subject = title, Amount = total column, Note = extra "label: value" chip.'
+                    : '承認・履歴一覧のどの列に出すか。件名=タイトル、合計金額=金額列、備考=「項目名: 値」で追加表示。'}
+                >
+                  <select value={curRole} onChange={(e) => setRole(e.target.value)} className="select text-xs w-full">
+                    <option value="none">— {en ? 'not shown' : '表示しない'} —</option>
+                    <option value="subject">{en ? 'Subject (title)' : '件名（タイトル）'}</option>
+                    {canAmount && <option value="amount">{en ? 'Amount (total)' : '合計金額'}</option>}
+                    <option value="note">{en ? 'Note (label: value)' : '備考（項目名: 値）'}</option>
+                  </select>
+                </Field>
                 {isNumber && (
                   <Toggle checked={field.amount_field ?? false} accent="emerald" onChange={(v) => onUpdate({ amount_field: v || undefined })}
                     label={en ? 'Use as accounting amount' : '精算金額として使用'} hint={en ? 'Marks this as the headline amount on the accounting/settlements page.' : '会計・精算ページの金額として使用。'} />
                 )}
-                {field.show_in_row && isNumber && otherSchemaFields.filter((x) => x.type === 'number').length > 0 && (
+                {curRole === 'amount' && isNumber && otherSchemaFields.filter((x) => x.type === 'number').length > 0 && (
                   <Field label={en ? 'Compare with' : '比較対象'} hint={en ? 'Highlights the row amber when this value differs from the matching field in the other phase.' : '他フェーズの該当項目と値が異なると行が黄色で強調。'}>
                     <select value={field.row_compare_with ?? ''} onChange={(e) => onUpdate({ row_compare_with: e.target.value || undefined })} className="select text-xs w-full">
                       <option value="">— {en ? 'none' : 'なし'} —</option>
@@ -1023,7 +1044,8 @@ export default function PropertiesPanel({
                   </Field>
                 )}
               </Box>
-            )}
+              );
+            })()}
 
             {/* Custom renderer: entry field */}
             {isCustomRenderer && (

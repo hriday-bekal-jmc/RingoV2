@@ -28,10 +28,16 @@ export function useScrollEnd(
   onIntersect: () => void,
   enabled: boolean,
   rootMargin = '200px',
+  /** Optional scroll container to observe within. Defaults to the viewport.
+      Pass this when the list lives inside its own bounded overflow container
+      (so the sentinel is measured against that container, not the page). */
+  root?: React.RefObject<Element | null>,
 ): React.RefObject<HTMLDivElement> {
   const ref          = useRef<HTMLDivElement>(null);
   const callbackRef  = useRef(onIntersect);
   callbackRef.current = onIntersect;   // always latest, no stale closure
+
+  const rootEl = root?.current ?? null;
 
   useEffect(() => {
     const el = ref.current;
@@ -50,11 +56,11 @@ export function useScrollEnd(
         // This blocks the mount-time eager fetch when sentinel is visible at start.
         if (armed) callbackRef.current();
       },
-      { rootMargin },
+      { root: rootEl, rootMargin },
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [enabled, rootMargin]);
+  }, [enabled, rootMargin, rootEl]);
 
   return ref;
 }

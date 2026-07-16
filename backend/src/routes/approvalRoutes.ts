@@ -73,7 +73,7 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
     const result = await query(
       `SELECT
          a.id, a.application_number, a.status, a.created_at,
-         a.form_data, a.settlement_data, a.template_id,
+         a.form_data, a.settlement_data, a.template_id, a.template_version_id,
          t.title_ja AS template_name, t.title AS template_title_en,
          t.pattern_id,
          u.full_name AS applicant_name,
@@ -118,9 +118,22 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
     const hasMore = rows.length > limit;
     if (hasMore) rows.pop();
 
-    // Batch-load active schemas for unique templates in this page
+    // Batch-load each app's LOCKED schema version (falls back to the template's
+    // active version for legacy apps with no version_id) — see History's list
+    // query for why: editing a form later must never corrupt an older row's
+    // subject/amount display.
+    const versionIds  = [...new Set(rows.map((r: any) => r.template_version_id).filter(Boolean) as string[])];
     const templateIds = [...new Set(rows.map((r: any) => r.template_id as string))];
-    const schemaMap = new Map<string, { schema_definition: any; settlement_schema: any }>();
+    const byVersion  = new Map<string, { schema_definition: any; settlement_schema: any }>();
+    const byTemplate = new Map<string, { schema_definition: any; settlement_schema: any }>();
+    if (versionIds.length > 0) {
+      const sr = await query(
+        `SELECT id, schema_definition, settlement_schema
+         FROM form_template_versions WHERE id = ANY($1::uuid[])`,
+        [versionIds],
+      );
+      for (const s of sr.rows) byVersion.set(s.id as string, { schema_definition: s.schema_definition, settlement_schema: s.settlement_schema });
+    }
     if (templateIds.length > 0) {
       const sr = await query(
         `SELECT template_id, schema_definition, settlement_schema
@@ -128,24 +141,19 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
          WHERE is_active = TRUE AND template_id = ANY($1::uuid[])`,
         [templateIds],
       );
-      for (const s of sr.rows) {
-        schemaMap.set(s.template_id as string, {
-          schema_definition: s.schema_definition,
-          settlement_schema: s.settlement_schema,
-        });
-      }
+      for (const s of sr.rows) byTemplate.set(s.template_id as string, { schema_definition: s.schema_definition, settlement_schema: s.settlement_schema });
     }
 
     // Build items: extract row_preview, strip raw blobs and internal fields
     const items = rows.map((r: any) => {
-      const schemas = schemaMap.get(r.template_id);
+      const schemas = (r.template_version_id && byVersion.get(r.template_version_id)) || byTemplate.get(r.template_id);
       const row_preview = extractRowPreview(
         schemas?.schema_definition,
         r.form_data,
         schemas?.settlement_schema,
         r.settlement_data,
       );
-      const { form_data: _fd, settlement_data: _sd, template_id: _tid, total_count: _, ...rest } = r;
+      const { form_data: _fd, settlement_data: _sd, template_id: _tid, template_version_id: _tvid, total_count: _, ...rest } = r;
       return { ...rest, row_preview };
     });
 
@@ -173,7 +181,7 @@ router.get('/pending/proxy', async (req: Request, res: Response): Promise<void> 
     const result = await query(
       `SELECT
          a.id, a.application_number, a.status, a.created_at,
-         a.form_data, a.settlement_data, a.template_id,
+         a.form_data, a.settlement_data, a.template_id, a.template_version_id,
          t.title_ja AS template_name, t.title AS template_title_en,
          t.pattern_id,
          u.full_name   AS applicant_name,
@@ -225,8 +233,20 @@ router.get('/pending/proxy', async (req: Request, res: Response): Promise<void> 
     const hasMore = rows.length > limit;
     if (hasMore) rows.pop();
 
+    // Locked-version resolution — see /pending above for why (editing a form
+    // later must never corrupt an older row's subject/amount display).
+    const versionIds  = [...new Set(rows.map((r: any) => r.template_version_id).filter(Boolean) as string[])];
     const templateIds = [...new Set(rows.map((r: any) => r.template_id as string))];
-    const schemaMap   = new Map<string, { schema_definition: any; settlement_schema: any }>();
+    const byVersion  = new Map<string, { schema_definition: any; settlement_schema: any }>();
+    const byTemplate = new Map<string, { schema_definition: any; settlement_schema: any }>();
+    if (versionIds.length > 0) {
+      const sr = await query(
+        `SELECT id, schema_definition, settlement_schema
+         FROM form_template_versions WHERE id = ANY($1::uuid[])`,
+        [versionIds],
+      );
+      for (const s of sr.rows) byVersion.set(s.id as string, { schema_definition: s.schema_definition, settlement_schema: s.settlement_schema });
+    }
     if (templateIds.length > 0) {
       const sr = await query(
         `SELECT template_id, schema_definition, settlement_schema
@@ -234,13 +254,13 @@ router.get('/pending/proxy', async (req: Request, res: Response): Promise<void> 
          WHERE is_active = TRUE AND template_id = ANY($1::uuid[])`,
         [templateIds],
       );
-      for (const s of sr.rows) schemaMap.set(s.template_id as string, s);
+      for (const s of sr.rows) byTemplate.set(s.template_id as string, { schema_definition: s.schema_definition, settlement_schema: s.settlement_schema });
     }
 
     const items = rows.map((r: any) => {
-      const schemas    = schemaMap.get(r.template_id);
+      const schemas = (r.template_version_id && byVersion.get(r.template_version_id)) || byTemplate.get(r.template_id);
       const row_preview = extractRowPreview(schemas?.schema_definition, r.form_data, schemas?.settlement_schema, r.settlement_data);
-      const { form_data: _fd, settlement_data: _sd, template_id: _tid, total_count: _, ...rest } = r;
+      const { form_data: _fd, settlement_data: _sd, template_id: _tid, template_version_id: _tvid, total_count: _, ...rest } = r;
       return { ...rest, row_preview };
     });
 

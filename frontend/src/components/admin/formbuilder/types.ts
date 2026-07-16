@@ -59,6 +59,10 @@ export interface FormField {
   col_span?: string;
   /** Show this field's value in the application list row (Approvals + History). */
   show_in_row?: boolean;
+  /** Which list column this field feeds. Supersedes the raw show_in_row boolean;
+   *  when unset, the backend infers from show_in_row + type (text→subject,
+   *  number→amount, else→note). 'note' fields render as extra "label: value" chips. */
+  row_role?: 'subject' | 'amount' | 'note';
   /**
    * For custom-renderer forms (e.g. transportation): field renders inside the
    * per-entry section instead of the top-level header section.
@@ -73,9 +77,11 @@ export interface FormField {
   custom_rate?: number;
   /**
    * route_entry type: whether to show the "copy return route" button.
-   * Default true when undefined.
+   * Legacy — superseded by show_round_trip. Default true when undefined.
    */
   show_copy_return?: boolean;
+  /** route_entry: per-route 片道/往復 toggle (往復 doubles the fare). */
+  show_round_trip?: boolean;
   /** route_entry: show transport-mode selector per route row. Options = selectable modes */
   show_mode?: boolean;
   /**

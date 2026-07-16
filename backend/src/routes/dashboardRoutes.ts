@@ -16,10 +16,7 @@ import { query } from '../config/db';
 import { extractRowPreview } from '../services/rowPreview';
 import { swrJson, SWR_HARD_TTL_SEC } from '../services/cache';
 import { isAdminUser, requireAuth } from '../middlewares/authMiddleware';
-
-// Roles that may have pending approvals assigned. Backend role-gates the
-// pending query so non-approver users don't pay for an empty join.
-const APPROVER_ROLES = new Set(['MANAGER', 'GM', 'SOUMU', 'SENMU', 'PRESIDENT']);
+import { canRoleApprove } from '../services/rolePermissionsCache';
 
 const router = Router();
 router.use(requireAuth);
@@ -85,7 +82,7 @@ const ZERO_COUNTS: StatusCounts = {
 router.get('/summary', async (req: Request, res: Response): Promise<void> => {
   const userId = req.user!.id;
   const role   = req.user!.role;
-  const canApprove = isAdminUser(req.user) || APPROVER_ROLES.has(role);
+  const canApprove = await canRoleApprove(role, isAdminUser(req.user));
 
   // Stale-while-revalidate: a soft-stale cache is served instantly while a
   // fresh copy recomputes in the background — only a truly cold load waits on
@@ -401,7 +398,7 @@ router.get('/admin-overview', async (req: Request, res: Response): Promise<void>
 router.get('/pending-approvals', async (req: Request, res: Response): Promise<void> => {
   const userId     = req.user!.id;
   const role       = req.user!.role;
-  const canApprove = isAdminUser(req.user) || APPROVER_ROLES.has(role);
+  const canApprove = await canRoleApprove(role, isAdminUser(req.user));
 
   if (!canApprove) {
     res.json({ items: [], nextCursor: null });

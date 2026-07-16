@@ -3,6 +3,7 @@
 
 import type pg from 'pg';
 import { query } from '../config/db';
+import { getRolePermissions, canRoleApprove } from '../services/rolePermissionsCache';
 
 /**
  * Verify a chosen route_id is legal for {template, department, stage}.
@@ -59,6 +60,12 @@ export async function assertCanReadApp(
 ): Promise<void> {
   if (actorIsAdmin(actor)) return;
 
+  // Departmental visibility is granted by CAPABILITY (role_permissions.can_approve),
+  // not a hardcoded role list — a role toggled "can approve" in the admin
+  // Permissions tab gets same-department read access automatically.
+  const roleMap = await getRolePermissions();
+  const approverRoles = Object.keys(roleMap).filter((r) => roleMap[r].canApprove);
+
   const q = client ? client.query.bind(client) : query;
   const r = await q(
     `SELECT 1
@@ -74,13 +81,11 @@ export async function assertCanReadApp(
          OR (
            applicant.department_id IS NOT NULL
            AND applicant.department_id = actor_u.department_id
-           AND (actor_u.is_admin = TRUE OR actor_u.role IN (
-             'SHITSUCHO','GM','SENIOR_MANAGER','MANAGER','SUB_MANAGER','SENMU','PRESIDENT'
-           ))
+           AND (actor_u.is_admin = TRUE OR actor_u.role = ANY($3::text[]))
          )
        )
      LIMIT 1`,
-    [appId, actor.id],
+    [appId, actor.id, approverRoles],
   );
   if (r.rows.length === 0) throw httpErr(403, 'この申請を閲覧する権限がありません');
 }
@@ -138,12 +143,9 @@ export async function assertCanActOnStep(
     return step;
   }
 
-  // Unassigned step → role gate by stage
-  const APPROVER_ROLES = ['SHITSUCHO', 'GM', 'SENIOR_MANAGER', 'MANAGER', 'SUB_MANAGER', 'SENMU', 'PRESIDENT'];
-  const allowed = step.stage === 'SETTLEMENT'
-    ? APPROVER_ROLES
-    : APPROVER_ROLES;
-  if (!allowed.includes(actor.role)) {
+  // Unassigned step → role gate by CAPABILITY (role_permissions.can_approve),
+  // same for both stages — matches every other approver-role check in the app.
+  if (!(await canRoleApprove(actor.role, false))) {
     throw httpErr(403, 'この承認ステップを操作する権限がありません');
   }
   return step;
