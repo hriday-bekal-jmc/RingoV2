@@ -18,10 +18,14 @@ const STORAGE_KEY = 'ringo_sidebar_collapsed';
 
 export function SidebarProvider({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(() => {
+    // Wide monitor (≥1536px): always start open — looks better on big screens,
+    // overrides a stored "collapsed" carried over from a laptop.
+    // ponytail: per-session only; collapsing on the wide monitor re-opens on next
+    //   reload. Add width-scoped persistence if that reset annoys.
+    if (window.innerWidth >= 1536) return false;
     const stored = localStorage.getItem(STORAGE_KEY);
     if (stored !== null) return stored === 'true';
-    // Default: open on wide screens (≥1024px), collapsed on narrow
-    return window.innerWidth < 1024;
+    return true; // laptop/narrow default: collapsed
   });
 
   const [mobileOpen, setMobileOpen] = useState(false);

@@ -3,6 +3,8 @@ import { useLang } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
 import CalendarPicker from './CalendarPicker';
 import CustomSelect from './CustomSelect';
+import TripToggle from './TripToggle';
+import FileUploadInput from './FileUploadInput';
 
 // ── Exported types ─────────────────────────────────────────────────────────────
 
@@ -72,6 +74,10 @@ interface SchemaField {
   show_round_trip?: boolean;
   /** route_entry: show mode selector per route row. Options array defines choices */
   show_mode?: boolean;
+  /** file: Drive folder category for uploaded files */
+  file_category?: string;
+  /** file: accepted extensions, comma-separated (e.g. ".pdf,.jpg,.png") */
+  accept?: string;
 }
 
 interface Template {
@@ -597,22 +603,7 @@ export default function TransportationForm({
                   {/* 片道 / 往復 toggle — 往復 doubles this route's fare */}
                   {f.show_round_trip && (
                     <div className="flex items-center gap-2">
-                      <div className="flex rounded-lg border border-warmgray-300 overflow-hidden">
-                        <button
-                          type="button" disabled={busy}
-                          onClick={() => updateRoute(ri, { ...route, round_trip: false })}
-                          className={`px-3 py-1 text-[11px] font-semibold transition-colors ${!route.round_trip ? 'bg-ringo-500 text-white' : 'bg-white text-warmgray-500 hover:text-ringo-600'}`}
-                        >
-                          {lang === 'ja' ? '片道' : 'One-way'}
-                        </button>
-                        <button
-                          type="button" disabled={busy}
-                          onClick={() => updateRoute(ri, { ...route, round_trip: true })}
-                          className={`px-3 py-1 text-[11px] font-semibold border-l border-warmgray-300 transition-colors ${route.round_trip ? 'bg-ringo-500 text-white' : 'bg-white text-warmgray-500 hover:text-ringo-600'}`}
-                        >
-                          {lang === 'ja' ? '往復' : 'Round trip'}
-                        </button>
-                      </div>
+                      <TripToggle roundTrip={!!route.round_trip} disabled={busy} onChange={(v) => updateRoute(ri, { ...route, round_trip: v })} />
                       {route.round_trip && route.fare > 0 && (
                         <span className="text-[11px] text-ringo-600 font-semibold tabular-nums">= {yen(routeFare(route))}</span>
                       )}
@@ -748,6 +739,26 @@ export default function TransportationForm({
               placeholder={lang === 'en' ? 'Select' : '選択'}
               options={opts.map((o) => ({ value: o.value, label: (lang === 'en' ? o.label_en : o.label_ja) ?? o.value }))}
               className={hasError ? 'border-red-400' : ''}
+            />
+            {hasError && <p className="text-xs text-red-500">⚠ {errors[f.name]}</p>}
+          </div>
+        );
+      }
+
+      case 'file': {
+        return (
+          <div key={f.name} className="flex flex-col gap-1.5">
+            <label className="label">
+              {fieldLabel}
+              {f.required && <span className="text-red-500 ml-0.5">*</span>}
+            </label>
+            <FileUploadInput
+              value={(currentEntry[f.name] as string | undefined) ?? ''}
+              onChange={(v) => setEntryField(f.name, v)}
+              fieldName={f.name}
+              fileCategory={f.file_category}
+              accept={f.accept}
+              disabled={busy}
             />
             {hasError && <p className="text-xs text-red-500">⚠ {errors[f.name]}</p>}
           </div>

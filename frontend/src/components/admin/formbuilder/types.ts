@@ -44,8 +44,14 @@ export interface FormField {
     step?:      number;
     /** date: must be ≥ the named sibling field value */
     date_after_or_equal?: string;
+    /** date: must be ≤ the named sibling field value */
+    date_before_or_equal?: string;
+    /** time: must be ≥ the named sibling time field value (e.g. end_time ≥ start_time) */
+    min_time_field?: string;
     /** number: must be ≤ the named sibling field value */
     max_from_field?: string;
+    /** number (repeat_group row, e.g. nights): must equal the date diff between two sibling row fields */
+    validate_nights_from?: { check_in: string; check_out: string };
   };
   /** number computed: days between two date fields */
   date_diff_from?: string;
@@ -82,6 +88,8 @@ export interface FormField {
   show_copy_return?: boolean;
   /** route_entry: per-route 片道/往復 toggle (往復 doubles the fare). */
   show_round_trip?: boolean;
+  /** route_entry: show a per-route travel date picker. */
+  show_date?: boolean;
   /** route_entry: show transport-mode selector per route row. Options = selectable modes */
   show_mode?: boolean;
   /**
@@ -98,6 +106,10 @@ export interface FormField {
   extract_fields?: Array<{ target: string; hint: string }>;
   /** ai_file_reader / file: Drive folder category for uploaded files */
   file_category?: 'receipts' | 'invoices' | 'transportation' | 'other';
+  /** ai_file_reader / file: accepted file extensions, comma-separated (e.g. ".pdf,.jpg,.jpeg,.png"). Unset = no restriction. */
+  accept?: string;
+  /** repeat_group: child field name whose value must be unique across all rows (e.g. no two rows on the same date) */
+  unique_rows_by?: string;
   /** user_picker: sibling field name to auto-set with selected user count */
   count_field?: string;
   /** number: safe math formula using sibling field names; implies computed=true */
@@ -114,6 +126,11 @@ export interface FormField {
    * Set on settlement fields whose name differs from the matching ringi field.
    */
   copy_from?: string;
+  /**
+   * "Copy as new application" — whether this field's value carries over.
+   * undefined = type default (see `defaultKeepOnCopy`); explicit true/false overrides it.
+   */
+  copy_keep?: boolean;
 }
 
 export interface FormSchema {
@@ -234,6 +251,14 @@ export function normalizeOptions(opts: unknown): FieldOption[] {
       label_en: obj.label_en ?? obj.label_ja ?? obj.value ?? '',
     };
   });
+}
+
+// "Copy as new application" — type-based default for whether a field's value
+// carries over. Dates/files are instance-specific and clear by default; every
+// other type carries over unless the admin overrides it per-field.
+export const COPY_CLEAR_BY_DEFAULT_TYPES = new Set(['date', 'file', 'ai_file_reader']);
+export function defaultKeepOnCopy(type: string): boolean {
+  return !COPY_CLEAR_BY_DEFAULT_TYPES.has(type);
 }
 
 export function normalizeFields(fields: FormField[]): FormField[] {

@@ -848,6 +848,7 @@ export default function FormBuilderV2({
                     total={selSiblings.length}
                     siblingNames={selSiblings.filter((_, j) => j !== selectedIndex).map((x) => x.name)}
                     siblingFields={selSiblings.filter((_, j) => j !== selectedIndex)}
+                    rootFields={editingChild ? currentFields : []}
                     computedFieldNames={computedFieldNames}
                     isCustomRenderer={isCustomRenderer}
                     isChild={editingChild}

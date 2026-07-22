@@ -14,6 +14,7 @@ import TimePicker from './TimePicker';
 import CustomSelect from './CustomSelect';
 import AiFileReaderInput from './AiFileReaderInput';
 import UserPickerInput from './UserPickerInput';
+import TripToggle from './TripToggle';
 import { TRANSPORT_MODE_OPTIONS } from './TransportationForm';
 import { evalFormula, formulaDeps } from '../../utils/formulaEval';
 import { fieldColSpanClass } from './fieldLayout';
@@ -45,6 +46,7 @@ interface FormField {
   col_span?: 'half' | 'full';
   show_mode?:         boolean;  // route_entry: show mode selector per row
   show_copy_return?:  boolean;  // route_entry: show copy-return button (default true)
+  show_round_trip?:   boolean;  // route_entry: per-leg 片道/往復 toggle (往復 doubles fare)
   show_date?:         boolean;  // route_entry: show travel date per row
   target_date_field?:   string;
   target_amount_field?: string;
@@ -52,6 +54,7 @@ interface FormField {
   date_diff_to?:   string;
   extract_fields?:      Array<{ target: string; hint: string }>;
   file_category?:       string;
+  accept?:              string;
   options?: string[] | { value: string; label?: string; label_ja?: string; label_en?: string }[];
   validation?: {
     regex?: string;
@@ -303,7 +306,7 @@ export default function StandardInput({
         {field.required && !isDraft && <span className="text-ringo-500 ml-0.5">*</span>}
       </label>
       {field.helper_text && (
-        <p className="text-[11px] text-warmgray-400 -mt-0.5">{field.helper_text}</p>
+        <p className="text-[11px] text-warmgray-400 -mt-0.5"><LinkifiedText text={field.helper_text} /></p>
       )}
 
       {field.type === 'repeat_group' && (
@@ -496,6 +499,7 @@ export default function StandardInput({
               ref={fileInputRef}
               type="file"
               multiple={field.multiple}
+              accept={field.accept}
               className="sr-only"
               onChange={handleFileChange}
               disabled={uploading}
@@ -743,6 +747,25 @@ function AllowanceDaysInput({
   );
 }
 
+// Render helper text with any http(s) URL turned into a clickable link.
+function LinkifiedText({ text }: { text: string }) {
+  const parts = text.split(/(https?:\/\/[^\s]+)/g);
+  return (
+    <>
+      {parts.map((part, i) =>
+        /^https?:\/\//.test(part) ? (
+          <a key={i} href={part} target="_blank" rel="noopener noreferrer"
+            className="text-ringo-500 hover:text-ringo-600 underline underline-offset-2 break-all">
+            {part}
+          </a>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  );
+}
+
 // ── RouteEntryInput ────────────────────────────────────────────────────────────
 interface RouteRow {
   id: string;
@@ -752,6 +775,84 @@ interface RouteRow {
   to_station: string;
   fare: number;
   travel_date?: string;
+  round_trip?: boolean; // 往復 → this leg's fare counts twice
+  /** Client-only date-group id — lets two groups keep separate even with the
+   *  same/blank travel_date. Ignored by the backend (only fare/date are read). */
+  _gid?: string;
+}
+
+// A leg's contribution to the total — 往復 (round trip) counts the fare twice.
+function routeRowFare(r: RouteRow): number {
+  return (Number(r.fare) || 0) * (r.round_trip ? 2 : 1);
+}
+
+// A single travel leg (within a date group). Flat storage rows (RouteRow) are
+// derived from these on save so the backend keeps seeing a plain array.
+interface Leg {
+  id: string;
+  mode?: string;
+  mode_custom?: string;
+  from_station: string;
+  to_station: string;
+  fare: number;
+  round_trip?: boolean;
+}
+// One travel date holding one or more legs. The date is shown once per group.
+interface DateGroup {
+  id: string;
+  travel_date?: string;
+  legs: Leg[];
+}
+
+const newLeg = (): Leg => ({ id: crypto.randomUUID(), from_station: '', to_station: '', fare: 0 });
+const newGroup = (): DateGroup => ({ id: crypto.randomUUID(), travel_date: undefined, legs: [newLeg()] });
+
+// Group flat rows into date groups. Prefer the stored group id (_gid) so groups
+// stay separate even with a blank/duplicate travel_date; fall back to grouping
+// consecutive rows by travel_date for legacy data written before _gid existed.
+function toGroups(val: unknown): DateGroup[] {
+  if (!Array.isArray(val) || val.length === 0) return [newGroup()];
+  const rows = val as RouteRow[];
+  const legOf = (r: RouteRow): Leg => ({
+    id: r.id ?? crypto.randomUUID(),
+    mode: r.mode, mode_custom: r.mode_custom,
+    from_station: r.from_station ?? '', to_station: r.to_station ?? '',
+    fare: Number(r.fare) || 0, round_trip: r.round_trip,
+  });
+
+  if (rows.every((r) => r._gid)) {
+    const byGid = new Map<string, DateGroup>();
+    const order: string[] = [];
+    for (const r of rows) {
+      const gid = r._gid!;
+      if (!byGid.has(gid)) { byGid.set(gid, { id: gid, travel_date: r.travel_date, legs: [] }); order.push(gid); }
+      byGid.get(gid)!.legs.push(legOf(r));
+    }
+    return order.map((g) => byGid.get(g)!);
+  }
+
+  // Legacy fallback — consecutive rows sharing a travel_date.
+  const groups: DateGroup[] = [];
+  for (const r of rows) {
+    const last = groups[groups.length - 1];
+    if (last && (last.travel_date ?? '') === (r.travel_date ?? '')) last.legs.push(legOf(r));
+    else groups.push({ id: crypto.randomUUID(), travel_date: r.travel_date, legs: [legOf(r)] });
+  }
+  return groups.length ? groups : [newGroup()];
+}
+
+// Flatten groups back to the stored array shape (one row per leg, date copied
+// onto each row — the backend/rowPreview only ever reads a flat routes array).
+function toFlat(groups: DateGroup[], showDate: boolean): RouteRow[] {
+  return groups.flatMap((g) =>
+    g.legs.map((l) => ({
+      id: l.id, mode: l.mode, mode_custom: l.mode_custom,
+      from_station: l.from_station, to_station: l.to_station,
+      fare: l.fare, round_trip: l.round_trip,
+      travel_date: showDate ? g.travel_date : undefined,
+      _gid: g.id,
+    })),
+  );
 }
 
 function RouteEntryInput({
@@ -765,56 +866,63 @@ function RouteEntryInput({
   isDraft?: boolean;
 }) {
   const { lang } = useLang();
+  const showDate = !!field.show_date;
+
+  // STATELESS: react-hook-form is the single source of truth. We derive the
+  // grouped view from the current form value on every render and write mutations
+  // straight back with setValue. No local state / sync effects → the mid-typing
+  // "value clears & reappears" feedback loop (stale watch echo overwriting the
+  // just-typed char) is structurally impossible.
   const rawVal = watch?.(field.name);
+  // Stable empty seed so an untouched field keeps consistent leg ids across
+  // renders (no remount/flicker). Regenerated only if showDate changes.
+  const emptyFlat = useMemo(() => toFlat([newGroup()], showDate), [showDate]);
+  const value: RouteRow[] = Array.isArray(rawVal) && rawVal.length > 0 ? (rawVal as RouteRow[]) : emptyFlat;
+  const groups = useMemo(() => toGroups(value), [value]);
 
-  const parseRoutes = (val: unknown): RouteRow[] => {
-    if (Array.isArray(val)) {
-      return (val as RouteRow[]).map((r) => ({
-        id:           r.id ?? crypto.randomUUID(),
-        mode:         r.mode,
-        mode_custom:  r.mode_custom,
-        from_station: r.from_station ?? '',
-        to_station:   r.to_station ?? '',
-        fare:         Number(r.fare) || 0,
-        travel_date:  r.travel_date,
-      }));
+  // Persist the seed once so submit/validation see a value even if untouched.
+  const seededRef = useRef(false);
+  useEffect(() => {
+    if (seededRef.current) return;
+    seededRef.current = true;
+    if (!Array.isArray(rawVal) || rawVal.length === 0) {
+      setValue?.(field.name, emptyFlat, { shouldDirty: false, shouldTouch: false, shouldValidate: false });
     }
-    return [{ id: crypto.randomUUID(), from_station: '', to_station: '', fare: 0 }];
-  };
-
-  const [routes, setRoutes] = useState<RouteRow[]>(() => parseRoutes(rawVal));
-
-  const lastRouteRef = useRef<string>('');
-  useEffect(() => {
-    const serialized = JSON.stringify(routes);
-    lastRouteRef.current = serialized;
-    setValue?.(field.name, routes, { shouldDirty: true, shouldTouch: false, shouldValidate: false });
-  }, [routes, field.name, setValue]);
-
-  // Resync on external reset (e.g. copy from ringi)
-  useEffect(() => {
-    if (!Array.isArray(rawVal) || rawVal.length === 0) return;
-    if (JSON.stringify(rawVal) === lastRouteRef.current) return;
-    setRoutes(parseRoutes(rawVal));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawVal]);
+  }, []);
 
-  const update  = (i: number, patch: Partial<RouteRow>) =>
-    setRoutes((prev) => prev.map((r, j) => (j === i ? { ...r, ...patch } : r)));
-  const add     = () => setRoutes((prev) => [...prev, { id: crypto.randomUUID(), from_station: '', to_station: '', fare: 0 }]);
-  const remove  = (i: number) => setRoutes((prev) => prev.filter((_, j) => j !== i));
-  const swap    = (i: number) =>
-    setRoutes((prev) => prev.map((r, j) => j === i ? { ...r, from_station: r.to_station, to_station: r.from_station } : r));
+  const commit = (next: DateGroup[]) =>
+    setValue?.(field.name, toFlat(next, showDate), { shouldDirty: true, shouldTouch: false, shouldValidate: false });
+
+  const setDate   = (gi: number, val: string) => commit(groups.map((g, i) => i === gi ? { ...g, travel_date: val || undefined } : g));
+  const updateLeg = (gi: number, li: number, patch: Partial<Leg>) => commit(groups.map((g, i) => i === gi ? { ...g, legs: g.legs.map((l, j) => j === li ? { ...l, ...patch } : l) } : g));
+  const addLeg    = (gi: number) => commit(groups.map((g, i) => i === gi ? { ...g, legs: [...g.legs, newLeg()] } : g));
+  const addDate   = () => commit([...groups, newGroup()]);
+  const swapLeg   = (gi: number, li: number) => commit(groups.map((g, i) => i === gi ? { ...g, legs: g.legs.map((l, j) => j === li ? { ...l, from_station: l.to_station, to_station: l.from_station } : l) } : g));
+  const removeLeg = (gi: number, li: number) => {
+    const next = groups.map((g, i) => i === gi ? { ...g, legs: g.legs.filter((_, j) => j !== li) } : g).filter((g) => g.legs.length > 0);
+    commit(next.length ? next : [newGroup()]);
+  };
+  const removeDate = (gi: number) => { const n = groups.filter((_, i) => i !== gi); commit(n.length ? n : [newGroup()]); };
+  // Copy the return trip, preserving day structure: reverse the ORDER of days,
+  // and within each day reverse the legs and swap from/to. Each reversed day is
+  // appended as its own new group with a blank date for the user to fill.
+  // e.g. [Day1: a→b, b→c] [Day2: c→d]  ⇒  [__: d→c] [__: c→b, b→a]
   const copyReturn = () => {
-    const last = routes[routes.length - 1];
-    if (!last) return;
-    setRoutes((prev) => [
-      ...prev,
-      { id: crypto.randomUUID(), mode: last.mode, mode_custom: last.mode_custom, from_station: last.to_station, to_station: last.from_station, fare: last.fare },
-    ]);
+    if (groups.every((g) => g.legs.length === 0)) return;
+    const revGroups: DateGroup[] = [...groups].reverse().map((g) => ({
+      id: crypto.randomUUID(),
+      travel_date: undefined,
+      legs: [...g.legs].reverse().map((l) => ({
+        id: crypto.randomUUID(), mode: l.mode, mode_custom: l.mode_custom,
+        from_station: l.to_station, to_station: l.from_station, fare: l.fare, round_trip: l.round_trip,
+      })),
+    }));
+    commit([...groups, ...revGroups]);
   };
 
-  const total = routes.reduce((s, r) => s + (Number(r.fare) || 0), 0);
+  const total     = groups.reduce((s, g) => s + g.legs.reduce((t, l) => t + routeRowFare(l), 0), 0);
+  const totalLegs = groups.reduce((n, g) => n + g.legs.length, 0);
 
   const normalizedOptions = useMemo(() => {
     const opts = field.options && Array.isArray(field.options) && field.options.length > 0
@@ -822,107 +930,102 @@ function RouteEntryInput({
       : TRANSPORT_MODE_OPTIONS;
     return opts.map((o) => ({
       value: o.value,
-      // Use || so empty string falls through to the other language label or value
-      label: (lang === 'en'
-        ? (o.label_en || o.label_ja)
-        : (o.label_ja || o.label_en)
-      ) || (o as { label?: string }).label || o.value,
+      label: (lang === 'en' ? (o.label_en || o.label_ja) : (o.label_ja || o.label_en)) || (o as { label?: string }).label || o.value,
     }));
   }, [field.options, lang]);
 
-  return (
-    <div className="space-y-2 rounded-xl border border-ringo-100 bg-ringo-50/40 p-3">
-      {routes.map((r, i) => (
-        <div key={r.id} className="flex flex-col gap-1.5">
-          {/* Date row */}
-          {field.show_date && (
-            <div className="sm:w-56">
-              <CalendarPicker
-                value={r.travel_date ?? ''}
-                onChange={(val) => update(i, { travel_date: val || undefined })}
-              />
-            </div>
+  const renderLeg = (gi: number, l: Leg, li: number) => (
+    <div key={l.id} className="flex flex-col gap-1.5">
+      {field.show_mode && (
+        <div className="flex items-center gap-2">
+          <CustomSelect
+            value={l.mode ?? ''}
+            onChange={(val) => updateLeg(gi, li, { mode: val, mode_custom: val !== 'other' ? undefined : l.mode_custom })}
+            placeholder={lang === 'en' ? 'Mode' : '交通手段'}
+            options={normalizedOptions}
+            className="text-xs w-full sm:w-auto"
+          />
+          {l.mode === 'other' && (
+            <input type="text" value={l.mode_custom ?? ''} onChange={(e) => updateLeg(gi, li, { mode_custom: e.target.value })}
+              placeholder={lang === 'en' ? 'Specify transport' : '交通手段を入力'} className="input flex-1 text-xs" />
           )}
-          {/* Mode row */}
-          {field.show_mode && (
+        </div>
+      )}
+      <div className="flex items-center gap-1.5">
+        <input type="text" value={l.from_station} onChange={(e) => updateLeg(gi, li, { from_station: e.target.value })}
+          placeholder={lang === 'ja' ? '出発地' : 'From'} className="input flex-1 min-w-0 text-sm" />
+        <button type="button" onClick={() => swapLeg(gi, li)} title={lang === 'ja' ? '乗降駅を入替' : 'Swap stations'}
+          className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg border border-warmgray-200 bg-white text-warmgray-400 hover:text-ringo-600 hover:border-ringo-300 transition-colors">
+          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
+          </svg>
+        </button>
+        <input type="text" value={l.to_station} onChange={(e) => updateLeg(gi, li, { to_station: e.target.value })}
+          placeholder={lang === 'ja' ? '到着地' : 'To'} className="input flex-1 min-w-0 text-sm" />
+        <div className="relative shrink-0 w-20">
+          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-warmgray-400 pointer-events-none">¥</span>
+          <input type="number" min={0} step={1} value={l.fare || ''} onChange={(e) => updateLeg(gi, li, { fare: Number(e.target.value) || 0 })} className="input pl-5 text-sm" />
+        </div>
+        {totalLegs > 1 && (
+          <button type="button" onClick={() => removeLeg(gi, li)} className="shrink-0 text-warmgray-300 hover:text-red-400 transition-colors">
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        )}
+      </div>
+      {field.show_round_trip && (
+        <div className="flex items-center gap-2">
+          <TripToggle roundTrip={!!l.round_trip} onChange={(v) => updateLeg(gi, li, { round_trip: v })} />
+          {l.round_trip && l.fare > 0 && (
+            <span className="text-[11px] text-ringo-600 font-semibold tabular-nums">= ¥{routeRowFare(l).toLocaleString('ja-JP')}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="space-y-3 rounded-xl border border-ringo-100 bg-ringo-50/40 p-3">
+      {groups.map((g, gi) => (
+        // key on the stable group id (persisted via _gid) so blank-date groups
+        // stay distinct and rows don't remount while typing
+        <div key={g.id} className={showDate ? 'space-y-2 rounded-lg border border-ringo-100/70 bg-white/50 p-2.5' : 'space-y-2'}>
+          {/* Date once per group */}
+          {showDate && (
             <div className="flex items-center gap-2">
-              <CustomSelect
-                value={r.mode ?? ''}
-                onChange={(val) => update(i, { mode: val, mode_custom: val !== 'other' ? undefined : r.mode_custom })}
-                placeholder={lang === 'en' ? 'Mode' : '交通手段'}
-                options={normalizedOptions}
-                className="text-xs w-full sm:w-auto"
-              />
-              {r.mode === 'other' && (
-                <input
-                  type="text"
-                  value={r.mode_custom ?? ''}
-                  onChange={(e) => update(i, { mode_custom: e.target.value })}
-                  placeholder={lang === 'en' ? 'Specify transport' : '交通手段を入力'}
-                  className="input flex-1 text-xs"
-                />
+              <div className="flex-1 sm:max-w-56">
+                <CalendarPicker value={g.travel_date ?? ''} onChange={(val) => setDate(gi, val)} />
+              </div>
+              {groups.length > 1 && (
+                <button type="button" onClick={() => removeDate(gi)} title={lang === 'ja' ? 'この日付を削除' : 'Remove date'}
+                  className="shrink-0 text-warmgray-300 hover:text-red-400 transition-colors">
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
               )}
             </div>
           )}
-          {/* From / swap / to / fare / delete */}
-          <div className="flex items-center gap-1.5">
-            <input
-              type="text"
-              value={r.from_station}
-              onChange={(e) => update(i, { from_station: e.target.value })}
-              placeholder={lang === 'ja' ? '出発地' : 'From'}
-              className="input flex-1 min-w-0 text-sm"
-            />
-            <button
-              type="button"
-              onClick={() => swap(i)}
-              title={lang === 'ja' ? '乗降駅を入替' : 'Swap stations'}
-              className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg border border-warmgray-200 bg-white text-warmgray-400 hover:text-ringo-600 hover:border-ringo-300 transition-colors"
-            >
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-              </svg>
-            </button>
-            <input
-              type="text"
-              value={r.to_station}
-              onChange={(e) => update(i, { to_station: e.target.value })}
-              placeholder={lang === 'ja' ? '到着地' : 'To'}
-              className="input flex-1 min-w-0 text-sm"
-            />
-            <div className="relative shrink-0 w-20">
-              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-warmgray-400 pointer-events-none">¥</span>
-              <input
-                type="number"
-                min={0}
-                step={1}
-                value={r.fare || ''}
-                onChange={(e) => update(i, { fare: Number(e.target.value) || 0 })}
-                className="input pl-5 text-sm"
-              />
-            </div>
-            {routes.length > 1 && (
-              <button type="button" onClick={() => remove(i)} className="shrink-0 text-warmgray-300 hover:text-red-400 transition-colors">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
-            )}
-          </div>
+
+          {g.legs.map((l, li) => renderLeg(gi, l, li))}
+
+          {/* Add another leg to THIS date */}
+          <button type="button" onClick={() => addLeg(gi)} className="text-xs text-ringo-600 hover:text-ringo-700 font-medium">
+            + {lang === 'ja' ? '経路追加' : 'Add route'}
+          </button>
         </div>
       ))}
 
       <div className="flex items-center gap-2 pt-1 flex-wrap">
-        <button type="button" onClick={add} className="text-xs text-ringo-600 hover:text-ringo-700 font-medium">
-          + {lang === 'ja' ? '経路追加' : 'Add route'}
-        </button>
+        {showDate && (
+          <button type="button" onClick={addDate} className="text-xs font-semibold text-ringo-600 hover:text-ringo-700">
+            + {lang === 'ja' ? '日付追加' : 'Add date'}
+          </button>
+        )}
         {field.show_copy_return !== false && (
-          <button
-            type="button"
-            onClick={copyReturn}
-            disabled={routes.length === 0}
-            className="inline-flex items-center gap-1 rounded-lg border border-dashed border-ringo-300/70 bg-ringo-50/60 px-2.5 py-1 text-xs font-semibold text-ringo-600 hover:bg-ringo-50 disabled:opacity-40 transition-colors"
-          >
+          <button type="button" onClick={copyReturn} disabled={totalLegs === 0}
+            className="inline-flex items-center gap-1 rounded-lg border border-dashed border-ringo-300/70 bg-ringo-50/60 px-2.5 py-1 text-xs font-semibold text-ringo-600 hover:bg-ringo-50 disabled:opacity-40 transition-colors">
             <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
             </svg>
@@ -1437,6 +1540,7 @@ function RepeatFileInput({
           ref={fileInputRef}
           type="file"
           multiple={field.multiple}
+          accept={field.accept}
           className="sr-only"
           onChange={handleFileChange}
           disabled={uploading}

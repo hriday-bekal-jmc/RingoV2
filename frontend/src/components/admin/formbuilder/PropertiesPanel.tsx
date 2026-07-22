@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom';
 import { useLang } from '../../../context/LanguageContext';
 import { OptionsEditor } from '../FormsTab';
 import { catalogFor, fieldGlyph, FIELD_CATALOG } from './fieldCatalog';
-import { DEFAULT_REPEAT_MAX_ROWS, type FormField } from './types';
+import { DEFAULT_REPEAT_MAX_ROWS, defaultKeepOnCopy, type FormField } from './types';
 import { COL_SPAN_OPTIONS } from '../../forms/fieldLayout';
 
 type Tab = 'basic' | 'logic' | 'appearance';
@@ -152,6 +152,14 @@ const REGEX_PRESETS: { key: string; ja: string; en: string; regex: string }[] = 
   { key: 'number',    ja: '数字のみ',     en: 'Digits only',  regex: '^\\d+$' },
 ];
 
+// ── Accepted file type presets (file / ai_file_reader fields) ──────────────────
+const ACCEPT_PRESETS: { key: string; ja: string; en: string; accept: string }[] = [
+  { key: 'image',     ja: '画像のみ',           en: 'Images only',       accept: '.jpg,.jpeg,.png,.webp,.gif' },
+  { key: 'pdf',        ja: 'PDFのみ',            en: 'PDF only',          accept: '.pdf' },
+  { key: 'pdf_image',  ja: 'PDF・画像',          en: 'PDF & images',      accept: '.pdf,.jpg,.jpeg,.png' },
+  { key: 'office',     ja: 'Excel・Word・PDF',   en: 'Excel/Word/PDF',    accept: '.pdf,.xls,.xlsx,.doc,.docx' },
+];
+
 // ── Auto field-ID helpers ────────────────────────────────────────────────────────
 function isAutoName(name: string): boolean {
   return name === '' || /^field_\d+$/.test(name) || /_copy(\d+)?$/.test(name);
@@ -162,7 +170,7 @@ function slugify(s: string): string {
 
 // ─────────────────────────────────────────────────────────────────────────────
 export default function PropertiesPanel({
-  field, index, total, siblingNames, siblingFields, computedFieldNames, otherSchemaFields,
+  field, index, total, siblingNames, siblingFields, rootFields = [], computedFieldNames, otherSchemaFields,
   isCustomRenderer, isChild, isSettlementField, onUpdate, onRemove, onMove, onDuplicate,
 }: {
   field: FormField;
@@ -170,6 +178,10 @@ export default function PropertiesPanel({
   total: number;
   siblingNames: string[];
   siblingFields: FormField[];
+  /** When editing a repeat_group row field: the parent schema's top-level fields —
+   *  lets a row field (e.g. daily travel_date) reference an outer field (e.g.
+   *  departure_date) for date/time rules, same as it already can in the schema. */
+  rootFields?: FormField[];
   computedFieldNames: string[];
   otherSchemaFields: FormField[];
   isCustomRenderer?: boolean;
@@ -519,6 +531,27 @@ export default function PropertiesPanel({
                 <Field label={en ? 'Drive folder' : 'Driveフォルダ'}>
                   <FileCategorySelect value={field.file_category} onChange={(v) => onUpdate({ file_category: v })} en={en} />
                 </Field>
+                <Field label={en ? 'Accepted file types' : '受付可能なファイル形式'}
+                  hint={en ? 'Narrows what the file picker shows the user.' : 'ファイル選択時に候補を絞り込みます。'}>
+                  <select className="select text-xs w-full"
+                    value={field.accept == null ? '' : ACCEPT_PRESETS.find((p) => p.accept === field.accept)?.key ?? 'custom'}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === '') onUpdate({ accept: undefined });
+                      else if (v === 'custom') onUpdate({ accept: field.accept || '.pdf' });
+                      else onUpdate({ accept: ACCEPT_PRESETS.find((p) => p.key === v)?.accept });
+                    }}>
+                    <option value="">{en ? 'No restriction' : '制限なし'}</option>
+                    {ACCEPT_PRESETS.map((p) => <option key={p.key} value={p.key}>{en ? p.en : p.ja}</option>)}
+                    <option value="custom">{en ? 'Custom…' : 'カスタム…'}</option>
+                  </select>
+                </Field>
+                {field.accept != null && !ACCEPT_PRESETS.some((p) => p.accept === field.accept) && (
+                  <Field label={en ? 'Custom extensions (comma-separated)' : 'カスタム拡張子（カンマ区切り）'}>
+                    <input type="text" value={field.accept} onChange={(e) => onUpdate({ accept: e.target.value || undefined })}
+                      className="input text-xs font-mono w-full" placeholder=".pdf,.jpg,.png" />
+                  </Field>
+                )}
               </Box>
             )}
 
@@ -539,6 +572,19 @@ export default function PropertiesPanel({
                   <input type="text" value={field.add_label ?? ''} onChange={(e) => onUpdate({ add_label: e.target.value || undefined })}
                     className="input text-xs w-full" placeholder={en ? 'Add row' : '行を追加'} />
                 </Field>
+                {(() => {
+                  const rowFields = (field.fields ?? []).filter((f) => !['header', 'repeat_group', 'file', 'ai_file_reader'].includes(f.type));
+                  if (!rowFields.length) return null;
+                  return (
+                    <Field label={en ? 'Prevent duplicate rows by' : '重複行を防ぐ項目'}
+                      hint={en ? 'No two rows may share the same value in this column (e.g. no two entries on the same date).' : 'この項目の値が同じ行を複数追加できなくなります（例：同じ日付を2回入力できない）。'}>
+                      <select value={field.unique_rows_by ?? ''} onChange={(e) => onUpdate({ unique_rows_by: e.target.value || undefined })} className="select text-xs w-full">
+                        <option value="">— {en ? 'allow duplicates' : '重複を許可'} —</option>
+                        {rowFields.map((f) => <option key={f.name} value={f.name}>{f.label} ({f.name})</option>)}
+                      </select>
+                    </Field>
+                  );
+                })()}
                 <p className="text-[11px] text-teal-700">
                   {en ? '➕ Add the row’s fields from the panel on the left while this table is selected.' : '➕ この表を選択した状態で、左パネルから行の項目を追加できます。'}
                 </p>
@@ -579,9 +625,17 @@ export default function PropertiesPanel({
             {/* route_entry */}
             {field.type === 'route_entry' && (
               <Box tone="emerald" title={en ? 'Route options' : 'ルートオプション'}>
-                <Toggle checked={field.show_round_trip !== false} accent="emerald"
-                  onChange={(v) => onUpdate({ show_round_trip: v ? true : undefined, show_copy_return: false })}
+                {/* round-trip toggle and copy-return button are mutually exclusive
+                    (both express the return journey — pick one per form). */}
+                <Toggle checked={field.show_round_trip === true} accent="emerald"
+                  onChange={(v) => onUpdate({ show_round_trip: v ? true : undefined, show_copy_return: v ? false : field.show_copy_return })}
                   label={en ? 'Per-route one-way / round-trip toggle' : '各経路に片道／往復の選択'} />
+                <Toggle checked={field.show_copy_return !== false && field.show_round_trip !== true} accent="emerald"
+                  onChange={(v) => onUpdate({ show_copy_return: v ? undefined : false, ...(v ? { show_round_trip: undefined } : {}) })}
+                  label={en ? 'Copy-return button (往復コピー)' : '復路コピーボタン'} />
+                <Toggle checked={!!field.show_date} accent="emerald"
+                  onChange={(v) => onUpdate({ show_date: v || undefined })}
+                  label={en ? 'Date per route' : '各経路に日付'} />
                 <Toggle checked={!!field.show_mode} accent="emerald"
                   onChange={(v) => onUpdate({ show_mode: v || undefined })}
                   label={en ? 'Transport mode per row' : '各経路に交通手段'} />
@@ -657,6 +711,32 @@ export default function PropertiesPanel({
             {!isHeader && !isGroup && (
               <Field label={en ? 'Helper text' : '補足説明'} hint={en ? 'Small grey description under the field.' : '項目下の小さな説明。'}>
                 <input type="text" value={field.helper_text ?? ''} onChange={(e) => onUpdate({ helper_text: e.target.value })} className="input text-xs w-full" />
+              </Field>
+            )}
+
+            {/* Default value — pre-filled when the form opens (user can change) */}
+            {!isHeader && !isGroup && (isText || isNumber || isDate || isTime || isSelect) && (
+              <Field label={en ? 'Default value' : '初期値'} hint={en ? 'Pre-filled when the form opens; the user can still change it.' : 'フォームを開いたとき初期入力される値（ユーザーは変更可）。'}>
+                {isSelect ? (
+                  <select value={String(field.default_value ?? '')} onChange={(e) => onUpdate({ default_value: e.target.value || undefined })} className="select text-xs w-full">
+                    <option value="">{en ? '— none —' : '— なし —'}</option>
+                    {(field.options ?? []).map((o) => (
+                      <option key={o.value} value={o.value}>{o.label_ja || o.label_en || o.value}</option>
+                    ))}
+                  </select>
+                ) : isDate ? (
+                  <select value={String(field.default_value ?? '')} onChange={(e) => onUpdate({ default_value: e.target.value || undefined })} className="select text-xs w-full">
+                    <option value="">{en ? '— none —' : '— なし —'}</option>
+                    <option value="__today__">{en ? "Today's date" : '今日の日付'}</option>
+                  </select>
+                ) : (
+                  <input
+                    type={isNumber ? 'number' : 'text'}
+                    value={String(field.default_value ?? '')}
+                    onChange={(e) => onUpdate({ default_value: isNumber ? (e.target.value === '' ? undefined : Number(e.target.value)) : (e.target.value || undefined) })}
+                    className="input text-xs w-full"
+                  />
+                )}
               </Field>
             )}
 
@@ -934,7 +1014,10 @@ export default function PropertiesPanel({
 
             {/* Validation — date */}
             {isDate && (() => {
-              const dateFields = siblingFields.filter((f) => f.type === 'date');
+              // Include parent-schema date fields too — a repeat_group row date
+              // (e.g. per-day travel_date) commonly needs to bound against an
+              // outer field (e.g. trip departure_date/return_date).
+              const dateFields = [...siblingFields, ...rootFields].filter((f) => f.type === 'date');
               if (!dateFields.length) return <p className="text-[11px] text-warmgray-400">{en ? 'No date rules available (needs another date field).' : '日付ルールなし（他の日付項目が必要）。'}</p>;
               return (
                 <Box tone="warmgray" title={en ? 'Date rule' : '日付ルール'}>
@@ -944,12 +1027,20 @@ export default function PropertiesPanel({
                       {dateFields.map((f) => <option key={f.name} value={f.name}>{f.label} ({f.name})</option>)}
                     </select>
                   </Field>
+                  <Field label={en ? 'Must be on or before' : 'この日付以前'}>
+                    <select value={field.validation?.date_before_or_equal ?? ''} onChange={(e) => setVal({ date_before_or_equal: e.target.value || undefined })} className="select text-xs w-full">
+                      <option value="">— {en ? 'none' : '設定しない'} —</option>
+                      {dateFields.map((f) => <option key={f.name} value={f.name}>{f.label} ({f.name})</option>)}
+                    </select>
+                  </Field>
                 </Box>
               );
             })()}
 
             {/* Validation — time */}
-            {isTime && (
+            {isTime && (() => {
+              const timeFields = [...siblingFields, ...rootFields].filter((f) => f.type === 'time');
+              return (
               <Box tone="sky" title={en ? 'Time constraints' : '時刻制約'}>
                 <div className="grid grid-cols-2 gap-2">
                   <Field label={en ? 'Earliest' : '最早'}>
@@ -966,8 +1057,18 @@ export default function PropertiesPanel({
                     <option value={60}>{en ? '1 hour' : '1時間'}</option>
                   </select>
                 </Field>
+                {timeFields.length > 0 && (
+                  <Field label={en ? 'Must be on or after another time field' : '別の時刻項目以降'}
+                    hint={en ? 'e.g. end time must be at or after start time.' : '例）終了時刻は開始時刻以降。'}>
+                    <select value={field.validation?.min_time_field ?? ''} onChange={(e) => setVal({ min_time_field: e.target.value || undefined })} className="select text-xs w-full">
+                      <option value="">— {en ? 'none' : '設定しない'} —</option>
+                      {timeFields.map((f) => <option key={f.name} value={f.name}>{f.label} ({f.name})</option>)}
+                    </select>
+                  </Field>
+                )}
               </Box>
-            )}
+              );
+            })()}
 
             {!isText && !isNumber && !isDate && !isTime && !isHeader && (
               <p className="text-[11px] text-warmgray-400 text-center py-4">{en ? 'No extra validation for this field type.' : 'このタイプに追加の入力チェックはありません。'}</p>
@@ -1044,6 +1145,24 @@ export default function PropertiesPanel({
                   </Field>
                 )}
               </Box>
+              );
+            })()}
+
+            {/* Copy-as-new-application behavior */}
+            {!isHeader && !isGroup && !isRepeatGroup && (() => {
+              const keep = field.copy_keep ?? defaultKeepOnCopy(field.type);
+              return (
+                <Box tone="sky" title={en ? 'Copy as new application' : 'コピーして新規作成'}>
+                  <Toggle
+                    checked={keep}
+                    accent="sky"
+                    onChange={(v) => onUpdate({ copy_keep: v })}
+                    label={en ? 'Carry over this value when copied' : 'コピー時にこの内容を引き継ぐ'}
+                    hint={en
+                      ? 'ON: keeps the previous value when a user copies a past application to start a new one. OFF: starts blank. Dates and file uploads default to OFF.'
+                      : 'ON＝過去の申請をコピーして新規作成するとき、前回の内容がそのまま入る。OFF＝空欄から入力する。日付・添付ファイルは初期設定でOFFです。'}
+                  />
+                </Box>
               );
             })()}
 

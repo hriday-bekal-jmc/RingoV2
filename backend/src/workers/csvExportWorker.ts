@@ -31,7 +31,7 @@ import {
 } from '../services/csvExportQueue';
 import { withTransaction } from '../config/db';
 import { insertOutboxEvent } from '../services/eventOutbox';
-import { parseDateBasis, dateBasisExpr } from '../services/settlementDateBasis';
+import { appendDateFilters } from '../services/settlementDateBasis';
 
 // ── Output directory ─────────────────────────────────────────────────────────
 const EXPORTS_DIR = path.join(__dirname, '../../exports');
@@ -85,9 +85,7 @@ async function readBatch(cursor: CursorClient): Promise<Record<string, unknown>[
 // ── Job processor ────────────────────────────────────────────────────────────
 async function processCsvExport(job: Job<CsvExportPayload>): Promise<{ filename: string; rowCount: number }> {
   const jobId = job.id!;
-  const { userId, ids, selectAll, filter, dateFrom, dateTo } = job.data;
-  const dateBasis = parseDateBasis(job.data.dateBasis);
-  const dateExpr  = dateBasisExpr(dateBasis);
+  const { userId, ids, selectAll, filter, approvedFrom, approvedTo, transferFrom, transferTo } = job.data;
 
   await setCsvExportMeta(jobId, { status: 'processing' });
 
@@ -141,14 +139,14 @@ async function processCsvExport(job: Job<CsvExportPayload>): Promise<{ filename:
       sql    = `${SELECT_COLS} WHERE s.id = ANY($1::uuid[]) ORDER BY s.created_at DESC`;
       params = [ids];
     } else if (selectAll) {
-      // Filtered export — status + date basis/range, matching the on-screen filter exactly.
+      // Filtered export — status + both date ranges, matching the on-screen
+      // filter exactly (same builder the list endpoint uses).
+      params = [];
+      const dateClause = appendDateFilters({ approvedFrom, approvedTo, transferFrom, transferTo }, params);
       sql = `${SELECT_COLS}
-        WHERE ($1::date IS NULL OR ${dateExpr}::date >= $1::date)
-          AND ($2::date IS NULL OR ${dateExpr}::date <= $2::date)
-          AND ${statusClause}
-          AND a.archived_at IS NULL
+        WHERE ${statusClause}
+          AND a.archived_at IS NULL${dateClause}
         ORDER BY s.created_at DESC`;
-      params = [dateFrom ?? null, dateTo ?? null];
     } else {
       // No filter — export all accounting-ready settlements (SETTLEMENT_APPROVED or COMPLETED).
       // Excludes PENDING_SETTLEMENT — approval not yet complete, not accounting's concern.

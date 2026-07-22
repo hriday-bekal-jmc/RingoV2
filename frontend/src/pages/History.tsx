@@ -12,6 +12,7 @@ import { useLang } from '../context/LanguageContext';
 import { templateLabel } from '../config/templateLabels';
 import RingoLoader from '../components/common/RingoLoader';
 import Icon from '../components/common/Icon';
+import AmountPreview, { amountLegend } from '../components/common/AmountPreview';
 import { Sk } from '../components/common/Skeleton';
 
 interface RowTextPreview { label: string; label_en: string; value: string }
@@ -611,7 +612,7 @@ export default function History() {
                   <span className="section-title mb-0 text-right leading-tight">{lang === 'en' ? 'Settle' : '精算'}<br /><span className="text-warmgray-300 normal-case tracking-normal">{lang === 'en' ? 'submit' : '申請'}</span></span>
                   <span className="section-title mb-0 text-right leading-tight">{lang === 'en' ? 'Settle' : '精算'}<br /><span className="text-warmgray-300 normal-case tracking-normal">{lang === 'en' ? 'appr' : '承認'}</span></span>
                   <span className="section-title mb-0 text-right leading-tight">{lang === 'en' ? 'Transfer' : '振込'}<br /><span className="text-warmgray-300 normal-case tracking-normal">{lang === 'en' ? 'date' : '予定'}</span></span>
-                  <span className="section-title mb-0 text-right">{lang === 'en' ? 'Amount' : '合計金額'}</span>
+                  <span className="section-title mb-0 text-right leading-tight">{lang === 'en' ? 'Amount' : '合計金額'}<br /><span className="text-warmgray-300 normal-case tracking-normal">{amountLegend(lang)}</span></span>
                   <span className="section-title mb-0 text-right">{lang === 'en' ? '' : '操作'}</span>
                 </div>
 
@@ -758,21 +759,10 @@ export default function History() {
                         {/* 振込予定日 */}
                         <span className="text-xs text-warmgray-600 text-right tabular-nums">{isTakekai ? fmtShortDate(app.transfer_date, dateLocale) : '—'}</span>
 
-                        {/* 合計金額 — before→after compare, amber when settlement differs from ringi */}
+                        {/* 合計金額 — standard 申請/精算 stacked cell */}
                         <div className="flex flex-col items-end gap-0.5 min-w-0">
                           {app.row_preview?.numbers && app.row_preview.numbers.length > 0 ? (
-                            app.row_preview.numbers.map((n, ni) => (
-                              <div key={ni} className="flex items-baseline gap-1 justify-end w-full">
-                                {n.compare_value !== undefined && n.compare_value !== null && (
-                                  <span className={`text-[10px] tabular-nums ${n.is_different ? 'text-amber-500' : 'text-warmgray-400'}`}>
-                                    {n.compare_value.toLocaleString()}→
-                                  </span>
-                                )}
-                                <span className={`text-xs font-bold tabular-nums ${n.is_different ? 'text-amber-600' : 'text-warmgray-700'}`}>
-                                  {n.value !== null ? n.value.toLocaleString() : '—'}
-                                </span>
-                              </div>
-                            ))
+                            <AmountPreview numbers={app.row_preview.numbers} />
                           ) : (
                             <span className="text-xs font-bold tabular-nums text-warmgray-700">
                               {amount != null ? amount.toLocaleString() : '—'}
@@ -888,9 +878,13 @@ export default function History() {
 
                     {/* Row 4: amount + primary action */}
                     <div className="flex items-center justify-between gap-2 pt-1">
-                      <span className={`text-sm font-bold tabular-nums ${hasDiff ? 'text-amber-600' : 'text-warmgray-800'}`}>
-                        {amount != null ? `¥${amount.toLocaleString()}` : '—'}
-                      </span>
+                      {app.row_preview?.numbers && app.row_preview.numbers.length > 0 ? (
+                        <AmountPreview numbers={app.row_preview.numbers} />
+                      ) : (
+                        <span className="text-sm font-bold tabular-nums text-warmgray-800">
+                          {amount != null ? `¥${amount.toLocaleString()}` : '—'}
+                        </span>
+                      )}
                       <div onClick={(e) => e.stopPropagation()}>
                         {isDraft && (
                           <button className="btn-primary text-xs px-3 py-1.5 rounded-lg" disabled={submitDraft.isPending} onClick={() => setConfirmSubmit(app)}>{t('btn_submit')}</button>

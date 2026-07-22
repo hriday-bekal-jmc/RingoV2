@@ -36,6 +36,8 @@ export interface FormField {
     maxlength?: number;
     min_time?: string;
     max_time?: string;
+    /** time field: value must be ≥ the named sibling time field (e.g. end_time ≥ start_time) */
+    min_time_field?: string;
     /** date field: value must be ≥ the named sibling field */
     date_after_or_equal?: string;
     /** date field: value must be ≤ the named sibling field */
@@ -340,6 +342,12 @@ function validateFieldList(
         }
         if (validation.max_time && stringValue > validation.max_time) {
           errors.push({ field: path, message: `${field.label ?? field.name} must be ${validation.max_time} or earlier` });
+        }
+        if (validation.min_time_field) {
+          const ref = String(rootData[validation.min_time_field] ?? localData[validation.min_time_field] ?? '');
+          if (ref && stringValue < ref) {
+            errors.push({ field: path, message: `${field.label ?? field.name} は ${ref} 以降の時刻を入力してください` });
+          }
         }
       }
     }

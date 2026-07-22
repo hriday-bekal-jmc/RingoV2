@@ -11,7 +11,7 @@ import { invalidateDashboardCache } from '../services/dashboardCache';
 import { addCsvExportJob, getCsvExportMeta } from '../services/csvExportQueue';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../services/pagination';
 import { pickAmount, resolveFinalAmount, type FormSchema } from '../services/settlementAmount';
-import { parseDateBasis, dateBasisExpr } from '../services/settlementDateBasis';
+import { parseDateFilters, appendDateFilters } from '../services/settlementDateBasis';
 import { notifyApplicationEvent } from '../services/notificationService';
 import type pg from 'pg';
 
@@ -31,13 +31,15 @@ const AdjustAmountSchema = z.object({
 
 const yen = (n: number): string => Math.round(n).toLocaleString('ja-JP');
 
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const CsvExportSchema = z.object({
   ids:       z.array(z.string().uuid()).optional(),
   selectAll: z.boolean().optional(),
   filter:    z.enum(['ALL', 'PENDING', 'DONE']).optional(),
-  dateBasis: z.enum(['submitted', 'approved', 'transfer']).optional(),
-  dateFrom:  z.string().optional(),
-  dateTo:    z.string().optional(),
+  approvedFrom: isoDate.optional(),
+  approvedTo:   isoDate.optional(),
+  transferFrom: isoDate.optional(),
+  transferTo:   isoDate.optional(),
 });
 
 const router = Router();
@@ -67,17 +69,17 @@ router.use(requireAccounting);
 
 
 // ── GET /accounting/settlements  (paginated, server-side filter)
-// ?filter=ALL|PENDING|DONE  &date_from=YYYY-MM-DD  &date_to=YYYY-MM-DD
-// &date_basis=submitted|approved|transfer  &limit=25
-// date_basis selects which date the from/to range applies to — 精算提出日
-// (default), 最終承認日, or 振込日. See settlementDateBasis.ts.
+// ?filter=ALL|PENDING|DONE
+// &approved_from=YYYY-MM-DD &approved_to=YYYY-MM-DD   (最終承認日 range)
+// &transfer_from=YYYY-MM-DD &transfer_to=YYYY-MM-DD   (振込日 range)
+// &limit=25
+// The two date ranges are independent and AND-combined — the accounting screen
+// filters on approval date AND transfer date at the same time. See
+// settlementDateBasis.ts for the shared clause builder (list/count/CSV match).
 const SETTLE_PAGE_SIZE = 25;
 router.get('/settlements', async (req: Request, res: Response): Promise<void> => {
   const filter    = ((req.query.filter as string | undefined) ?? 'ALL').toUpperCase();
-  const dateBasis = parseDateBasis(req.query.date_basis);
-  const dateExpr  = dateBasisExpr(dateBasis);
-  const dateFrom  = (req.query.date_from as string | undefined) || null;
-  const dateTo    = (req.query.date_to   as string | undefined) || null;
+  const dateFilters = parseDateFilters(req.query as Record<string, unknown>);
   const limit     = parsePageLimit(req.query.limit, SETTLE_PAGE_SIZE, 100);
   const offset    = Math.max(Number(req.query.offset ?? 0), 0);
   const cursor    = decodeCursor(req.query.cursor);
@@ -88,6 +90,8 @@ router.get('/settlements', async (req: Request, res: Response): Promise<void> =>
     // "load more" scroll requests, where the answer would just be discarded.
     let total: number | null = null;
     if (!cursor) {
+      const countParams: unknown[] = [filter];
+      const countDateClause = appendDateFilters(dateFilters, countParams);
       const countResult = await query(
         `SELECT COUNT(*)::int AS total
          FROM settlements s
@@ -95,13 +99,19 @@ router.get('/settlements', async (req: Request, res: Response): Promise<void> =>
          WHERE (($1 = 'ALL'     AND a.status IN ('SETTLEMENT_APPROVED', 'COMPLETED'))
             OR ($1 = 'PENDING' AND a.status = 'SETTLEMENT_APPROVED')
             OR ($1 = 'DONE'    AND a.status = 'COMPLETED'))
-           AND a.archived_at IS NULL
-           AND ($2::date IS NULL OR ${dateExpr}::date >= $2::date)
-           AND ($3::date IS NULL OR ${dateExpr}::date <= $3::date)`,
-        [filter, dateFrom, dateTo],
+           AND a.archived_at IS NULL${countDateClause}`,
+        countParams,
       );
       total = countResult.rows[0].total as number;
     }
+
+    // Build params in order: filter, [date bounds…], cursor(created_at,id), limit, offset
+    const params: unknown[] = [filter];
+    const dateClause = appendDateFilters(dateFilters, params);
+    const cursorCreatedP = (params.push(cursor?.created_at ?? null), `$${params.length}`);
+    const cursorIdP      = (params.push(cursor?.id ?? null),         `$${params.length}`);
+    const limitP         = (params.push(limit + 1),                  `$${params.length}`);
+    const offsetP        = (params.push(cursor ? 0 : offset),        `$${params.length}`);
 
     const result = await query(
       `SELECT
@@ -151,17 +161,14 @@ router.get('/settlements', async (req: Request, res: Response): Promise<void> =>
        WHERE (($1 = 'ALL'     AND a.status IN ('SETTLEMENT_APPROVED', 'COMPLETED'))
           OR ($1 = 'PENDING' AND a.status = 'SETTLEMENT_APPROVED')
           OR ($1 = 'DONE'    AND a.status = 'COMPLETED'))
-         AND a.archived_at IS NULL
-         -- date range filter on the selected basis (submitted / approved / transfer)
-         AND ($6::date IS NULL OR ${dateExpr}::date >= $6::date)
-         AND ($7::date IS NULL OR ${dateExpr}::date <= $7::date)
+         AND a.archived_at IS NULL${dateClause}
          AND (
-           $2::timestamptz IS NULL
-           OR (s.created_at, s.id) < ($2::timestamptz, $3::uuid)
+           ${cursorCreatedP}::timestamptz IS NULL
+           OR (s.created_at, s.id) < (${cursorCreatedP}::timestamptz, ${cursorIdP}::uuid)
          )
        ORDER BY s.created_at DESC, s.id DESC
-       LIMIT $4 OFFSET $5`,
-      [filter, cursor?.created_at ?? null, cursor?.id ?? null, limit + 1, cursor ? 0 : offset, dateFrom, dateTo],
+       LIMIT ${limitP} OFFSET ${offsetP}`,
+      params,
     );
     const rows    = result.rows;
     const hasMore = rows.length > limit;
@@ -487,16 +494,14 @@ router.post('/settlements/:id/close', async (req: Request, res: Response): Promi
 router.post('/settlements/csv/export', async (req: Request, res: Response): Promise<void> => {
   const parsed = CsvExportSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }); return; }
-  const { ids, selectAll, filter, dateBasis, dateFrom, dateTo } = parsed.data;
+  const { ids, selectAll, filter, approvedFrom, approvedTo, transferFrom, transferTo } = parsed.data;
   try {
     const jobId = await addCsvExportJob({
       userId:    req.user!.id,
       ids:       Array.isArray(ids) && ids.length > 0 ? ids : undefined,
       selectAll: selectAll === true,
       filter:    filter ?? 'ALL',
-      dateBasis: dateBasis ?? 'submitted',
-      dateFrom:  typeof dateFrom === 'string' && dateFrom ? dateFrom : undefined,
-      dateTo:    typeof dateTo   === 'string' && dateTo   ? dateTo   : undefined,
+      approvedFrom, approvedTo, transferFrom, transferTo,
     });
     res.status(202).json({ jobId, status: 'queued' });
   } catch (err) {

@@ -11,8 +11,8 @@
 -- unaffected — only new submissions use the v4 schema.
 --
 -- NOTE (re-run safe): this migration is a plain UPDATE, safe to run more than
--- once. The optional attachment file field will be added here in a later pass
--- once the transport renderer supports rendering it.
+-- once.  Includes the optional per-day attachment (領収書等) file field — the
+-- transport renderer renders type:file entry fields via FileUploadInput.
 
 UPDATE form_templates
 SET schema_definition = '{
@@ -86,6 +86,15 @@ SET schema_definition = '{
       "required": false,
       "entry_field": true,
       "validation": { "min": 0 }
+    },
+    {
+      "name": "receipt",
+      "label": "領収書等（任意）",
+      "label_en": "Receipt / attachment (optional)",
+      "type": "file",
+      "required": false,
+      "entry_field": true,
+      "file_category": "transportation"
     },
     {
       "name": "note",

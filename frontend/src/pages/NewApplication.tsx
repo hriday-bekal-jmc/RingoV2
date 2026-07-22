@@ -84,7 +84,8 @@ export default function NewApplication() {
 
   const copyTransportDefaults = useMemo((): Partial<TransportFormData> | undefined => {
     if (!copySource || !template || template.component_type !== 'transportation') return undefined;
-    return sanitizeCopiedTransportData((copySource.form_data ?? {}) as TransportFormData);
+    const entryFields = (template.schema_definition?.fields ?? []).filter((f: { entry_field?: boolean }) => f.entry_field);
+    return sanitizeCopiedTransportData((copySource.form_data ?? {}) as TransportFormData, entryFields);
   }, [copySource, template]);
 
   // Transportation's defaultValues is read once at mount (no reactive reset like

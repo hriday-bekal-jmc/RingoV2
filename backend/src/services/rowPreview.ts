@@ -202,8 +202,19 @@ export function extractRowPreview(
 
   const out: Buckets = { subjects: [], notes: [], numbers: [] };
 
-  for (const f of ringiFields)  processField(f, ringiData,  settleData, settleFields, out);
-  for (const f of settleFields) processField(f, settleData, ringiData,  ringiFields,  out);
+  // A ringi amount that a settlement field compares against would otherwise show
+  // twice — once standalone, once as the settlement entry's baseline. Skip the
+  // standalone one; the settlement entry alone carries the value (coloured when
+  // it differs). Keeps a single amount per row instead of a redundant pair.
+  const comparedRingiNames = new Set(
+    settleFields.map((f) => f.row_compare_with).filter((n): n is string => !!n),
+  );
+
+  for (const f of ringiFields) {
+    if (comparedRingiNames.has(f.name)) continue;
+    processField(f, ringiData, settleData, settleFields, out);
+  }
+  for (const f of settleFields) processField(f, settleData, ringiData, ringiFields, out);
 
   // Subject fallback: no subject role produced a value, but the form likely
   // captured a subject-like field. Surface it so the row isn't blank.

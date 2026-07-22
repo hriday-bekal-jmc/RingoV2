@@ -12,6 +12,7 @@ import { useLang } from '../context/LanguageContext';
 import PatternBadge from '../components/common/PatternBadge';
 import { useAuth } from '../context/AuthContext';
 import RingoLoader from '../components/common/RingoLoader';
+import AmountPreview, { amountLegend } from '../components/common/AmountPreview';
 import { Sk } from '../components/common/Skeleton';
 import RepeatGroupDisplay from '../components/forms/RepeatGroupDisplay';
 import TransportationDetail from '../components/forms/TransportationDetail';
@@ -1017,7 +1018,7 @@ export default function Approvals() {
                   <th>{t('approvals_col_app')}</th>
                   <th>{t('approvals_col_step')}</th>
                   <th>{t('approvals_col_date')}</th>
-                  <th className="hidden md:table-cell text-right w-32">{lang === 'en' ? 'Amount' : '金額'}</th>
+                  <th className="hidden md:table-cell text-right w-32 leading-tight">{lang === 'en' ? 'Amount' : '金額'}<br /><span className="font-normal normal-case tracking-normal text-warmgray-300 text-[10px]">{amountLegend(lang)}</span></th>
                 </tr>
               </thead>
               <tbody className="md:divide-y md:divide-white/30">
@@ -1072,7 +1073,7 @@ export default function Approvals() {
                   <th>{t('approvals_col_app')}</th>
                   <th className="w-48">{t('approvals_col_step')}</th>
                   <th className="w-24">{t('approvals_col_date')}</th>
-                  <th className="hidden md:table-cell text-right w-32">{lang === 'en' ? 'Amount' : '金額'}</th>
+                  <th className="hidden md:table-cell text-right w-32 leading-tight">{lang === 'en' ? 'Amount' : '金額'}<br /><span className="font-normal normal-case tracking-normal text-warmgray-300 text-[10px]">{amountLegend(lang)}</span></th>
                 </tr>
               </thead>
               <tbody className="md:divide-y md:divide-white/30">
@@ -1161,20 +1162,7 @@ export default function Approvals() {
                     </td>
                     <td className="hidden md:table-cell text-right w-32 align-middle">
                       {app.row_preview?.numbers && app.row_preview.numbers.length > 0 && (
-                        <div className="flex flex-col items-end gap-0.5">
-                          {app.row_preview.numbers.map((n, ni) => (
-                            <div key={ni} className="flex items-baseline gap-1">
-                              {n.compare_value !== undefined && n.compare_value !== null && (
-                                <span className={`text-[10px] tabular-nums ${n.is_different ? 'text-amber-500' : 'text-warmgray-400'}`}>
-                                  {n.compare_value.toLocaleString()} {'→'}
-                                </span>
-                              )}
-                              <span className={`text-xs font-bold tabular-nums ${n.is_different ? 'text-amber-600' : 'text-warmgray-700'}`}>
-                                {n.value !== null ? n.value.toLocaleString() : '—'}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
+                        <AmountPreview numbers={app.row_preview.numbers} />
                       )}
                     </td>
                   </tr>
@@ -1217,7 +1205,7 @@ export default function Approvals() {
                     <th>{t('approvals_col_app')}</th>
                     <th className="w-48">{t('approvals_col_step')}</th>
                     <th className="w-24">{t('approvals_col_date')}</th>
-                    <th className="hidden md:table-cell text-right w-32">{lang === 'en' ? 'Amount' : '金額'}</th>
+                    <th className="hidden md:table-cell text-right w-32 leading-tight">{lang === 'en' ? 'Amount' : '金額'}<br /><span className="font-normal normal-case tracking-normal text-warmgray-300 text-[10px]">{amountLegend(lang)}</span></th>
                   </tr>
                 </thead>
                 <tbody className="md:divide-y md:divide-white/30">
@@ -1290,15 +1278,7 @@ export default function Approvals() {
                       </td>
                       <td className="hidden md:table-cell text-right w-32 align-middle">
                         {app.row_preview?.numbers && app.row_preview.numbers.length > 0 && (
-                          <div className="flex flex-col items-end gap-0.5">
-                            {app.row_preview.numbers.map((n, ni) => (
-                              <div key={ni} className="flex items-baseline gap-1">
-                                <span className="text-xs font-bold tabular-nums text-warmgray-700">
-                                  {n.value !== null ? n.value.toLocaleString() : '—'}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
+                          <AmountPreview numbers={app.row_preview.numbers} />
                         )}
                       </td>
                     </tr>

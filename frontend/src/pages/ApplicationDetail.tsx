@@ -83,6 +83,18 @@ const STATUS_BADGE: Record<string, string> = {
 };
 
 
+// The application's 件名 (subject) value — the schema's subject-role field, else
+// the first list-shown text field, else a subject/title key. Shown as the detail
+// header's hero (the template name is demoted to a small pill).
+function extractSubject(app: ApplicationDetail): string | null {
+  const fd = app.form_data ?? {};
+  const flat = flattenFieldGroups(app.schema_definition?.fields ?? []);
+  const subj = flat.find((f: any) => f.row_role === 'subject')
+    ?? flat.find((f: any) => f.show_in_row && ['text', 'textarea'].includes(f.type));
+  const raw = subj?.name ? fd[subj.name] : (fd.subject ?? fd.title);
+  return raw != null && String(raw).trim() !== '' ? String(raw) : null;
+}
+
 // ── View Mode: 申請データを綺麗に表示するコンポーネント ──
 function FormDataViewer({ app }: { app: ApplicationDetail }) {
   const { lang } = useLang();
@@ -846,39 +858,54 @@ export default function ApplicationDetail() {
 
           {/* RINGI application data */}
           <div className="card space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-white/40 pb-5">
-              <div>
+            <div className="border-b border-white/40 pb-5 space-y-3">
+              {/* Top row: status/pattern/copy — applicant + template name pill */}
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className={STATUS_BADGE[app.status] ?? 'badge-draft'}>
                     {STATUS_LABEL[app.status] ?? app.status}
                   </span>
                   <PatternBadge patternId={app.pattern_id} size="sm" />
+                  {/* Copy as new — COMPLETED apps use the History row action instead */}
+                  {app.status !== 'COMPLETED' && app.template_code && (
+                    <button
+                      onClick={() => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`)}
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/60 border border-white/80 text-warmgray-600 hover:bg-white/90 hover:text-ringo-600 transition-colors text-xs font-semibold"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
+                      </svg>
+                      {lang === 'en' ? 'Copy as new' : 'コピーして作成'}
+                    </button>
+                  )}
                 </div>
-                <h2 className="text-2xl font-bold text-warmgray-800 mt-3">{app.template_name}</h2>
-                <div className="flex items-center gap-3 mt-2 text-xs font-medium text-warmgray-500">
-                  <span className="font-mono">{app.application_number ?? t('detail_no_number')}</span>
-                  <span>•</span>
-                  <span>{t('detail_submitted_lbl')}: {new Date(app.created_at).toLocaleDateString(dateLocale)}</span>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <UserAvatar name={app.applicant_name} avatarUrl={app.applicant_avatar} size={9} />
+                  <div className="text-right">
+                    <p className="text-[10px] uppercase tracking-widest text-warmgray-400 mb-0.5">{t('detail_applicant_lbl')}</p>
+                    <p className="font-bold text-warmgray-800 text-sm">{app.applicant_name}</p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200/70 text-sky-700 text-xs font-semibold whitespace-nowrap">
+                    {app.template_name}
+                  </span>
                 </div>
               </div>
-              <div className="flex items-center gap-2.5 shrink-0">
-                {/* Copy as new — COMPLETED apps use the History row action instead */}
-                {app.status !== 'COMPLETED' && app.template_code && (
-                  <button
-                    onClick={() => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`)}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/60 border border-white/80 text-warmgray-600 hover:bg-white/90 hover:text-ringo-600 transition-colors text-xs font-semibold"
-                  >
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
-                    </svg>
-                    {lang === 'en' ? 'Copy as new' : 'コピーして作成'}
-                  </button>
-                )}
-                <UserAvatar name={app.applicant_name} avatarUrl={app.applicant_avatar} size={9} />
-                <div className="text-right">
-                  <p className="text-[10px] uppercase tracking-widest text-warmgray-400 mb-0.5">{t('detail_applicant_lbl')}</p>
-                  <p className="font-bold text-warmgray-800 text-sm">{app.applicant_name}</p>
-                </div>
+
+              {/* 件名 (subject) — the hero of the header */}
+              <div className="rounded-xl border border-amber-200/60 bg-amber-50/60 px-4 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-0.5">
+                  {lang === 'en' ? 'Subject' : '件名'}
+                </p>
+                <p className="text-lg font-bold text-warmgray-800 break-words leading-snug">
+                  {extractSubject(app) ?? '—'}
+                </p>
+              </div>
+
+              {/* Application number + submitted date */}
+              <div className="flex items-center gap-3 text-xs font-medium text-warmgray-500">
+                <span className="font-mono">{app.application_number ?? t('detail_no_number')}</span>
+                <span>•</span>
+                <span>{t('detail_submitted_lbl')}: {new Date(app.created_at).toLocaleDateString(dateLocale)}</span>
               </div>
             </div>
 

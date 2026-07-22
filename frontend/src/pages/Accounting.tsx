@@ -7,6 +7,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
 import RingoLoader from '../components/common/RingoLoader';
+import CalendarPicker from '../components/forms/CalendarPicker';
 import { Sk } from '../components/common/Skeleton';
 import { useLang } from '../context/LanguageContext';
 import { useScrollLock } from '../hooks/useScrollLock';
@@ -423,6 +424,38 @@ function CloseButton({
   );
 }
 
+// ── Reusable filter row: label + segmented buttons ────────────────────────────
+function FilterSegment<T extends string>({
+  label, value, options, onChange, accent,
+}: {
+  label: string;
+  value: T;
+  options: { v: T; label: string }[];
+  onChange: (v: T) => void;
+  accent: string; // active-button background class
+}) {
+  return (
+    <div className="flex items-center gap-2 flex-wrap">
+      <span className="w-24 shrink-0 text-[11px] font-bold text-warmgray-500">{label}</span>
+      <div className="flex gap-1.5 flex-wrap">
+        {options.map((o) => (
+          <button
+            key={o.v}
+            onClick={() => onChange(o.v)}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all duration-150 ${
+              value === o.v
+                ? `${accent} text-white shadow-sm`
+                : 'bg-white/60 text-warmgray-500 hover:bg-white/90 border border-white/80 backdrop-blur-sm'
+            }`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 // ── Main ──────────────────────────────────────────────────────────────────────
 export default function Accounting() {
   const { t, lang } = useLang();
@@ -430,55 +463,61 @@ export default function Accounting() {
 
   // ── Filter state — synced to URL so the view is bookmarkable/shareable and
   //    survives a refresh (industry standard for admin/reporting screens).
-  type DatePreset = 'ALL' | 'THIS_MONTH' | 'LAST_MONTH' | 'CUSTOM';
-  type DateBasis  = 'submitted' | 'approved' | 'transfer';
+  //
+  // Two independent date filters (最終承認日 + 振込日) plus a status filter, all
+  // applied together. Defaults (per spec): 最終承認日=先月, 振込日=今月, 状態=精算中.
+  type ApprovedPreset = 'ALL' | 'LAST_MONTH' | 'CUSTOM';
+  type TransferPreset = 'ALL' | 'THIS_MONTH' | 'CUSTOM';
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [filter, setFilter] = useState<'ALL' | 'PENDING' | 'DONE'>(
     (searchParams.get('status') as 'ALL' | 'PENDING' | 'DONE' | null) ?? 'PENDING', // default: 精算中
   );
-  const [dateBasis, setDateBasis] = useState<DateBasis>(
-    (searchParams.get('basis') as DateBasis | null) ?? 'submitted',
+  const [approvedPreset, setApprovedPreset] = useState<ApprovedPreset>(
+    (searchParams.get('ap') as ApprovedPreset | null) ?? 'LAST_MONTH', // default: 先月
   );
-  const [datePreset, setDatePreset] = useState<DatePreset>(
-    (searchParams.get('period') as DatePreset | null) ?? 'ALL',
+  const [approvedFrom, setApprovedFrom] = useState(searchParams.get('af') ?? '');
+  const [approvedTo,   setApprovedTo]   = useState(searchParams.get('at') ?? '');
+  const [transferPreset, setTransferPreset] = useState<TransferPreset>(
+    (searchParams.get('tp') as TransferPreset | null) ?? 'ALL', // default: 全て
   );
-  const [customFrom, setCustomFrom] = useState(searchParams.get('from') ?? '');
-  const [customTo,   setCustomTo]   = useState(searchParams.get('to')   ?? '');
+  const [transferFrom, setTransferFrom] = useState(searchParams.get('tf') ?? '');
+  const [transferTo,   setTransferTo]   = useState(searchParams.get('tt') ?? '');
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   // Keep the URL in sync (replace, not push — filter tweaks shouldn't spam history).
+  // Only non-default values are written, so the default view has a clean URL.
   useEffect(() => {
     const next = new URLSearchParams();
     if (filter !== 'PENDING') next.set('status', filter);
-    if (dateBasis !== 'submitted') next.set('basis', dateBasis);
-    if (datePreset !== 'ALL') next.set('period', datePreset);
-    if (datePreset === 'CUSTOM' && customFrom) next.set('from', customFrom);
-    if (datePreset === 'CUSTOM' && customTo)   next.set('to', customTo);
+    if (approvedPreset !== 'LAST_MONTH') next.set('ap', approvedPreset);
+    if (approvedPreset === 'CUSTOM' && approvedFrom) next.set('af', approvedFrom);
+    if (approvedPreset === 'CUSTOM' && approvedTo)   next.set('at', approvedTo);
+    if (transferPreset !== 'ALL') next.set('tp', transferPreset);
+    if (transferPreset === 'CUSTOM' && transferFrom) next.set('tf', transferFrom);
+    if (transferPreset === 'CUSTOM' && transferTo)   next.set('tt', transferTo);
     setSearchParams(next, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filter, dateBasis, datePreset, customFrom, customTo]);
+  }, [filter, approvedPreset, approvedFrom, approvedTo, transferPreset, transferFrom, transferTo]);
 
-  const { apiDateFrom, apiDateTo } = useMemo(() => {
-    const now  = new Date();
-    const pad  = (n: number) => String(n).padStart(2, '0');
-    const iso  = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-    if (datePreset === 'THIS_MONTH') {
-      return {
-        apiDateFrom: `${now.getFullYear()}-${pad(now.getMonth()+1)}-01`,
-        apiDateTo:   iso(now),
-      };
-    }
-    if (datePreset === 'LAST_MONTH') {
-      const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-      const last  = new Date(now.getFullYear(), now.getMonth(), 0);
-      return { apiDateFrom: iso(first), apiDateTo: iso(last) };
-    }
-    if (datePreset === 'CUSTOM') {
-      return { apiDateFrom: customFrom, apiDateTo: customTo };
-    }
-    return { apiDateFrom: '', apiDateTo: '' };
-  }, [datePreset, customFrom, customTo]);
+  // Resolve each preset into concrete inclusive YYYY-MM-DD bounds sent to the API.
+  const { apiApprovedFrom, apiApprovedTo, apiTransferFrom, apiTransferTo } = useMemo(() => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const iso = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const monthBounds = (offset: number) => ({
+      from: iso(new Date(now.getFullYear(), now.getMonth() + offset, 1)),
+      to:   iso(new Date(now.getFullYear(), now.getMonth() + offset + 1, 0)),
+    });
+    const lastMonth = monthBounds(-1);
+    const thisMonth = monthBounds(0);
+    return {
+      apiApprovedFrom: approvedPreset === 'LAST_MONTH' ? lastMonth.from : approvedPreset === 'CUSTOM' ? approvedFrom : '',
+      apiApprovedTo:   approvedPreset === 'LAST_MONTH' ? lastMonth.to   : approvedPreset === 'CUSTOM' ? approvedTo   : '',
+      apiTransferFrom: transferPreset === 'THIS_MONTH' ? thisMonth.from : transferPreset === 'CUSTOM' ? transferFrom : '',
+      apiTransferTo:   transferPreset === 'THIS_MONTH' ? thisMonth.to   : transferPreset === 'CUSTOM' ? transferTo   : '',
+    };
+  }, [approvedPreset, approvedFrom, approvedTo, transferPreset, transferFrom, transferTo]);
 
   const PAGE = 25;
   const {
@@ -489,14 +528,16 @@ export default function Accounting() {
     isLoading,
     isFetching,
   } = useInfiniteQuery<{ items: Settlement[]; hasMore: boolean; offset: number; total: number | null; nextCursor?: string | null }>({
-    // Status + date basis are now server-side filters — CSV export must match
-    // exactly what's on screen, so both need to change the query, not just display.
-    queryKey: ['accountingSettlements', filter, dateBasis, apiDateFrom, apiDateTo],
+    // Status + both date ranges are server-side filters — CSV export must match
+    // exactly what's on screen, so all of them drive the query, not just display.
+    queryKey: ['accountingSettlements', filter, apiApprovedFrom, apiApprovedTo, apiTransferFrom, apiTransferTo],
     queryFn: async ({ pageParam = null }) => {
-      const params = new URLSearchParams({ filter, date_basis: dateBasis, limit: String(PAGE) });
-      if (apiDateFrom) params.set('date_from', apiDateFrom);
-      if (apiDateTo)   params.set('date_to',   apiDateTo);
-      if (pageParam)   params.set('cursor',     encodeURIComponent(String(pageParam)));
+      const params = new URLSearchParams({ filter, limit: String(PAGE) });
+      if (apiApprovedFrom) params.set('approved_from', apiApprovedFrom);
+      if (apiApprovedTo)   params.set('approved_to',   apiApprovedTo);
+      if (apiTransferFrom) params.set('transfer_from', apiTransferFrom);
+      if (apiTransferTo)   params.set('transfer_to',   apiTransferTo);
+      if (pageParam)       params.set('cursor',        encodeURIComponent(String(pageParam)));
       return (await apiClient.get(`/accounting/settlements?${params}`)).data;
     },
     initialPageParam: null,
@@ -514,7 +555,7 @@ export default function Accounting() {
   // Reset selection whenever active filters change (data set changes → old selection stale)
   useEffect(() => {
     setSelected(new Set());
-  }, [apiDateFrom, apiDateTo, filter, dateBasis]);
+  }, [filter, apiApprovedFrom, apiApprovedTo, apiTransferFrom, apiTransferTo]);
 
   const sentinelRef = useScrollEnd(
     useCallback(() => { if (hasNextPage && !isFetchingNextPage) fetchNextPage(); }, [hasNextPage, isFetchingNextPage, fetchNextPage]),
@@ -560,9 +601,10 @@ export default function Accounting() {
       } else {
         body.selectAll = true;
         body.filter    = filter;
-        body.dateBasis = dateBasis;
-        if (apiDateFrom) body.dateFrom = apiDateFrom;
-        if (apiDateTo)   body.dateTo   = apiDateTo;
+        if (apiApprovedFrom) body.approvedFrom = apiApprovedFrom;
+        if (apiApprovedTo)   body.approvedTo   = apiApprovedTo;
+        if (apiTransferFrom) body.transferFrom = apiTransferFrom;
+        if (apiTransferTo)   body.transferTo   = apiTransferTo;
       }
       const enq = await apiClient.post('/accounting/settlements/csv/export', body);
       const jobId = enq.data?.jobId as string;
@@ -630,127 +672,65 @@ export default function Accounting() {
           </button>
         </div>
 
-        {/* Filter bar */}
-        <div className="animate-fade-up space-y-3">
+        {/* Filter bar — three independent filters, all applied together (AND) */}
+        <div className="animate-fade-up card !p-4 space-y-2.5">
 
-          {/* Row 0: date basis — which date the period below applies to */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mr-1 shrink-0">
-              {lang === 'en' ? 'Date basis' : '日付基準'}
-            </span>
-            {([
-              { v: 'submitted', ja: '精算提出日', en: 'Submitted' },
-              { v: 'approved',  ja: '最終承認日', en: 'Last approved' },
-              { v: 'transfer',  ja: '振込日',     en: 'Transfer date' },
-            ] as { v: DateBasis; ja: string; en: string }[]).map(({ v, ja, en }) => (
-              <button
-                key={v}
-                onClick={() => setDateBasis(v)}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all duration-150 ${
-                  dateBasis === v
-                    ? 'bg-teal-600 text-white shadow-sm'
-                    : 'bg-white/60 text-warmgray-500 hover:bg-white/90 border border-white/80 backdrop-blur-sm'
-                }`}
-              >
-                {lang === 'en' ? en : ja}
-              </button>
-            ))}
-          </div>
-
-          {/* Row 1: date presets + custom range */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mr-1 shrink-0">
-              {lang === 'en' ? 'Period' : '期間'}
-            </span>
-            {([
-              { v: 'ALL',        ja: '全期間',     en: 'All time' },
-              { v: 'THIS_MONTH', ja: '今月',       en: 'This month' },
-              { v: 'LAST_MONTH', ja: '先月',       en: 'Last month' },
-              { v: 'CUSTOM',     ja: 'カスタム',   en: 'Custom' },
-            ] as { v: DatePreset; ja: string; en: string }[]).map(({ v, ja, en }) => (
-              <button
-                key={v}
-                onClick={() => setDatePreset(v)}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all duration-150 ${
-                  datePreset === v
-                    ? 'bg-ringo-500 text-white shadow-sm'
-                    : 'bg-white/60 text-warmgray-500 hover:bg-white/90 border border-white/80 backdrop-blur-sm'
-                }`}
-              >
-                {lang === 'en' ? en : ja}
-              </button>
-            ))}
-
-            {/* Custom date inputs — only shown when preset = CUSTOM */}
-            {datePreset === 'CUSTOM' && (
-              <div className="flex items-center gap-2 ml-1 animate-scale-in">
-                <input
-                  type="date"
-                  value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
-                  className="input-date text-xs py-1 px-2 h-8"
-                />
+          {/* 最終承認日 (last approval date) */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <FilterSegment<ApprovedPreset>
+              label={lang === 'en' ? 'Last approved' : '最終承認日'}
+              value={approvedPreset}
+              onChange={setApprovedPreset}
+              accent="bg-teal-600"
+              options={[
+                { v: 'ALL',        label: lang === 'en' ? 'All' : '全て' },
+                { v: 'LAST_MONTH', label: lang === 'en' ? 'Last month' : '先月' },
+                { v: 'CUSTOM',     label: lang === 'en' ? 'Custom' : 'カスタム' },
+              ]}
+            />
+            {approvedPreset === 'CUSTOM' && (
+              <div className="flex items-center gap-2 animate-scale-in">
+                <div className="w-40"><CalendarPicker value={approvedFrom} onChange={setApprovedFrom} /></div>
                 <span className="text-warmgray-400 text-xs">—</span>
-                <input
-                  type="date"
-                  value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
-                  className="input-date text-xs py-1 px-2 h-8"
-                />
-                {(customFrom || customTo) && (
-                  <button
-                    onClick={() => { setCustomFrom(''); setCustomTo(''); }}
-                    className="text-warmgray-400 hover:text-warmgray-700 text-xs transition-colors"
-                  >
-                    ✕
-                  </button>
-                )}
+                <div className="w-40"><CalendarPicker value={approvedTo} onChange={setApprovedTo} /></div>
               </div>
             )}
           </div>
 
-          {/* Row 2: status pills */}
-          <div className="flex gap-2 items-center">
-            <span className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mr-1 shrink-0">
-              {lang === 'en' ? 'Status' : '状態'}
-            </span>
-            {([
-              { v: 'ALL',     ja: t('accounting_filter_all'),     en: t('accounting_filter_all') },
-              { v: 'PENDING', ja: t('accounting_filter_pending'), en: t('accounting_filter_pending') },
-              { v: 'DONE',    ja: t('accounting_filter_done'),    en: t('accounting_filter_done') },
-            ] as { v: 'ALL' | 'PENDING' | 'DONE'; ja: string; en: string }[]).map(({ v, ja }) => (
-              <button
-                key={v}
-                onClick={() => setFilter(v)}
-                className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all duration-150 ${
-                  filter === v
-                    ? 'bg-warmgray-800 text-white shadow-sm'
-                    : 'bg-white/60 text-warmgray-500 hover:bg-white/90 border border-white/80 backdrop-blur-sm'
-                }`}
-              >
-                {ja}
-              </button>
-            ))}
-
-            {/* Active date badge */}
-            {datePreset !== 'ALL' && (
-              <span className="ml-2 flex items-center gap-1.5 text-[11px] font-semibold text-ringo-600 bg-ringo-50/80 border border-ringo-200/60 px-2.5 py-1 rounded-full">
-                <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5" />
-                </svg>
-                {apiDateFrom && apiDateTo
-                  ? `${apiDateFrom} – ${apiDateTo}`
-                  : apiDateFrom ? `${lang === 'en' ? 'From' : '以降'} ${apiDateFrom}`
-                  : apiDateTo   ? `${lang === 'en' ? 'Until' : '以前'} ${apiDateTo}`
-                  : datePreset === 'THIS_MONTH' ? (lang === 'en' ? 'This month' : '今月')
-                  : lang === 'en' ? 'Last month' : '先月'}
-                <button
-                  onClick={() => { setDatePreset('ALL'); setCustomFrom(''); setCustomTo(''); }}
-                  className="ml-0.5 text-ringo-400 hover:text-ringo-700 transition-colors"
-                >✕</button>
-              </span>
+          {/* 振込日 (transfer date) */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <FilterSegment<TransferPreset>
+              label={lang === 'en' ? 'Transfer date' : '振込日'}
+              value={transferPreset}
+              onChange={setTransferPreset}
+              accent="bg-ringo-500"
+              options={[
+                { v: 'ALL',        label: lang === 'en' ? 'All' : '全て' },
+                { v: 'THIS_MONTH', label: lang === 'en' ? 'This month' : '今月' },
+                { v: 'CUSTOM',     label: lang === 'en' ? 'Custom' : 'カスタム' },
+              ]}
+            />
+            {transferPreset === 'CUSTOM' && (
+              <div className="flex items-center gap-2 animate-scale-in">
+                <div className="w-40"><CalendarPicker value={transferFrom} onChange={setTransferFrom} /></div>
+                <span className="text-warmgray-400 text-xs">—</span>
+                <div className="w-40"><CalendarPicker value={transferTo} onChange={setTransferTo} /></div>
+              </div>
             )}
           </div>
+
+          {/* 状態 (status) */}
+          <FilterSegment<'ALL' | 'PENDING' | 'DONE'>
+            label={lang === 'en' ? 'Status' : '状態'}
+            value={filter}
+            onChange={setFilter}
+            accent="bg-warmgray-800"
+            options={[
+              { v: 'ALL',     label: t('accounting_filter_all') },
+              { v: 'PENDING', label: t('accounting_filter_pending') },
+              { v: 'DONE',    label: t('accounting_filter_done') },
+            ]}
+          />
         </div>
 
         {/* All loaded rows checked but more exist on server — CSV with a manual
@@ -833,6 +813,21 @@ export default function Accounting() {
           <div className="card flex flex-col items-center justify-center py-20 gap-4 text-warmgray-400">
             <span className="text-5xl">📭</span>
             <p className="text-sm font-medium">{t('accounting_no_items')}</p>
+            {(approvedPreset !== 'ALL' || transferPreset !== 'ALL') && (
+              <>
+                <p className="text-xs text-warmgray-400 -mt-2">
+                  {lang === 'en'
+                    ? 'Date filters are active — try widening the range.'
+                    : '日付フィルタが有効です。範囲を広げてみてください。'}
+                </p>
+                <button
+                  onClick={() => { setApprovedPreset('ALL'); setTransferPreset('ALL'); }}
+                  className="btn-outline text-xs"
+                >
+                  {lang === 'en' ? 'Clear date filters' : '日付フィルタを解除'}
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <div className={`card !p-0 md:overflow-hidden animate-fade-up transition-opacity duration-200 ${isFetching && !isFetchingNextPage ? 'opacity-60 pointer-events-none' : 'opacity-100'}`}>
