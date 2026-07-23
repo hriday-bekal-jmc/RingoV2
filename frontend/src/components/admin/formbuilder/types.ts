@@ -110,6 +110,12 @@ export interface FormField {
   accept?: string;
   /** repeat_group: child field name whose value must be unique across all rows (e.g. no two rows on the same date) */
   unique_rows_by?: string;
+  /**
+   * Application DETAIL page visibility (History / Approvals read view):
+   * 'auto' (default) = show only when it has a value and its conditional_on is met;
+   * 'always' = always show (renders — when empty); 'hidden' = never show.
+   */
+  detail_visibility?: 'auto' | 'always' | 'hidden';
   /** user_picker: sibling field name to auto-set with selected user count */
   count_field?: string;
   /** number: safe math formula using sibling field names; implies computed=true */
@@ -118,6 +124,8 @@ export interface FormField {
   sum_field?: string;
   /** number: display unit appended after value (e.g. '人', 'km') */
   unit?: string;
+  /** number: show thousands separators (1234567 → 1,234,567) in read views. Default on; set false to disable. */
+  thousands_sep?: boolean;
   /** number: designates this field as the headline amount for accounting/settlements page */
   amount_field?: boolean;
   /**

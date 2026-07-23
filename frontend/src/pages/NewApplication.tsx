@@ -19,6 +19,7 @@ interface RouteStep {
   action_type: string;
   approver_name?: string;
   approver_role?: string;
+  stage?: string;
 }
 
 interface ApprovalRoute {

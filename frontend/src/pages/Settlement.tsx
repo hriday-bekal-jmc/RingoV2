@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
@@ -58,8 +58,6 @@ function shouldSpanSummary(value: unknown, type?: string): boolean {
   return type === 'repeat_group' || type === 'textarea' || type === 'file' || text.length > 80 || text.includes('\n');
 }
 
-const RICH_TYPES = new Set(['user_picker', 'route_entry', 'allowance_days', 'file', 'ai_file_reader']);
-
 function ReadField({
   label,
   value,
@@ -77,8 +75,10 @@ function ReadField({
     ? 'col-span-1 md:col-span-12'
     : (field ? fieldColSpanClass(field) : 'col-span-1 md:col-span-6');
 
-  // Rich types: delegate to FieldValueContent for proper rendering
-  if (field && RICH_TYPES.has(field.type)) {
+  // With a field def, delegate to FieldValueContent — it resolves select/checkbox
+  // option labels (新幹線, not shinkansen), number commas, files, routes, etc.
+  // Raw formatReadValue is only for the no-schema fallback (Object.entries).
+  if (field) {
     return (
       <div className={`min-w-0 ${spanCls}`}>
         <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-0.5 break-words [overflow-wrap:anywhere]">
@@ -206,8 +206,9 @@ export default function Settlement() {
   const { toast: settleToast, show: showToast, dismiss: dismissToast } = useToast();
 
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
-  const [copiedValues, setCopiedValues] = useState<Record<string, unknown> | null>(null);
-  const [hasCopied, setHasCopied] = useState(false);
+  // すべてクリア: clear the auto-copy + remount the form blank via a key bump.
+  const [cleared, setCleared] = useState(false);
+  const [formKey, setFormKey] = useState(0);
 
   const { data: app, isLoading, isError } = useQuery<AppDetail>({
     queryKey: ['application', id],
@@ -233,6 +234,21 @@ export default function Settlement() {
     const def = routePreview.routes.find((r) => r.is_default) ?? routePreview.routes[0];
     if (def) setSelectedRouteId(def.id);
   }, [routePreview]);
+
+  // Auto-copy the ringi values into the settlement form. Computed synchronously
+  // (not via a post-mount effect) so the copied data is present as the form's
+  // mount-time initialValues — repeat_group/route_entry inputs then start filled.
+  // すべてクリア sets `cleared` to blank it. Fully editable either way.
+  const copiedRef = useRef<Record<string, unknown> | undefined>(undefined);
+  const copiedValues = useMemo(() => {
+    if (cleared) return undefined;
+    if (copiedRef.current) return copiedRef.current;          // freeze — don't recompute on app refetch
+    if (!app?.settlement_schema) return undefined;
+    copiedRef.current = copyRingiToSettlement(app.form_data, app.schema_definition.fields, app.settlement_schema.fields).values;
+    return copiedRef.current;
+  }, [app, cleared]);
+
+  const clearAll = () => { setCleared(true); setFormKey((k) => k + 1); };
 
   const selectedRoute = routePreview?.routes.find((r) => r.id === selectedRouteId) ?? routePreview?.routes[0];
 
@@ -381,43 +397,13 @@ export default function Settlement() {
             {app.settlement_schema && (
               <button
                 type="button"
-                disabled={hasCopied}
-                onClick={() => {
-                  const { values, copiedCount } = copyRingiToSettlement(
-                    app.form_data,
-                    app.schema_definition.fields,
-                    app.settlement_schema!.fields,
-                  );
-                  setCopiedValues(values);
-                  setHasCopied(true);
-                  showToast(
-                    lang === 'en'
-                      ? `${copiedCount} field${copiedCount !== 1 ? 's' : ''} copied from application`
-                      : `申請内容から${copiedCount}項目をコピーしました`,
-                    'info',
-                  );
-                }}
-                className={`flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border transition-all duration-150 ${
-                  hasCopied
-                    ? 'bg-teal-50 border-teal-200 text-teal-600 cursor-default'
-                    : 'bg-white/70 border-warmgray-200 text-warmgray-600 hover:border-teal-300 hover:text-teal-600 hover:bg-teal-50'
-                }`}
+                onClick={clearAll}
+                className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border bg-white/70 border-warmgray-200 text-warmgray-600 hover:border-red-300 hover:text-red-500 hover:bg-red-50 transition-all duration-150"
               >
-                {hasCopied ? (
-                  <>
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                    </svg>
-                    {lang === 'en' ? 'Copied' : 'コピー済'}
-                  </>
-                ) : (
-                  <>
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                    </svg>
-                    {lang === 'en' ? 'Copy from application' : '申請内容をコピー'}
-                  </>
-                )}
+                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+                {lang === 'en' ? 'Clear all' : 'すべてクリア'}
               </button>
             )}
           </div>
@@ -429,6 +415,7 @@ export default function Settlement() {
           <ExpectedAmountCard app={app} t={t} />
           <div className="mt-4">
             <DynamicForm
+              key={formKey}
               template={pseudoTemplate as any}
               isSettlementPhase={true}
               initialValues={copiedValues ?? undefined}

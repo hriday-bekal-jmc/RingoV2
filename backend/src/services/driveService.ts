@@ -78,6 +78,12 @@ function buildAuth() {
 
 // ── Client singleton ──────────────────────────────────────────────────────────
 let driveClient: drive_v3.Drive | null = null;
+let authClient: ReturnType<typeof buildAuth> | null = null;
+
+function getAuth() {
+  if (!authClient) authClient = buildAuth();
+  return authClient;
+}
 
 export function isDriveEnabled(): boolean {
   return !!((env.GDRIVE_SERVICE_ACCOUNT_JSON || env.GDRIVE_SERVICE_ACCOUNT_KEY) && env.GDRIVE_FOLDER_ID);
@@ -85,8 +91,40 @@ export function isDriveEnabled(): boolean {
 
 function getDrive(): drive_v3.Drive {
   if (driveClient) return driveClient;
-  driveClient = google.drive({ version: 'v3', auth: buildAuth() });
+  driveClient = google.drive({ version: 'v3', auth: getAuth() });
   return driveClient;
+}
+
+// Access token for authenticating direct fetches to Google-hosted URLs
+// (thumbnailLink). Works for both GoogleAuth and JWT auth shapes.
+async function getAccessToken(): Promise<string> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const auth = getAuth() as any;
+  const client = typeof auth.getClient === 'function' ? await auth.getClient() : auth;
+  const res = await client.getAccessToken();
+  return typeof res === 'string' ? res : (res?.token ?? '');
+}
+
+// Fetch Drive's auto-generated thumbnail (images, PDF, Office docs) — a few KB,
+// rendered by Google. Returns null when the file has no thumbnail (unsupported
+// type). `size` sizes the longest edge via the thumbnailLink =sNNN token.
+export async function getDriveThumbnail(
+  fileId: string,
+  size = 220,
+): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const drive = getDrive();
+  const meta = await drive.files.get({
+    fileId,
+    fields: 'thumbnailLink,hasThumbnail',
+    supportsAllDrives: true,
+  });
+  if (!meta.data.hasThumbnail || !meta.data.thumbnailLink) return null;
+  const link = meta.data.thumbnailLink.replace(/=s\d+$/, `=s${size}`);
+  const token = await getAccessToken();
+  const resp = await fetch(link, { headers: { Authorization: `Bearer ${token}` } });
+  if (!resp.ok) return null;
+  const buffer = Buffer.from(await resp.arrayBuffer());
+  return { buffer, contentType: resp.headers.get('content-type') ?? 'image/jpeg' };
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────

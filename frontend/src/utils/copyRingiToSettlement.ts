@@ -4,6 +4,7 @@ interface MinField {
   computed?: boolean;
   fields?:   MinField[];
   copy_from?: string;
+  count_field?: string; // user_picker: sibling field that holds the selected count
 }
 
 // Types that can never be copied
@@ -78,9 +79,21 @@ export function copyRingiToSettlement(
         const rows = ringiData[srcName];
         if (!Array.isArray(rows) || rows.length === 0) continue;
 
-        // Copy rows verbatim. Settlement form reads only the keys it knows;
-        // extra or renamed keys from ringi are ignored by DynamicForm renderers.
-        result[sf.name] = rows;
+        // Remap each row's children by the settlement child's copy_from / same-name,
+        // so a renamed column (e.g. ringi fee_estimate → settlement amount) still
+        // copies. Verbatim copy would leave renamed fields (like 金額) blank.
+        const childFields = sf.fields ?? [];
+        result[sf.name] = (rows as Record<string, unknown>[]).map((row) => {
+          const out: Record<string, unknown> = {};
+          if (row && typeof row === 'object' && 'id' in row) out.id = (row as { id: unknown }).id;
+          for (const cf of childFields) {
+            if (SKIP_TYPES.has(cf.type) || cf.computed) continue;
+            if (cf.copy_from === '__none__') continue;
+            const v = row?.[cf.copy_from ?? cf.name];
+            if (v !== null && v !== undefined && v !== '') out[cf.name] = v;
+          }
+          return out;
+        });
         copiedCount++;
         continue;
       }
@@ -95,6 +108,14 @@ export function copyRingiToSettlement(
 
       result[sf.name] = val;
       copiedCount++;
+
+      // user_picker: also seed the count sibling (it's normally set by the
+      // picker's onChange, which doesn't fire when the value is copied in).
+      if (sf.type === 'user_picker' && sf.count_field) {
+        let arr: unknown[] = [];
+        try { arr = Array.isArray(val) ? val : (typeof val === 'string' ? JSON.parse(val) : []); } catch { /* ignore */ }
+        if (Array.isArray(arr)) result[sf.count_field] = arr.length;
+      }
     }
   };
 

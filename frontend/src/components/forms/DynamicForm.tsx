@@ -146,13 +146,19 @@ export default function DynamicForm({
       if (f.default_value === '__today__') schema[f.name] = today;
       else if (f.default_value != null) schema[f.name] = f.default_value;
     });
-    return { ...schema, ...defaultValues };
+    // Merge initialValues (e.g. copied-from-ringi) at MOUNT so every input —
+    // including repeat_group/route_entry that init from their value once — starts
+    // with the copied data. A post-mount reset can't reliably re-seed those.
+    return { ...schema, ...defaultValues, ...(initialValues ?? {}) };
   }, []); // intentionally static — only used as initial form values
 
   const resolvedDefaultsRef = useRef(resolvedDefaults);
+  // initialValues is already folded into the mount defaults above; only re-run
+  // the reset for LATER changes to initialValues, not the first (mount) value.
+  const initialValuesHandledRef = useRef(false);
 
   const {
-    register, handleSubmit, getValues, setValue, watch, control, reset,
+    register, unregister, handleSubmit, getValues, setValue, watch, control, reset,
     formState: { errors, isSubmitting },
   } = useForm<Record<string, unknown>>({
     defaultValues: resolvedDefaults,
@@ -160,8 +166,12 @@ export default function DynamicForm({
     reValidateMode: 'onSubmit',
   });
 
-  // When parent pushes initialValues (e.g. copied from ringi), merge over defaults
+  // When parent pushes initialValues (e.g. copied from ringi), merge over defaults.
+  // The first (mount) value is already in defaultValues above — skip it so the
+  // repeat/route inputs keep their correctly-initialised state; only reset on a
+  // genuinely new initialValues pushed after mount.
   useEffect(() => {
+    if (!initialValuesHandledRef.current) { initialValuesHandledRef.current = true; return; }
     if (!initialValues || Object.keys(initialValues).length === 0) return;
     reset({ ...resolvedDefaultsRef.current, ...initialValues }, { keepDefaultValues: false });
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -234,6 +244,15 @@ export default function DynamicForm({
   // Names of currently-visible leaf fields — drives both conditional rendering
   // and which group children show inside their box.
   const activeNameSet = useMemo(() => new Set(activeFields.map((f) => f.name)), [activeFields]);
+
+  // A field hidden because its conditional_on isn't met must NOT block submit via
+  // its `required` rule. Unregister every leaf that's currently condition-hidden
+  // so RHF stops validating it; it re-registers when its condition becomes true.
+  // (Fields hidden only via `hidden:true` stay active — e.g. computed totals.)
+  useEffect(() => {
+    const inactive = allLeaves.filter((f) => f.conditional_on && !activeNameSet.has(f.name));
+    if (inactive.length) unregister(inactive.map((f) => f.name) as never, { keepValue: false, keepDefaultValue: false });
+  }, [activeNameSet, allLeaves, unregister]);
 
   const sumSources = useMemo<SumSource[]>(() => {
     const computedTargets = new Set(

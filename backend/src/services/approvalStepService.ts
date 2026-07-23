@@ -19,6 +19,8 @@ export interface ResolvedStep {
   // Preview-only enrichment (not stored in approval_steps)
   approver_name?:   string;
   approver_avatar?: string | null;
+  /** Slot stage — RINGI | SETTLEMENT | CONFIRM. Lets the UI group the route by phase. */
+  stage?:           string;
 }
 
 export interface ApplicantRouteTrimResult {

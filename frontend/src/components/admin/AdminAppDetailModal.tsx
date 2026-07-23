@@ -19,6 +19,7 @@ import { useLang } from '../../context/LanguageContext';
 import RepeatGroupDisplay from '../forms/RepeatGroupDisplay';
 import TransportationDetail from '../forms/TransportationDetail';
 import { FieldValueContent, isLongField } from '../forms/FieldValueDisplay';
+import FileThumb from '../common/FileThumb';
 import { fieldColSpanClass, flattenFieldGroups } from '../forms/fieldLayout';
 import PatternBadge from '../common/PatternBadge';
 import CollapsibleComment from '../common/CollapsibleComment';
@@ -459,7 +460,7 @@ function FormDataCard({ title, accent, data, schema, files, lang }: {
                       {parsed.map(({ url, file }, i) => (
                         <a key={url} href={url} target="_blank" rel="noopener noreferrer"
                           className="inline-flex items-center gap-2 bg-white/70 hover:bg-white border border-white/80 hover:border-ringo-200 rounded-xl px-3 py-2 transition-colors group max-w-full">
-                          <span className="text-base shrink-0">📎</span>
+                          <FileThumb url={url} name={file?.original_name ?? `file${i + 1}`} size={44} />
                           <div className="min-w-0 text-left">
                             <p className="text-xs font-semibold text-warmgray-800 group-hover:text-ringo-600 truncate">
                               {file?.original_name ?? (lang === 'en' ? `Attachment ${i + 1}` : `添付 ${i + 1}`)}
@@ -639,7 +640,7 @@ function FilesCard({ files, lang }: { files: FileRow[]; lang: 'ja' | 'en' }) {
         <ul className="space-y-2">
           {files.map((f) => (
             <li key={f.id} className="flex items-center gap-3 bg-white/40 border border-white/60 rounded-xl px-3 py-2">
-              <span className="text-base">📄</span>
+              <FileThumb url={`/api/files/${f.id}`} name={f.original_name} size={48} />
               <div className="flex-1 min-w-0">
                 <a
                   href={`/api/files/${f.id}`}

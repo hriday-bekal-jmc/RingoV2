@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import apiClient from '../../services/apiClient';
 import { useLang } from '../../context/LanguageContext';
+import FileThumb from '../common/FileThumb';
 
 // Controlled, framework-agnostic file upload — value is a comma-joined list of
 // uploaded file URLs (the same wire format the schema-driven StandardInput file
@@ -96,7 +97,7 @@ export default function FileUploadInput({
         <ul className="space-y-1.5">
           {files.map((f) => (
             <li key={f.url} className="flex items-center gap-2 bg-white/60 border border-white/80 rounded-lg px-3 py-2">
-              <svg className="w-4 h-4 text-warmgray-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01-.01.01m5.699-9.941-7.81 7.81a1.5 1.5 0 002.112 2.13" /></svg>
+              <FileThumb url={f.url} name={f.name} />
               <a href={f.url} target="_blank" rel="noopener noreferrer" className="flex-1 text-xs text-ringo-600 hover:text-ringo-700 truncate font-medium">{f.name}</a>
               <button type="button" onClick={() => remove(f.url)} title={lang === 'ja' ? '削除' : 'Remove'} className="text-warmgray-400 hover:text-red-500 transition-colors" disabled={disabled}>
                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>

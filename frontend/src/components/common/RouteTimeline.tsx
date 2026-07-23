@@ -16,6 +16,7 @@ interface RouteStep {
   approver_role?:  string;
   approver_avatar?: string | null;
   action_type?:    string;   // 'APPROVE' (default) | 'CONFIRM'
+  stage?:          string;   // 'RINGI' | 'CONFIRM' | 'SETTLEMENT' — groups the route by phase
 }
 
 interface RouteTimelineProps {
@@ -206,6 +207,61 @@ export default function RouteTimeline({
 
   if (steps.length === 0) {
     return <p className="text-xs text-ringo-500">{emptyMessage}</p>;
+  }
+
+  // Two-phase route (稟議 + 精算): render labeled, colour-coded bands so the
+  // approval phases read as distinct. RINGI/CONFIRM slots = 稟議; SETTLEMENT = 精算.
+  const hasSettle = steps.some((s) => s.stage === 'SETTLEMENT');
+  const hasRingi  = steps.some((s) => (s.stage ?? 'RINGI') !== 'SETTLEMENT');
+  if (hasSettle && hasRingi) {
+    const ringiSteps  = steps.filter((s) => (s.stage ?? 'RINGI') !== 'SETTLEMENT');
+    const settleSteps = steps.filter((s) => s.stage === 'SETTLEMENT');
+    const renderSteps = (list: RouteStep[], acc: 'ringo' | 'teal') =>
+      list.map((step) => (
+        <div key={step.step_order} className="flex items-start">
+          <ArrowIcon />
+          <Node
+            label={step.label ?? ''}
+            name={step.approver_name ?? step.approver_role ?? step.label ?? `Step ${step.step_order}`}
+            avatarUrl={step.approver_avatar}
+            variant="approver"
+            index={step.step_order}
+            accent={acc}
+            actionType={step.action_type ?? 'APPROVE'}
+            isCurrent={currentStep !== undefined && step.step_order === currentStep}
+            isDone={currentStep !== undefined && step.step_order < currentStep}
+          />
+        </div>
+      ));
+    return (
+      <div className="overflow-x-auto -mx-1 px-1">
+        <div className="flex items-stretch gap-3 min-w-max py-2">
+          {/* 稟議 band */}
+          <div className="rounded-2xl border border-ringo-200/50 bg-ringo-50/30 pl-3 pr-2 pt-1.5 pb-2">
+            <p className="text-[10px] font-bold uppercase tracking-widest text-ringo-500 mb-1 ml-1">稟議</p>
+            <div className="flex items-start">
+              <Node name={originLabel} variant="origin" />
+              {renderSteps(ringiSteps, 'ringo')}
+            </div>
+          </div>
+          {/* phase connector */}
+          <div className="flex items-center self-center shrink-0 text-warmgray-300">
+            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+            </svg>
+          </div>
+          {/* 精算 band */}
+          <div className="rounded-2xl border border-teal-200/50 bg-teal-50/30 pl-2 pr-3 pt-1.5 pb-2">
+            <p className="text-[10px] font-bold uppercase tracking-widest text-teal-500 mb-1 ml-1">精算</p>
+            <div className="flex items-start">
+              {renderSteps(settleSteps, 'teal')}
+              <ArrowIcon />
+              <Node name={doneLabel} variant="done" />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const shouldCollapse = !expanded && steps.length > COLLAPSE_AFTER;

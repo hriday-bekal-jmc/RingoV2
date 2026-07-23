@@ -252,6 +252,7 @@ function buildChain(
       approver_id: slot.approver_id,
       label:       slot.label_ja,
       action_type: actionType,
+      stage:       slot.slot_type,
     });
 
     // stopSlotId = condition match → include this slot then halt

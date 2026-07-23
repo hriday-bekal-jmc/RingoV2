@@ -9,7 +9,7 @@ import fsPromises from 'fs/promises';
 import { query } from '../config/db';
 import { isAdminUser, requireAuth } from '../middlewares/authMiddleware';
 import { assertCanReadApp } from '../middlewares/authz';
-import { isDriveEnabled, getDriveFileBuffer, getDriveDownloadStream } from '../services/driveService';
+import { isDriveEnabled, getDriveFileBuffer, getDriveDownloadStream, getDriveThumbnail } from '../services/driveService';
 import { deleteSingleFile, type FileRow } from '../services/fileCleanup';
 import { extractReceiptData, extractCustomFields, CustomFieldSpec } from '../services/geminiService';
 import { env } from '../config/env';
@@ -82,6 +82,64 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     if (e.status) { res.status(e.status).json({ error: e.message }); return; }
     console.error('[files] serve failed:', err);
     res.status(500).json({ error: 'ファイル取得に失敗しました' });
+  }
+});
+
+// GET /api/files/:id/thumbnail — small preview image (same authz as GET).
+// Drive files → Google-generated thumbnail (images/PDF/Office), a few KB.
+// Local images → the image itself (browser downscales; no resize lib on server).
+// Anything without a preview → 404 so the client shows a file-type icon.
+router.get('/:id/thumbnail', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const r = await query(
+      `SELECT id, application_id, uploader_id, original_name, stored_path,
+              mime_type, drive_file_id
+       FROM uploaded_files WHERE id = $1`,
+      [req.params.id],
+    );
+    if (r.rows.length === 0) { res.status(404).end(); return; }
+    const f = r.rows[0] as {
+      id: string; application_id: string | null; uploader_id: string;
+      original_name: string; stored_path: string; mime_type: string;
+      drive_file_id: string | null;
+    };
+
+    const actor = { id: req.user!.id, role: req.user!.role, is_admin: req.user!.is_admin };
+    if (f.application_id) {
+      await assertCanReadApp(actor, f.application_id);
+    } else if (f.uploader_id !== actor.id && !isAdminUser(req.user)) {
+      res.status(403).end();
+      return;
+    }
+
+    // Long private cache — a file's thumbnail never changes.
+    const cache = 'private, max-age=86400, immutable';
+
+    if (f.drive_file_id && isDriveEnabled()) {
+      const thumb = await getDriveThumbnail(f.drive_file_id);
+      if (!thumb) { res.status(404).end(); return; } // no Drive thumbnail → icon fallback
+      res.setHeader('Content-Type', thumb.contentType);
+      res.setHeader('Cache-Control', cache);
+      res.end(thumb.buffer);
+      return;
+    }
+
+    // Local fallback — only images can preview (no server-side resize lib).
+    if (f.mime_type?.startsWith('image/')) {
+      const abs = path.join(UPLOADS_DIR, f.stored_path);
+      if (!fs.existsSync(abs)) { res.status(404).end(); return; }
+      res.setHeader('Content-Type', f.mime_type);
+      res.setHeader('Cache-Control', cache);
+      fs.createReadStream(abs).pipe(res);
+      return;
+    }
+
+    res.status(404).end(); // non-image local file → icon fallback
+  } catch (err) {
+    const e = err as { status?: number };
+    if (e.status) { res.status(e.status).end(); return; }
+    console.warn('[files] thumbnail failed:', (err as Error).message);
+    res.status(404).end();
   }
 });
 

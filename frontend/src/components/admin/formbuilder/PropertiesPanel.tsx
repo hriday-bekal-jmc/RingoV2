@@ -369,6 +369,10 @@ export default function PropertiesPanel({
                   onChange={(v) => onUpdate({ computed: v, sum_target: undefined, formula: undefined })}
                   label={en ? 'Auto-calculated (read-only)' : '自動計算（読取専用）'}
                   hint={en ? 'Value is computed by a formula or summed from other fields. User cannot type it.' : '計算式や他項目の合計で自動入力。手入力不可。'} />
+                <Toggle checked={field.thousands_sep !== false} accent="teal"
+                  onChange={(v) => onUpdate({ thousands_sep: v ? undefined : false })}
+                  label={en ? 'Thousands separators (1,234)' : '3桁区切り（カンマ）'}
+                  hint={en ? 'Show commas in read/detail views — for money amounts.' : '詳細・表示画面でカンマ区切り表示（金額向け）。'} />
                 {/* Formula token-stream builder */}
                 {(() => {
                   const numSiblings = siblingFields.filter((f) => f.type === 'number' || f.type === 'allowance_days');
@@ -1144,6 +1148,18 @@ export default function PropertiesPanel({
                     </select>
                   </Field>
                 )}
+                <Field
+                  label={en ? 'Detail page' : '詳細画面での表示'}
+                  hint={en
+                    ? 'Auto = show only when filled (and its condition is met). Always = always show (— when empty). Hidden = never show on the detail/approval page.'
+                    : '自動＝入力があるとき（＆条件を満たすとき）のみ表示。常に表示＝空でも必ず表示（空欄は「—」）。非表示＝詳細・承認画面に出さない。'}
+                >
+                  <select value={field.detail_visibility ?? 'auto'} onChange={(e) => onUpdate({ detail_visibility: e.target.value === 'auto' ? undefined : (e.target.value as 'always' | 'hidden') })} className="select text-xs w-full">
+                    <option value="auto">{en ? 'Auto (hide when empty)' : '自動（空欄なら非表示）'}</option>
+                    <option value="always">{en ? 'Always show' : '常に表示'}</option>
+                    <option value="hidden">{en ? 'Hidden' : '非表示'}</option>
+                  </select>
+                </Field>
               </Box>
               );
             })()}

@@ -15,6 +15,7 @@ import CustomSelect from './CustomSelect';
 import AiFileReaderInput from './AiFileReaderInput';
 import UserPickerInput from './UserPickerInput';
 import TripToggle from './TripToggle';
+import FileThumb from '../common/FileThumb';
 import { TRANSPORT_MODE_OPTIONS } from './TransportationForm';
 import { evalFormula, formulaDeps } from '../../utils/formulaEval';
 import { fieldColSpanClass } from './fieldLayout';
@@ -43,6 +44,7 @@ interface FormField {
   formula?:    string;   // safe math expression; implies computed
   count_field?: string;  // user_picker: auto-set sibling field with array length
   unit?:       string;   // display unit suffix instead of ¥ prefix (e.g. "人" for counts)
+  thousands_sep?: boolean; // number: comma separators in read views (default on)
   col_span?: 'half' | 'full';
   show_mode?:         boolean;  // route_entry: show mode selector per row
   show_copy_return?:  boolean;  // route_entry: show copy-return button (default true)
@@ -291,19 +293,43 @@ export default function StandardInput({
   // to the legacy Japanese `label` field (kept for backward compat).
   const displayLabel = lang === 'en' && field.label_en ? field.label_en : field.label;
   const hasError = !!error && !isDraft;
+
+  // Subtle per-field clear — appears only on hover/focus, and only when a simple
+  // field actually has a value. No always-on ✕ cluttering the form.
+  const CLEARABLE_TYPES = ['text', 'textarea', 'number', 'date', 'time', 'select'];
+  const canClear = CLEARABLE_TYPES.includes(field.type) && !!setValue;
+  const liveValue = canClear ? watch?.(field.name) : undefined;
+  const hasValue = liveValue != null && liveValue !== '';
+  const clearField = () => setValue?.(field.name, '', { shouldDirty: true, shouldValidate: false });
   return (
     <div
       id={`field-${field.name}`}
       data-field-error={hasError ? 'true' : undefined}
       // scroll-mt keeps the field clear of any sticky header when scrolled into view.
       // Ring is an outline (no box-model space) → highlight never shifts layout.
-      className={`flex flex-col gap-1.5 scroll-mt-24 transition-all duration-200 ${
+      className={`group flex flex-col gap-1.5 scroll-mt-24 transition-all duration-200 ${
         hasError ? 'ring-1 ring-red-300 rounded-xl p-2 -m-2 bg-red-50/30' : ''
       }`}
     >
-      <label className={`label-normal ${hasError ? 'text-red-600' : ''}`}>
-        {displayLabel}
-        {field.required && !isDraft && <span className="text-ringo-500 ml-0.5">*</span>}
+      <label className={`label-normal flex items-center justify-between gap-2 ${hasError ? 'text-red-600' : ''}`}>
+        <span>
+          {displayLabel}
+          {field.required && !isDraft && <span className="text-ringo-500 ml-0.5">*</span>}
+        </span>
+        {canClear && hasValue && (
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={clearField}
+            title={lang === 'en' ? 'Clear' : 'クリア'}
+            className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 shrink-0 inline-flex items-center gap-0.5 text-[10px] font-medium text-warmgray-400 hover:text-red-500"
+          >
+            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+            {lang === 'en' ? 'Clear' : 'クリア'}
+          </button>
+        )}
       </label>
       {field.helper_text && (
         <p className="text-[11px] text-warmgray-400 -mt-0.5"><LinkifiedText text={field.helper_text} /></p>
@@ -539,9 +565,7 @@ export default function StandardInput({
                   key={f.id}
                   className="flex items-center gap-2 bg-white/60 border border-white/80 rounded-lg px-3 py-2"
                 >
-                  <svg className="w-4 h-4 text-warmgray-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01-.01.01m5.699-9.941-7.81 7.81a1.5 1.5 0 002.112 2.13" />
-                  </svg>
+                  <FileThumb url={f.url} name={f.original_name} />
                   <a
                     href={f.url}
                     target="_blank"
@@ -687,13 +711,12 @@ function ComputedNumberDisplay({
     setValue(field.name as never, current as never, { shouldDirty: false, shouldValidate: false, shouldTouch: false });
   }, [current, isAutoComputed, setValue, field.name]);
 
+  const fmtCurrent = field.thousands_sep === false ? String(current) : current.toLocaleString('ja-JP');
   return (
     <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-teal-50/60 border border-teal-200/60">
       <input type="hidden" {...register(field.name, { valueAsNumber: true })} />
       <span className="text-xl font-bold text-teal-700">
-        {field.unit
-          ? `${current.toLocaleString('ja-JP')} ${field.unit}`
-          : `¥${current.toLocaleString('ja-JP')}`}
+        {field.unit ? `${fmtCurrent} ${field.unit}` : `¥${fmtCurrent}`}
       </span>
       <span className="text-xs text-teal-500 font-medium">{lang === 'en' ? '(auto)' : '（自動計算）'}</span>
     </div>
@@ -1556,6 +1579,7 @@ function RepeatFileInput({
         <ul className="space-y-1.5">
           {files.map((file) => (
             <li key={file.id} className="flex items-center gap-2 rounded-lg border border-white/80 bg-white/70 px-3 py-2 min-w-0">
+              <FileThumb url={file.url} name={file.original_name} />
               <a href={file.url} target="_blank" rel="noopener noreferrer" className="flex-1 min-w-0 truncate text-xs font-semibold text-ringo-600 hover:text-ringo-700">
                 {file.original_name}
               </a>
@@ -1721,9 +1745,7 @@ function RepeatAiFileInput({
         <ul className="space-y-1.5">
           {files.map((f) => (
             <li key={f.id} className="flex items-center gap-2 bg-white/70 border border-white/80 rounded-lg px-3 py-2">
-              <svg className="w-4 h-4 text-violet-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909" />
-              </svg>
+              <FileThumb url={f.url} name={f.original_name} />
               <a href={f.url} target="_blank" rel="noopener noreferrer" className="flex-1 min-w-0 truncate text-xs font-semibold text-violet-700 hover:text-violet-900">
                 {f.original_name}
               </a>

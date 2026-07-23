@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useScrollEnd } from '../hooks/useScrollEnd';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
@@ -192,239 +192,6 @@ interface AppDetailData {
   }>;
 }
 
-const STATUS_BADGE_PANEL: Record<string, string> = {
-  PENDING_APPROVAL:   'badge-pending',
-  APPROVED:           'badge-approved',
-  REJECTED:           'badge-rejected',
-  RETURNED:           'badge-returned',
-  DRAFT:              'badge-draft',
-  CANCELLED:          'badge-draft',
-  COMPLETED:          'badge-approved',
-  PENDING_SETTLEMENT: 'badge-mustard',
-  SETTLEMENT_APPROVED:'badge-approved',
-};
-
-function AppDetailPanel({ appId, onClose, tFn, lang }: {
-  appId: string;
-  onClose: () => void;
-  tFn: (k: any) => string;
-  lang: string;
-}) {
-  const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
-  const { data, isLoading, isError } = useQuery<AppDetailData>({
-    queryKey: ['appDetail', appId],
-    queryFn: async () => (await apiClient.get(`/applications/${appId}`)).data,
-    staleTime: 60_000,
-  });
-
-  // Styled field box (matches ApplicationDetail.tsx)
-  const renderFields = (formData: Record<string, unknown>, schema: { fields: FormField[] } | null | undefined) => {
-    const fields = schema?.fields ?? [];
-    if (fields.length === 0) {
-      return (
-        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3">
-          {Object.entries(formData).map(([k, v]) => {
-            const strVal = String(v ?? '');
-            return (
-              <div key={k} className={strVal.length > 40 ? 'col-span-full' : ''}>
-                <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">{k}</dt>
-                <dd className="text-sm font-medium text-warmgray-800 bg-white/60 border border-white/80 px-3 py-2.5 rounded-xl break-words min-h-[38px]">
-                  {isFileValue(v) ? renderFileLinks(v, tFn('attach_label')) : (strVal || <span className="text-warmgray-300">—</span>)}
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
-      );
-    }
-    return (
-      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-3">
-        {fields.map((f) => {
-          const val = formData[f.name];
-          const isLong = isLongField(f, val);
-          return (
-            <div key={f.name} className={isLong ? 'col-span-full' : ''}>
-              <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">{f.label}</dt>
-              <dd className="text-sm font-medium text-warmgray-800 bg-white/60 border border-white/80 px-3 py-2.5 rounded-xl break-words min-h-[38px]">
-                <FieldValueContent
-                  field={f}
-                  value={val}
-                  renderRepeat={(field, value) => <RepeatGroupDisplay field={field} value={value} compact />}
-                />
-              </dd>
-            </div>
-          );
-        })}
-      </dl>
-    );
-  };
-
-  // Portal to body so backdrop-filter on parent glass doesn't trap the
-  // modal's `fixed inset-0` inside a containing block (would cause cutoff).
-  return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-2 md:p-4">
-      <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={onClose} />
-      <div className="relative glass rounded-none md:rounded-3xl shadow-2xl w-full max-w-4xl max-h-[100dvh] md:max-h-[90vh] flex flex-col animate-scale-in overflow-hidden">
-
-        {/* Header */}
-        <div className="px-6 pt-5 pb-4 border-b border-white/30 shrink-0 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2">
-            <svg className="w-4 h-4 text-ringo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25z" />
-            </svg>
-            <span className="text-sm font-bold text-warmgray-800">{lang === 'en' ? 'Application Detail' : '申請詳細'}</span>
-          </div>
-          <button
-            onClick={onClose}
-            className="w-7 h-7 rounded-xl bg-surface-100/80 hover:bg-surface-200/80 flex items-center justify-center text-warmgray-400 hover:text-warmgray-800 transition-all"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden">
-          {isLoading && <RingoLoader.Block label={tFn('loading')} />}
-          {isError && (
-            <div className="p-6 text-sm text-ringo-500 text-center">{tFn('approvals_error_msg')}</div>
-          )}
-          {data && (() => {
-            const ringiSteps  = data.steps.filter(s => (s.stage === 'RINGI' || !s.stage) && s.status !== 'CANCELLED');
-            const settleSteps = data.steps.filter(s => s.stage === 'SETTLEMENT' && s.status !== 'CANCELLED');
-            const hasSettlement = data.has_settlement || settleSteps.length > 0;
-            const hasSettlementData = data.settlement_data && Object.keys(data.settlement_data).length > 0;
-            const statusLabel: Record<string, string> = {
-              PENDING_APPROVAL: tFn('status_pending'), APPROVED: tFn('status_approved'),
-              REJECTED: tFn('status_rejected'), RETURNED: tFn('status_returned'),
-              DRAFT: tFn('status_draft'), COMPLETED: tFn('status_completed'),
-              PENDING_SETTLEMENT: tFn('status_pending_settle'), SETTLEMENT_APPROVED: tFn('status_settle_approved'),
-            };
-
-            return (
-              <div className="p-5 grid grid-cols-1 lg:grid-cols-3 gap-5">
-
-                {/* ── Left: meta + content ── */}
-                <div className="lg:col-span-2 space-y-5">
-
-                  {/* Meta card */}
-                  <div className="card space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-white/40 pb-4">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className={STATUS_BADGE_PANEL[data.status] ?? 'badge-draft'}>
-                            {statusLabel[data.status] ?? data.status}
-                          </span>
-                          <PatternBadge patternId={data.pattern_id ?? undefined} size="sm" />
-                        </div>
-                        <h3 className="text-xl font-bold text-warmgray-800 mt-2 leading-tight">{data.template_name}</h3>
-                        <div className="flex items-center gap-2 mt-1.5 text-xs text-warmgray-400 flex-wrap">
-                          {data.application_number && <span className="font-mono">{data.application_number}</span>}
-                          {data.application_number && <span>·</span>}
-                          <span>{new Date(data.created_at).toLocaleDateString(dateLocale, { year: 'numeric', month: 'long', day: 'numeric' })}</span>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        <UserAvatar name={data.applicant_name ?? '?'} avatarUrl={data.applicant_avatar} size={9} />
-                        <div className="text-right">
-                          <p className="text-[10px] uppercase tracking-widest text-warmgray-400 mb-0.5">{tFn('detail_applicant_lbl')}</p>
-                          <p className="font-bold text-warmgray-800 text-sm">{data.applicant_name}</p>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* RINGI form data */}
-                    <div>
-                      <p className="section-title mb-3">{tFn('detail_content')}</p>
-                      {data.component_type === 'transportation' ? (
-                        <TransportationDetail
-                          formData={data.form_data}
-                          dailyAllowanceRate={data.applicant_daily_rate}
-                          schema={data.schema_definition ?? undefined}
-                        />
-                      ) : renderFields(data.form_data, data.schema_definition)}
-                    </div>
-                  </div>
-
-                  {/* Settlement data card */}
-                  {hasSettlementData && data.settlement_schema && (
-                    <div className="card space-y-4 border border-teal-200/40">
-                      <div className="flex items-center gap-2 pb-3 border-b border-white/30">
-                        <span className="w-5 h-5 rounded-full bg-teal-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">💴</span>
-                        <p className="text-sm font-bold text-teal-800 uppercase tracking-widest">{tFn('detail_settle_data_title')}</p>
-                      </div>
-                      {renderFields(data.settlement_data!, data.settlement_schema)}
-
-                      {/* Accounting result */}
-                      {(data.transfer_date || data.transfer_proof_url || data.accounting_note) && (
-                        <div className="pt-3 border-t border-teal-100 space-y-2">
-                          <p className="text-[10px] font-bold uppercase tracking-widest text-teal-600">{tFn('accounting_result_title')}</p>
-                          <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 text-sm">
-                            {data.transfer_date && (
-                              <div>
-                                <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-0.5">{tFn('accounting_col_transfer')}</dt>
-                                <dd className="font-semibold text-warmgray-800">{new Date(data.transfer_date).toLocaleDateString('ja-JP')}</dd>
-                              </div>
-                            )}
-                            {data.accounting_note && (
-                              <div>
-                                <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-0.5">{tFn('accounting_col_proof')}</dt>
-                                <dd className="text-warmgray-700">{data.accounting_note}</dd>
-                              </div>
-                            )}
-                          </dl>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* ── Right: timeline ── */}
-                <div className="space-y-4">
-                  <p className="section-title ml-1">{tFn('detail_timeline')}</p>
-
-                  {/* RINGI steps */}
-                  {ringiSteps.length > 0 && (
-                    <div className="card pt-5 pb-3">
-                      {hasSettlement && (
-                        <p className="text-[10px] font-bold uppercase tracking-widest text-ringo-400 mb-3 ml-1">{tFn('phase_ringi')}</p>
-                      )}
-                      <RouteTimeline
-                        steps={ringiSteps
-                          .filter(s => s.status !== 'CANCELLED')
-                          .sort((a, b) => a.step_order - b.step_order)
-                          .map(s => ({ ...s, approver_name: s.approver_name ?? undefined }))}
-                        currentStep={ringiSteps.find(s => s.status === 'PENDING')?.step_order}
-                        accent="ringo"
-                      />
-                    </div>
-                  )}
-
-                  {/* SETTLEMENT steps */}
-                  {settleSteps.length > 0 && (
-                    <div className="card pt-5 pb-3">
-                      <p className="text-[10px] font-bold uppercase tracking-widest text-teal-500 mb-3 ml-1">{tFn('phase_settlement')}</p>
-                      <RouteTimeline
-                        steps={settleSteps
-                          .sort((a, b) => a.step_order - b.step_order)
-                          .map(s => ({ ...s, approver_name: s.approver_name ?? undefined }))}
-                        currentStep={settleSteps.find(s => s.status === 'PENDING')?.step_order}
-                        accent="teal"
-                      />
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
-        </div>
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
 // ── Application Detail Modal ──────────────────────────────────────────────────
 interface DetailModalProps {
   app: Application;
@@ -436,10 +203,10 @@ interface DetailModalProps {
 
 function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: DetailModalProps) {
   const { t, lang } = useLang();
+  const navigate = useNavigate();
   const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
   const [activeAction, setActiveAction] = useState<'approve' | 'return' | 'reject' | null>(null);
   const [comment, setComment] = useState('');
-  const [showDetail, setShowDetail] = useState(false);
   const {
     data: detail,
     isLoading: isDetailLoading,
@@ -595,11 +362,6 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
           </div>
         </div>
 
-        {/* Full detail overlay */}
-        {showDetail && (
-          <AppDetailPanel appId={app.id} onClose={() => setShowDetail(false)} tFn={t} lang={lang} />
-        )}
-
         {/* Footer — action area */}
         <div className="px-4 sm:px-7 py-4 sm:py-5 border-t border-white/30 bg-surface-50/40 shrink-0">
           {activeAction ? (
@@ -658,9 +420,9 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
             </div>
           ) : (
             <div className="flex items-center justify-between gap-2">
-              {/* 詳細 — left */}
+              {/* 詳細 — opens the full application detail page (same as History) */}
               <button
-                onClick={() => setShowDetail(true)}
+                onClick={() => { onClose(); navigate(`/applications/${app.id}`); }}
                 className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-ringo-50/80 hover:bg-ringo-100/80 text-ringo-500 hover:text-ringo-700 text-xs font-bold transition-all border border-ringo-200/60 shrink-0"
               >
                 {lang === 'en' ? 'Details' : '詳細'}

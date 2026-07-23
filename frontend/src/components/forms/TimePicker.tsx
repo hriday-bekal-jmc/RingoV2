@@ -40,6 +40,23 @@ function toHHMM(h: number, m: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
+// Editable canonical text: "HH:mm".
+function toEditableTime(s?: string): string {
+  const t = parseTime(s);
+  return t ? toHHMM(t.h, t.m) : '';
+}
+// Parse typed text → "HH:mm". Accepts "9:30", "09:30", "930", "0930", "9".
+function parseTypedTime(s: string): string | null {
+  const t = s.trim();
+  let m = t.match(/^(\d{1,2})[:：](\d{1,2})$/);
+  if (m) { const h = +m[1], mi = +m[2]; return h <= 23 && mi <= 59 ? toHHMM(h, mi) : null; }
+  m = t.match(/^(\d{3,4})$/);
+  if (m) { const d = m[1].padStart(4, '0'); const h = +d.slice(0, 2), mi = +d.slice(2); return h <= 23 && mi <= 59 ? toHHMM(h, mi) : null; }
+  m = t.match(/^(\d{1,2})$/);
+  if (m) { const h = +m[1]; return h <= 23 ? toHHMM(h, 0) : null; }
+  return null;
+}
+
 function formatDisplay(s: string, lang: 'ja' | 'en'): string {
   const t = parseTime(s);
   if (!t) return s;
@@ -70,6 +87,10 @@ export default function TimePicker({
 
   const [open, setOpen] = useState(false);
   const [isMobile, setIsMobile] = useState(false);
+  // Editable text mirror — synced to value unless the user is typing.
+  const [text, setText] = useState(() => toEditableTime(value));
+  const [typing, setTyping] = useState(false);
+  useEffect(() => { if (!typing) setText(toEditableTime(value)); }, [value, typing]);
 
   const containerRef  = useRef<HTMLDivElement>(null);
   const hourColRef    = useRef<HTMLDivElement>(null);
@@ -268,16 +289,13 @@ export default function TimePicker({
   return (
     <div ref={containerRef} className={`relative ${open ? 'dropdown-open' : ''}`}>
 
-      {/* ── Trigger ───────────────────────────────────────────────────────────── */}
-      <button
-        type="button"
-        disabled={disabled}
-        onClick={() => setOpen(o => !o)}
-        className={`input flex items-center gap-2 text-left transition-all duration-150 ${
+      {/* ── Trigger — typeable input + picker dropdown ────────────────────────── */}
+      <div
+        className={`input flex items-center gap-2 transition-all duration-150 ${
           open
             ? 'ring-2 ring-ringo-400/40 border-ringo-300 bg-white shadow-[0_0_0_3px_rgba(199,91,71,0.10)]'
             : 'hover:border-warmgray-300 hover:bg-white/90'
-        } ${disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
+        } ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
       >
         <svg
           className={`w-4 h-4 shrink-0 transition-colors ${value ? 'text-ringo-500' : 'text-warmgray-400'}`}
@@ -287,31 +305,49 @@ export default function TimePicker({
             d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
         </svg>
 
-        <span className={`flex-1 text-sm ${value ? 'text-warmgray-800 font-medium' : 'text-warmgray-400'}`}>
-          {value ? formatDisplay(value, lang) : (lang === 'en' ? 'Select time' : '時刻を選択')}
-        </span>
+        <input
+          type="text"
+          inputMode="numeric"
+          disabled={disabled}
+          value={text}
+          placeholder={lang === 'en' ? 'HH:mm' : '時刻を選択'}
+          onFocus={() => { setTyping(true); setOpen(true); }}
+          onBlur={() => { setTyping(false); setText(toEditableTime(value)); }}
+          onChange={(e) => {
+            const v = e.target.value;
+            setText(v);
+            const hhmm = parseTypedTime(v);
+            if (hhmm) onChange(hhmm);
+            else if (v.trim() === '') onChange('');
+          }}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLInputElement).blur(); setOpen(false); } }}
+          className="flex-1 min-w-0 bg-transparent outline-none text-sm text-warmgray-800 placeholder:text-warmgray-400 disabled:cursor-not-allowed"
+        />
 
         {value && !disabled && (
-          <span
-            role="button"
-            tabIndex={0}
-            onClick={(e) => { e.stopPropagation(); onChange(''); }}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); onChange(''); } }}
+          <button
+            type="button"
+            tabIndex={-1}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => { onChange(''); setText(''); }}
             className="p-0.5 rounded-full text-warmgray-400 hover:text-warmgray-700 hover:bg-surface-200/60 transition-colors"
           >
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
             </svg>
-          </span>
+          </button>
         )}
 
-        <svg
-          className={`w-4 h-4 text-warmgray-400 shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
-          fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}
-        >
-          <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-        </svg>
-      </button>
+        <button type="button" tabIndex={-1} disabled={disabled}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setOpen((o) => !o)}
+          className="shrink-0 text-warmgray-400 hover:text-warmgray-600 transition-colors">
+          <svg className={`w-4 h-4 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
+            fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+            <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+          </svg>
+        </button>
+      </div>
 
       {/* ── Mobile: backdrop ──────────────────────────────────────────────────── */}
       {open && isMobile && (

@@ -14,6 +14,7 @@
 import { useRef, useState } from 'react';
 import { useLang } from '../../context/LanguageContext';
 import apiClient from '../../services/apiClient';
+import FileThumb from '../common/FileThumb';
 import type { UseFormSetValue } from 'react-hook-form';
 
 interface UploadedFile {
@@ -240,10 +241,7 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
         <ul className="space-y-1.5">
           {uploadedFiles.map((f) => (
             <li key={f.id} className="flex items-center gap-2 bg-white/70 border border-white/80 rounded-lg px-3 py-2">
-              <svg className="w-4 h-4 text-violet-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round"
-                  d="M2.25 15.75l5.159-5.159a2.25 2.25 0 013.182 0l5.159 5.159m-1.5-1.5l1.409-1.409a2.25 2.25 0 013.182 0l2.909 2.909M13.5 12h.008v.008H13.5V12z" />
-              </svg>
+              <FileThumb url={f.url} name={f.original_name} />
               <a href={f.url} target="_blank" rel="noopener noreferrer"
                 className="flex-1 min-w-0 truncate text-xs font-semibold text-violet-700 hover:text-violet-900">
                 {f.original_name}

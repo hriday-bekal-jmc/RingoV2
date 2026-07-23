@@ -95,10 +95,41 @@ function extractSubject(app: ApplicationDetail): string | null {
   return raw != null && String(raw).trim() !== '' ? String(raw) : null;
 }
 
+// A value counts as "empty" for detail-page suppression.
+function isEmptyDetailValue(v: unknown): boolean {
+  if (v == null || v === '') return true;
+  if (Array.isArray(v)) return v.length === 0;
+  return false;
+}
+
+// Is a field's conditional_on satisfied by the record's data? Mirrors the form's
+// own logic (value / __filled__ / __empty__ / array-of-allowed).
+function conditionMet(cond: any, data: Record<string, any>): boolean {
+  if (!cond?.field) return true;
+  const got = data[cond.field];
+  const eq = cond.equals;
+  if (eq === '__filled__') return !isEmptyDetailValue(got) && got !== false;
+  if (eq === '__empty__')  return isEmptyDetailValue(got) || got === false;
+  if (Array.isArray(eq))   return eq.map(String).includes(String(got));
+  return String(got ?? '') === String(eq ?? '');
+}
+
+// General detail-page visibility rule (reused across every form).
+//   hidden            → never
+//   conditional unmet → hide
+//   always            → show (— when empty)
+//   auto (default)    → show only when non-empty
+function showOnDetail(f: any, data: Record<string, any>): boolean {
+  if (f.hidden || f.detail_visibility === 'hidden') return false;
+  if (f.conditional_on && !conditionMet(f.conditional_on, data)) return false;
+  if (f.detail_visibility === 'always') return true;
+  return !isEmptyDetailValue(data[f.name]);
+}
+
 // ── View Mode: 申請データを綺麗に表示するコンポーネント ──
 function FormDataViewer({ app }: { app: ApplicationDetail }) {
   const { lang } = useLang();
-  const fields = flattenFieldGroups(app.schema_definition?.fields ?? []);
+  const fields = flattenFieldGroups(app.schema_definition?.fields ?? []).filter((f: any) => showOnDetail(f, app.form_data ?? {}));
   return (
     <dl className="grid grid-cols-1 md:grid-cols-12 gap-x-6 gap-y-4">
       {fields.map((f) => {
@@ -126,8 +157,8 @@ function FormDataViewer({ app }: { app: ApplicationDetail }) {
 // ── Settlement Data Viewer ─────────────────────────────────────────────────────
 function SettlementDataViewer({ app, t }: { app: ApplicationDetail; t: (k: any) => string }) {
   const { lang } = useLang();
-  const fields = flattenFieldGroups(app.settlement_schema?.fields ?? []);
   const data = app.settlement_data ?? {};
+  const fields = flattenFieldGroups(app.settlement_schema?.fields ?? []).filter((f: any) => showOnDetail(f, data));
 
   return (
     <div className="space-y-4">
@@ -859,8 +890,10 @@ export default function ApplicationDetail() {
           {/* RINGI application data */}
           <div className="card space-y-6">
             <div className="border-b border-white/40 pb-5 space-y-3">
-              {/* Top row: status/pattern/copy — applicant + template name pill */}
-              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+              {/* Top row: status/pattern/copy — applicant + template name pill.
+                  flex-wrap lets the right cluster drop to its own line only when
+                  it can't fit; on a roomy screen it stays a single tidy row. */}
+              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-x-3 gap-y-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className={STATUS_BADGE[app.status] ?? 'badge-draft'}>
                     {STATUS_LABEL[app.status] ?? app.status}
@@ -878,14 +911,26 @@ export default function ApplicationDetail() {
                       {lang === 'en' ? 'Copy as new' : 'コピーして作成'}
                     </button>
                   )}
+                  {/* Start settlement — only when ringi is approved and settlement not yet begun */}
+                  {app.status === 'APPROVED' && app.settlement_schema && !hasSettlementData && (
+                    <button
+                      onClick={() => navigate(`/applications/${app.id}/settlement`)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 text-white hover:bg-teal-700 transition-colors text-xs font-semibold shadow-sm"
+                    >
+                      💴 {t('detail_create_settle')}
+                    </button>
+                  )}
                 </div>
-                <div className="flex items-center gap-2.5 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <UserAvatar name={app.applicant_name} avatarUrl={app.applicant_avatar} size={9} />
-                  <div className="text-right">
+                  <div className="text-right min-w-0">
                     <p className="text-[10px] uppercase tracking-widest text-warmgray-400 mb-0.5">{t('detail_applicant_lbl')}</p>
-                    <p className="font-bold text-warmgray-800 text-sm">{app.applicant_name}</p>
+                    <p className="font-bold text-warmgray-800 text-sm truncate max-w-[130px]" title={app.applicant_name}>{app.applicant_name}</p>
                   </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200/70 text-sky-700 text-xs font-semibold whitespace-nowrap">
+                  <span
+                    className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200/70 text-sky-700 text-xs font-semibold truncate max-w-[40vw] sm:max-w-[180px] shrink-0"
+                    title={app.template_name}
+                  >
                     {app.template_name}
                   </span>
                 </div>
@@ -962,25 +1007,6 @@ export default function ApplicationDetail() {
                   <button onClick={() => setApprovalAction('reject')}  className="btn bg-red-600    text-white hover:bg-red-700    text-sm">✕ {lang === 'en' ? 'Reject' : '却下'}</button>
                 </div>
               )}
-            </div>
-          )}
-
-          {/* Settlement prompt (APPROVED + not yet settled) */}
-          {app.status === 'APPROVED' && app.settlement_schema && !hasSettlementData && (
-            <div className="card border border-teal-200/60 bg-teal-50/40 flex flex-col sm:flex-row items-center justify-between gap-4">
-              <div>
-                <h3 className="font-bold text-teal-900 flex items-center gap-2">
-                  <span className="bg-teal-500 text-white w-6 h-6 rounded-full flex items-center justify-center text-xs">✓</span>
-                  {t('detail_ringi_approved')}
-                </h3>
-                <p className="text-xs text-teal-800 mt-1">{t('detail_settle_hint')}</p>
-              </div>
-              <button
-                onClick={() => navigate(`/applications/${app.id}/settlement`)}
-                className="btn bg-teal-600 text-white hover:bg-teal-700 shadow-sm shrink-0 whitespace-nowrap"
-              >
-                💴 {t('detail_create_settle')}
-              </button>
             </div>
           )}
 

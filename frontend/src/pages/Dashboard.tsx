@@ -170,12 +170,14 @@ function UnsettledDrawer({ onClose }: { onClose: () => void }) {
           ) : (
             <ul className="divide-y divide-white/30">
               {items.map((app, i) => {
-                const nums = app.row_preview?.numbers ?? [];
-                const mainNum = nums[0]?.value;
-                const subNum = nums[1]?.value;
                 // Settlement-phase return → edit-in-place + resend (opens detail → SettlementReturnEditor).
                 // APPROVED → first-time settlement entry (settlement page).
                 const isReturned = app.status === 'RETURNED';
+                const tmpl = templateLabel(app.template_code, lang, app.template_name, app.template_title_en);
+                const subject = app.row_preview?.text?.value?.trim();
+                // Subject is the hero; template name + number + date form the muted meta line.
+                const meta = [subject ? tmpl : null, app.application_number ?? '—', new Date(app.created_at).toLocaleDateString(dateLocale)]
+                  .filter(Boolean).join(' · ');
                 return (
                   <li
                     key={app.id}
@@ -183,44 +185,25 @@ function UnsettledDrawer({ onClose }: { onClose: () => void }) {
                     style={{ animationDelay: `${Math.min(i, 10) * 30}ms` }}
                     onClick={() => { onClose(); navigate(`/applications/${app.id}`); }}
                   >
-                    <div className="flex items-start gap-3">
+                    <div className="flex items-center gap-3">
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap mb-1">
-                          <p className="text-sm font-bold text-warmgray-800 truncate">
-                            {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
-                          </p>
-                          {isReturned ? (
-                            <span className="badge-returned">↩ {lang === 'en' ? 'Settlement returned' : '精算差し戻し'}</span>
-                          ) : (
-                            <>
-                              <span className="badge-approved">{lang === 'en' ? 'Approved' : '承認済み'}</span>
-                              <span className="badge-mustard">{lang === 'en' ? 'Awaiting settlement' : '精算待ち'}</span>
-                            </>
-                          )}
-                        </div>
-                        {app.row_preview?.text && (
-                          <p className="text-[11px] text-warmgray-600 truncate font-medium">
-                            {app.row_preview.text.value}
-                          </p>
-                        )}
-                        <p className="text-[11px] text-warmgray-400 mt-0.5 font-mono">
-                          {app.application_number ?? '—'} · {new Date(app.created_at).toLocaleDateString(dateLocale)}
+                        <p className="text-sm font-bold text-warmgray-800 truncate" title={subject || tmpl}>
+                          {subject || tmpl}
                         </p>
+                        <p className="text-[11px] text-warmgray-400 mt-0.5 truncate">{meta}</p>
                       </div>
-                      <div className="text-right shrink-0 space-y-0.5" onClick={(e) => e.stopPropagation()}>
-                        {mainNum != null && <p className="text-sm font-bold text-warmgray-800 tabular-nums">{mainNum.toLocaleString()}</p>}
-                        {subNum != null && <p className="text-[11px] text-warmgray-400 tabular-nums">{subNum.toLocaleString()}</p>}
+                      <div className="shrink-0" onClick={(e) => e.stopPropagation()}>
                         {isReturned ? (
                           <button
                             onClick={() => { onClose(); navigate(`/applications/${app.id}`); }}
-                            className="mt-1 px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold transition-colors whitespace-nowrap"
+                            className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold transition-colors whitespace-nowrap"
                           >
                             ↩ {lang === 'en' ? 'Correct & resend' : '訂正して再送信'}
                           </button>
                         ) : (
                           <button
                             onClick={() => { onClose(); navigate(`/applications/${app.id}/settlement`); }}
-                            className="mt-1 px-3 py-1 rounded-lg bg-teal-500 hover:bg-teal-600 text-white text-[11px] font-bold transition-colors"
+                            className="px-3 py-1.5 rounded-lg bg-teal-500 hover:bg-teal-600 text-white text-[11px] font-bold transition-colors whitespace-nowrap"
                           >
                             💴 {lang === 'en' ? 'Submit' : '精算入力'}
                           </button>
