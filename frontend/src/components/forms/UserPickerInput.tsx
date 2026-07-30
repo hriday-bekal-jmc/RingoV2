@@ -81,6 +81,14 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
     } catch { /* ignore malformed */ }
   }, [currentValue]);
 
+  // Keep count_field mirrored to the picked count at ALL times — mount, copy/reset
+  // resync, and edits. The picker is the source of truth; without this a copied
+  // participant list leaves the auto-count (参加人数) stale at 0. setValue is a no-op
+  // when the value is unchanged, so this is safe to run on every picked change.
+  useEffect(() => {
+    if (field.count_field) setValue(field.count_field as never, picked.length as never, { shouldDirty: false });
+  }, [picked, field.count_field, setValue]);
+
   // Default to logged-in user's own department
   const myDeptId   = authUser?.department_id ?? null;
   const myDeptName = authUser?.department_name;
@@ -95,6 +103,8 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
   const [panelOpen, setPanelOpen] = useState(false);
   const [showFree, setShowFree]   = useState(false);
   const [freeAdd, setFreeAdd]     = useState('');
+  const [editIdx, setEditIdx]     = useState<number | null>(null); // external chip being renamed
+  const [editText, setEditText]   = useState('');
 
   const containerRef  = useRef<HTMLDivElement>(null);
   const debounceRef   = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -105,8 +115,8 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
   // ── Sync picked users up to react-hook-form ──────────────────────────────
   const sync = useCallback((users: PickedUser[]) => {
     setValue(field.name as never, JSON.stringify(users) as never);
-    if (field.count_field) setValue(field.count_field as never, users.length as never);
-  }, [field.name, field.count_field, setValue]);
+    // count_field is kept in sync by the picked-count effect above (covers copy/mount too).
+  }, [field.name, setValue]);
 
   // ── Fetch departments (once when panel first opens) ───────────────────────
   useEffect(() => {
@@ -204,6 +214,19 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
     setShowFree(false);
   };
 
+  // Rename an externally-added (free) guest in place. Commits on Enter/blur;
+  // an empty name is ignored (keeps the previous value).
+  const commitEdit = () => {
+    if (editIdx === null) { return; }
+    const name = editText.trim();
+    if (name) {
+      const updated = picked.map((p, i) => i === editIdx ? { ...p, name } : p);
+      setPicked(updated);
+      sync(updated);
+    }
+    setEditIdx(null);
+  };
+
   const changeDept = (id: string) => {
     if (id === deptId) return;
     setDeptId(id);
@@ -223,18 +246,49 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
       {/* ── Selected chips ──────────────────────────────────────────────── */}
       {picked.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
-          {picked.map((u, i) => (
-            <span
-              key={i}
-              className="inline-flex items-center gap-1.5 bg-violet-50 border border-violet-200/70 rounded-full pl-1 pr-2 py-0.5 text-xs font-medium text-violet-800"
-            >
-              <UserAvatar name={u.name} avatarUrl={u.avatar_url} size="sm" />
-              {u.name}
-              {!disabled && (
-                <button type="button" onClick={() => remove(i)} className="text-violet-400 hover:text-red-500 leading-none ml-0.5">×</button>
-              )}
-            </span>
-          ))}
+          {picked.map((u, i) => {
+            const external = !u.id; // free-added guest (no directory id) → name is editable
+            const editing  = editIdx === i;
+            return (
+              <span
+                key={i}
+                className="inline-flex items-center gap-1.5 bg-violet-50 border border-violet-200/70 rounded-full pl-1 pr-2 py-0.5 text-xs font-medium text-violet-800"
+              >
+                <UserAvatar name={u.name} avatarUrl={u.avatar_url} size="sm" />
+                {external && editing ? (
+                  <input
+                    autoFocus
+                    value={editText}
+                    onChange={(e) => setEditText(e.target.value)}
+                    onBlur={commitEdit}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') { e.preventDefault(); commitEdit(); }
+                      if (e.key === 'Escape') { setEditIdx(null); }
+                    }}
+                    className="bg-transparent border-b border-violet-400 outline-none w-24 text-xs text-violet-900"
+                  />
+                ) : external && !disabled ? (
+                  // External guest → click name to rename in place
+                  <button
+                    type="button"
+                    onClick={() => { setEditIdx(i); setEditText(u.name); }}
+                    title={lang === 'en' ? 'Click to edit' : 'クリックして修正'}
+                    className="inline-flex items-center gap-0.5 hover:text-violet-600 hover:underline decoration-dotted underline-offset-2"
+                  >
+                    {u.name}
+                    <svg className="w-2.5 h-2.5 opacity-50" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L10.582 16.07a4.5 4.5 0 01-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 011.13-1.897l8.932-8.931z" />
+                    </svg>
+                  </button>
+                ) : (
+                  u.name
+                )}
+                {!disabled && (
+                  <button type="button" onClick={() => remove(i)} className="text-violet-400 hover:text-red-500 leading-none ml-0.5">×</button>
+                )}
+              </span>
+            );
+          })}
         </div>
       )}
 

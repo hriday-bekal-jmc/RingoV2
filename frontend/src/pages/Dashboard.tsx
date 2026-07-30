@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery, useInfiniteQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { createPortal } from 'react-dom';
 import Layout from '../components/common/Layout';
 import PatternBadge from '../components/common/PatternBadge';
@@ -13,7 +13,6 @@ import { templateLabel } from '../config/templateLabels';
 import { resolveTemplateIconTone } from '../config/templateTones';
 import apiClient from '../services/apiClient';
 import RingoLoader from '../components/common/RingoLoader';
-import { useScrollEnd } from '../hooks/useScrollEnd';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 
 interface DashboardSummary {
@@ -55,84 +54,6 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 // ── Pending approvals drawer ──────────────────────────────────────────────────
-function PendingApprovalsDrawer({ total, onClose }: { total: number; onClose: () => void }) {
-  const { lang } = useLang();
-  const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
-
-  const { data, fetchNextPage, hasNextPage, isFetchingNextPage, isLoading } =
-    useInfiniteQuery<{ items: PendingItem[]; nextCursor: string | null }>({
-      queryKey: ['pendingApprovalsFull'],
-      queryFn: async ({ pageParam }) => {
-        const qs = pageParam ? `?limit=25&cursor=${encodeURIComponent(pageParam as string)}` : '?limit=25';
-        return (await apiClient.get(`/dashboard/pending-approvals${qs}`)).data;
-      },
-      initialPageParam: undefined,
-      getNextPageParam: (last) => last.nextCursor ?? undefined,
-      staleTime: 30_000,
-    });
-
-  const showLoader = useDelayedLoading(isLoading);
-  const sentinelRef = useScrollEnd(() => fetchNextPage(), !!hasNextPage && !isFetchingNextPage);
-  const items = data?.pages.flatMap((p) => p.items) ?? [];
-
-  return createPortal(
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" onClick={onClose}>
-      <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" />
-      <div className="relative z-10 w-full sm:max-w-xl bg-surface-50 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col" style={{ maxHeight: '85dvh' }} onClick={(e) => e.stopPropagation()}>
-        <div className="px-5 py-4 border-b border-white/40 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="text-base">🔔</span>
-            <h2 className="text-sm font-bold text-warmgray-800">{lang === 'en' ? 'Pending Approvals' : '未処理の承認'}</h2>
-            <span className="badge-pending text-xs">{total}{lang === 'en' ? ' items' : '件'}</span>
-          </div>
-          <button onClick={onClose} className="text-warmgray-400 hover:text-warmgray-700 transition-colors text-lg px-1">✕</button>
-        </div>
-        <div className="flex-1 overflow-y-auto overscroll-contain">
-          {showLoader ? <RingoLoader.Block /> : isLoading ? null : items.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-16 text-warmgray-400">
-              <span className="text-3xl mb-2">✅</span>
-              <p className="text-sm">{lang === 'en' ? 'All caught up!' : '承認待ちはありません'}</p>
-            </div>
-          ) : (
-            <ul className="divide-y divide-white/30">
-              {items.map((item, i) => (
-                <li key={item.id} className="animate-fade-up" style={{ animationDelay: `${Math.min(i, 10) * 30}ms` }}>
-                  <Link
-                    to={`/applications/${item.application_id}`}
-                    onClick={onClose}
-                    className="flex items-center gap-3 px-5 py-3.5 hover:bg-white/40 transition-colors"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-semibold text-warmgray-800 truncate">
-                        {templateLabel(item.template_code, lang, item.template_name, item.template_title_en)}
-                      </p>
-                      <p className="text-[11px] text-warmgray-400 mt-0.5">
-                        {item.applicant_name}
-                        {item.application_number && <span className="ml-1.5 font-mono text-warmgray-300">#{item.application_number}</span>}
-                        {' · '}{new Date(item.created_at).toLocaleDateString(dateLocale)}
-                      </p>
-                    </div>
-                    <svg className="w-3.5 h-3.5 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" /></svg>
-                  </Link>
-                </li>
-              ))}
-              {isFetchingNextPage && <li className="flex justify-center py-4"><span className="text-xs text-warmgray-400">{lang === 'en' ? 'Loading…' : '読込中…'}</span></li>}
-            </ul>
-          )}
-          <div ref={sentinelRef} className="h-1" />
-        </div>
-        <div className="px-5 py-3 border-t border-white/40 shrink-0 flex items-center justify-between">
-          <span className="text-[10px] text-warmgray-400">{lang === 'en' ? `${items.length} of ${total}` : `${items.length} / ${total} 件`}</span>
-          <Link to="/approvals" onClick={onClose} className="text-xs font-semibold text-ringo-500 hover:text-ringo-600 transition-colors">
-            {lang === 'en' ? 'Open approvals →' : '承認ページを開く →'}
-          </Link>
-        </div>
-      </div>
-    </div>,
-    document.body,
-  );
-}
-
 // ── Unsettled apps drawer (image 4) ──────────────────────────────────────────
 function UnsettledDrawer({ onClose }: { onClose: () => void }) {
   const { lang } = useLang();
@@ -629,7 +550,6 @@ export default function Dashboard() {
   const perms = usePermissions(user?.role, user?.is_admin);
   const navigate = useNavigate();
 
-  const [showAllPending, setShowAllPending]   = useState(false);
   const [showUnsettled, setShowUnsettled]     = useState(false);
   const [showSearch, setShowSearch]           = useState(false);
   const [adminView, setAdminView]             = useState(false);
@@ -675,6 +595,8 @@ export default function Dashboard() {
   const returnedCount         = Math.max(0, (counts?.RETURNED ?? 0) - settlementReturned); // ringi-only
   const approvedCount         = (counts?.APPROVED ?? 0) + settlementReturned;  // awaiting settlement + returns to fix
   const pendingCount          = counts?.PENDING_APPROVAL ?? 0;
+  // 進行中 = awaiting approval in either phase (ringi + settlement). Matches History's IN_PROGRESS pill.
+  const inProgressCount       = pendingCount + (counts?.PENDING_SETTLEMENT ?? 0);
   const recentApps            = summary?.recent_apps ?? [];
   const firstName = user?.full_name?.split(' ')[0] ?? 'ゲスト';
   const hour      = new Date().getHours();
@@ -882,27 +804,28 @@ export default function Dashboard() {
                   </button>
                 </div>
 
-                <Section title={lang === 'en' ? 'Submit' : '申請する'}>
+                <Section title={lang === 'en' ? 'Submit' : '申請'}>
                   <ActionButton
                     icon="plus" primary className="sm:col-span-2 lg:col-span-3 xl:col-span-4 2xl:col-span-5"
-                    label={lang === 'en' ? 'New Application' : '作成する'}
+                    label={lang === 'en' ? 'New Application' : '作成'}
                     onClick={() => navigate('/applications/new')}
                   />
                   <ActionButton icon="file" tone="warm" label={lang === 'en' ? 'Drafts' : '下書き'} count={draftCount} to="/history?filter=DRAFT" />
-                  <ActionButton icon="history" tone="warm" label={lang === 'en' ? 'In Progress' : '申請中'} count={pendingCount} to="/history?filter=PENDING_APPROVAL" />
                   <ActionButton icon="wallet" tone="mustard" label={lang === 'en' ? 'Unsettled' : '未精算'} count={approvedCount} onClick={() => setShowUnsettled(true)} />
                   <ActionButton icon="arrow-back" tone="ringo" label={lang === 'en' ? 'Returned' : '差し戻し'} count={returnedCount} to="/history?filter=RETURNED" />
                 </Section>
 
                 {perms.canApprove && (
-                  <Section title={lang === 'en' ? 'Approve' : '承認する'}>
-                    <ActionButton icon="inbox" tone="ringo" label={lang === 'en' ? 'Pending' : '未処理'} count={pendingApprovalsTotal} onClick={() => setShowAllPending(true)} />
-                    <ActionButton icon="check" tone="warm" label={lang === 'en' ? 'Confirm' : '回付予定'} count={confirmTotal} to="/approvals?action=confirm" />
+                  <Section title={lang === 'en' ? 'Approve' : '承認'}>
+                    <ActionButton icon="inbox" tone="ringo" label={lang === 'en' ? 'Pending' : '未処理'} count={pendingApprovalsTotal} to="/approvals" />
+                    <ActionButton icon="check" tone="warm" label={lang === 'en' ? 'Confirm request' : '確認依頼'} count={confirmTotal} to="/approvals?action=confirm" />
                     <ActionButton icon="users" tone="warm" label={lang === 'en' ? 'Proxy Approval' : '代理承認'} count={scheduledReviewTotal} to="/approvals?proxy=1" />
                   </Section>
                 )}
 
                 <Section title={lang === 'en' ? 'History' : '履歴'}>
+                  <ActionButton icon="history" tone="warm" label={lang === 'en' ? 'In Progress' : '進行中'} count={inProgressCount} to="/history?filter=IN_PROGRESS" />
+                  <ActionButton icon="wallet" tone="mustard" label={lang === 'en' ? 'Settlement Approved' : '精算承認済'} count={counts?.SETTLEMENT_APPROVED ?? 0} to="/history?filter=SETTLEMENT_APPROVED" />
                   <ActionButton icon="history" tone="warm" label={lang === 'en' ? 'Application History' : '申請履歴'} to="/history" />
                   {perms.canApprove && (
                     <ActionButton icon="history" tone="warm" label={lang === 'en' ? 'Approval History' : '承認履歴'} to="/approval-history" />
@@ -916,7 +839,6 @@ export default function Dashboard() {
       )}
 
       {/* Drawers */}
-      {showAllPending && <PendingApprovalsDrawer total={pendingApprovalsTotal} onClose={() => setShowAllPending(false)} />}
       {showUnsettled  && <UnsettledDrawer onClose={() => setShowUnsettled(false)} />}
       {showSearch     && <SearchDrawer onClose={() => setShowSearch(false)} />}
     </Layout>

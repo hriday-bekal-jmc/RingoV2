@@ -12,13 +12,11 @@ import type { TransportFormData } from '../components/forms/TransportationForm';
 import Toast, { useToast } from '../components/common/Toast';
 import { useLang } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
-import { fieldLabel } from '../i18n';
-import { FieldValueContent, isLongField } from '../components/forms/FieldValueDisplay';
-import { fieldColSpanClass, flattenFieldGroups } from '../components/forms/fieldLayout';
+import { flattenFieldGroups } from '../components/forms/fieldLayout';
 import PatternBadge from '../components/common/PatternBadge';
 import CustomSelect from '../components/forms/CustomSelect';
 import RouteTimeline from '../components/common/RouteTimeline';
-import RepeatGroupDisplay from '../components/forms/RepeatGroupDisplay';
+import DetailFieldGrid from '../components/forms/DetailFieldGrid';
 import CollapsibleComment from '../components/common/CollapsibleComment';
 import UserAvatar from '../components/common/UserAvatar';
 
@@ -31,6 +29,7 @@ interface Step {
   status: string;
   approver_id: string | null;
   approver_name: string | null;
+  approver_avatar?: string | null;
   comment: string | null;
   acted_at: string | null;
 }
@@ -95,93 +94,18 @@ function extractSubject(app: ApplicationDetail): string | null {
   return raw != null && String(raw).trim() !== '' ? String(raw) : null;
 }
 
-// A value counts as "empty" for detail-page suppression.
-function isEmptyDetailValue(v: unknown): boolean {
-  if (v == null || v === '') return true;
-  if (Array.isArray(v)) return v.length === 0;
-  return false;
-}
-
-// Is a field's conditional_on satisfied by the record's data? Mirrors the form's
-// own logic (value / __filled__ / __empty__ / array-of-allowed).
-function conditionMet(cond: any, data: Record<string, any>): boolean {
-  if (!cond?.field) return true;
-  const got = data[cond.field];
-  const eq = cond.equals;
-  if (eq === '__filled__') return !isEmptyDetailValue(got) && got !== false;
-  if (eq === '__empty__')  return isEmptyDetailValue(got) || got === false;
-  if (Array.isArray(eq))   return eq.map(String).includes(String(got));
-  return String(got ?? '') === String(eq ?? '');
-}
-
-// General detail-page visibility rule (reused across every form).
-//   hidden            → never
-//   conditional unmet → hide
-//   always            → show (— when empty)
-//   auto (default)    → show only when non-empty
-function showOnDetail(f: any, data: Record<string, any>): boolean {
-  if (f.hidden || f.detail_visibility === 'hidden') return false;
-  if (f.conditional_on && !conditionMet(f.conditional_on, data)) return false;
-  if (f.detail_visibility === 'always') return true;
-  return !isEmptyDetailValue(data[f.name]);
-}
-
 // ── View Mode: 申請データを綺麗に表示するコンポーネント ──
 function FormDataViewer({ app }: { app: ApplicationDetail }) {
-  const { lang } = useLang();
-  const fields = flattenFieldGroups(app.schema_definition?.fields ?? []).filter((f: any) => showOnDetail(f, app.form_data ?? {}));
-  return (
-    <dl className="grid grid-cols-1 md:grid-cols-12 gap-x-6 gap-y-4">
-      {fields.map((f) => {
-        const val = app.form_data[f.name];
-        const isLong = isLongField(f, val);
-        return (
-          <div key={f.name} className={isLong ? 'col-span-1 md:col-span-12' : fieldColSpanClass(f)}>
-            <dt className="text-[11px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">{fieldLabel(f, lang)}</dt>
-            <dd className="text-sm font-medium text-warmgray-800 bg-white/60 border border-white/80 px-3.5 py-2.5 rounded-xl break-words min-h-[42px]">
-              <FieldValueContent
-                field={f}
-                value={val}
-                renderRepeat={(field, value) => <RepeatGroupDisplay field={field} value={value} />}
-              />
-            </dd>
-          </div>
-        );
-      })}
-    </dl>
-  );
+  return <DetailFieldGrid schemaFields={app.schema_definition?.fields} data={app.form_data} />;
 }
-
-// (optionLabel moved to ../i18n for reuse across viewers)
 
 // ── Settlement Data Viewer ─────────────────────────────────────────────────────
 function SettlementDataViewer({ app, t }: { app: ApplicationDetail; t: (k: any) => string }) {
   const { lang } = useLang();
-  const data = app.settlement_data ?? {};
-  const fields = flattenFieldGroups(app.settlement_schema?.fields ?? []).filter((f: any) => showOnDetail(f, data));
 
   return (
     <div className="space-y-4">
-      <dl className="grid grid-cols-1 md:grid-cols-12 gap-x-6 gap-y-4">
-        {fields.map((f) => {
-          const val = data[f.name];
-          const long = isLongField(f, val);
-          return (
-            <div key={f.name} className={long ? 'col-span-1 md:col-span-12' : fieldColSpanClass(f)}>
-              <dt className="text-[11px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">{fieldLabel(f, lang)}</dt>
-              <dd className={`text-sm font-medium text-warmgray-800 bg-white/60 border border-white/80 px-3.5 py-2.5 rounded-xl break-words min-h-[42px] ${
-                f.computed ? 'border-teal-200/60 bg-teal-50/40 text-teal-800 font-bold' : ''
-              }`}>
-                <FieldValueContent
-                  field={f}
-                  value={val}
-                  renderRepeat={(field, value) => <RepeatGroupDisplay field={field} value={value} />}
-                />
-              </dd>
-            </div>
-          );
-        })}
-      </dl>
+      <DetailFieldGrid schemaFields={app.settlement_schema?.fields} data={app.settlement_data} settlement />
 
       {/* Amount adjustment notice — accounting corrected the final total */}
       {app.adjusted_amount != null && (
@@ -669,8 +593,17 @@ export default function ApplicationDetail() {
       <div className={stepDot(step)} />
       <div className="-mt-1">
         <div className="font-bold text-sm text-warmgray-800">{step.label}</div>
-        <div className="text-xs font-medium text-warmgray-500 mt-0.5">
-          {step.approver_name || t('detail_unassigned')}
+        <div className="flex items-center gap-1.5 mt-1">
+          {/* Approver avatar — dims once the step is done (approved). Status stays on the dot. */}
+          <UserAvatar
+            name={step.approver_name || '?'}
+            avatarUrl={step.approver_avatar ?? undefined}
+            size={5}
+            className={step.status === 'APPROVED' ? 'opacity-50' : ''}
+          />
+          <span className="text-xs font-medium text-warmgray-500">
+            {step.approver_name || t('detail_unassigned')}
+          </span>
         </div>
         {step.acted_at && (
           <div className="text-[10px] text-warmgray-400 mt-1">

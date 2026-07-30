@@ -4,7 +4,7 @@
  * For routes > COLLAPSE_AFTER steps, collapses the middle with an expand toggle.
  */
 
-import { useState } from 'react';
+import { useState, useRef, useEffect, Fragment } from 'react';
 import UserAvatar from './UserAvatar';
 
 const COLLAPSE_AFTER = 5; // show this many steps before collapsing
@@ -31,6 +31,8 @@ interface RouteTimelineProps {
   accent?: 'ringo' | 'teal';
   /** Show no-steps message */
   emptyMessage?: string;
+  /** When true: never collapse the middle, and scroll the current node to center on mount. */
+  autoCenter?: boolean;
 }
 
 function ArrowIcon() {
@@ -75,7 +77,7 @@ function Node({
       : 'bg-ringo-100 text-ringo-600 ring-ringo-200/60';
 
   return (
-    <div className="relative flex flex-col items-center" style={{ minWidth: 76 }}>
+    <div className="relative flex flex-col items-center" style={{ minWidth: 76 }} data-current={isCurrent ? 'true' : undefined}>
       {/* Step number badge */}
       {!isOrigin && !isDoneNode ? (
         <span className={`mb-1.5 inline-flex items-center justify-center w-4 h-4 rounded-full text-[9px] font-black ring-1 ${badgeBg}`}>
@@ -202,20 +204,46 @@ export default function RouteTimeline({
   doneLabel = '完了',
   accent = 'ringo',
   emptyMessage = '承認ステップなし',
+  autoCenter = false,
 }: RouteTimelineProps) {
   const [expanded, setExpanded] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  // When autoCenter: scroll the current node to the horizontal center on mount.
+  useEffect(() => {
+    if (!autoCenter) return;
+    const c = scrollRef.current;
+    if (!c) return;
+    const id = requestAnimationFrame(() => {
+      const node = c.querySelector('[data-current="true"]') as HTMLElement | null;
+      if (!node) return;
+      const nr = node.getBoundingClientRect();
+      const cr = c.getBoundingClientRect();
+      const delta = (nr.left + nr.width / 2) - (cr.left + cr.width / 2);
+      c.scrollBy({ left: delta, behavior: 'smooth' });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [autoCenter, steps, currentStep]);
 
   if (steps.length === 0) {
     return <p className="text-xs text-ringo-500">{emptyMessage}</p>;
   }
 
-  // Two-phase route (稟議 + 精算): render labeled, colour-coded bands so the
-  // approval phases read as distinct. RINGI/CONFIRM slots = 稟議; SETTLEMENT = 精算.
-  const hasSettle = steps.some((s) => s.stage === 'SETTLEMENT');
-  const hasRingi  = steps.some((s) => (s.stage ?? 'RINGI') !== 'SETTLEMENT');
-  if (hasSettle && hasRingi) {
-    const ringiSteps  = steps.filter((s) => (s.stage ?? 'RINGI') !== 'SETTLEMENT');
-    const settleSteps = steps.filter((s) => s.stage === 'SETTLEMENT');
+  // Multi-phase route: render labeled, colour-coded bands so each approval phase
+  // reads as distinct. Phase per step: CONFIRM by action_type (final acknowledgment,
+  // stamped stage='SETTLEMENT' on submitted apps), then SETTLEMENT, else RINGI.
+  const phaseOf = (s: RouteStep): 'RINGI' | 'SETTLEMENT' | 'CONFIRM' =>
+    (s.action_type === 'CONFIRM') ? 'CONFIRM' : (s.stage === 'SETTLEMENT' ? 'SETTLEMENT' : 'RINGI');
+  const BAND = {
+    RINGI:      { label: '稟議', accent: 'ringo' as const, box: 'border-ringo-200/50 bg-ringo-50/30', text: 'text-ringo-500' },
+    SETTLEMENT: { label: '精算', accent: 'teal'  as const, box: 'border-teal-200/50 bg-teal-50/30',  text: 'text-teal-500' },
+    CONFIRM:    { label: '確認', accent: 'teal'  as const, box: 'border-amber-300/60 bg-amber-50/50', text: 'text-amber-600' },
+  };
+  const bands = (['RINGI', 'SETTLEMENT', 'CONFIRM'] as const)
+    .map((phase) => ({ phase, list: steps.filter((s) => phaseOf(s) === phase) }))
+    .filter((b) => b.list.length > 0);
+
+  if (bands.length > 1) {
     const renderSteps = (list: RouteStep[], acc: 'ringo' | 'teal') =>
       list.map((step) => (
         <div key={step.step_order} className="flex items-start">
@@ -234,37 +262,38 @@ export default function RouteTimeline({
         </div>
       ));
     return (
-      <div className="overflow-x-auto -mx-1 px-1">
+      <div ref={scrollRef} className="overflow-x-auto -mx-1 px-1">
         <div className="flex items-stretch gap-3 min-w-max py-2">
-          {/* 稟議 band */}
-          <div className="rounded-2xl border border-ringo-200/50 bg-ringo-50/30 pl-3 pr-2 pt-1.5 pb-2">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-ringo-500 mb-1 ml-1">稟議</p>
-            <div className="flex items-start">
-              <Node name={originLabel} variant="origin" />
-              {renderSteps(ringiSteps, 'ringo')}
-            </div>
-          </div>
-          {/* phase connector */}
-          <div className="flex items-center self-center shrink-0 text-warmgray-300">
-            <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
-            </svg>
-          </div>
-          {/* 精算 band */}
-          <div className="rounded-2xl border border-teal-200/50 bg-teal-50/30 pl-2 pr-3 pt-1.5 pb-2">
-            <p className="text-[10px] font-bold uppercase tracking-widest text-teal-500 mb-1 ml-1">精算</p>
-            <div className="flex items-start">
-              {renderSteps(settleSteps, 'teal')}
-              <ArrowIcon />
-              <Node name={doneLabel} variant="done" />
-            </div>
-          </div>
+          {bands.map((band, bi) => {
+            const style   = BAND[band.phase];
+            const isFirst = bi === 0;
+            const isLast  = bi === bands.length - 1;
+            return (
+              <Fragment key={band.phase}>
+                {!isFirst && (
+                  <div className="flex items-center self-center shrink-0 text-warmgray-300">
+                    <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+                    </svg>
+                  </div>
+                )}
+                <div className={`rounded-2xl border ${style.box} px-3 pt-1.5 pb-2`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-widest ${style.text} mb-1 ml-1`}>{style.label}</p>
+                  <div className="flex items-start">
+                    {isFirst && <Node name={originLabel} variant="origin" />}
+                    {renderSteps(band.list, style.accent)}
+                    {isLast && (<><ArrowIcon /><Node name={doneLabel} variant="done" /></>)}
+                  </div>
+                </div>
+              </Fragment>
+            );
+          })}
         </div>
       </div>
     );
   }
 
-  const shouldCollapse = !expanded && steps.length > COLLAPSE_AFTER;
+  const shouldCollapse = !expanded && !autoCenter && steps.length > COLLAPSE_AFTER;
   // When collapsed: show first 3, collapse middle, show last 1
   const HEAD = 3;
   const visibleSteps = shouldCollapse
@@ -273,7 +302,7 @@ export default function RouteTimeline({
   const hiddenCount = shouldCollapse ? steps.length - HEAD - 1 : 0;
 
   return (
-    <div className="overflow-x-auto -mx-1 px-1">
+    <div ref={scrollRef} className="overflow-x-auto -mx-1 px-1">
       <div className="flex items-start gap-0 min-w-max py-2">
         <Node name={originLabel} variant="origin" />
 

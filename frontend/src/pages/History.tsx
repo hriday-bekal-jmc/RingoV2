@@ -200,9 +200,22 @@ const STATUS_CLS: Record<string, string> = {
   CANCELLED:          'badge-draft',
 };
 
-// UNSETTLED = virtual bucket matching the dashboard's 未精算 drawer:
-// APPROVED (awaiting settlement input) + settlement-phase returns.
-const ALL_STATUS_KEYS = ['ALL', 'DRAFT', 'PENDING_APPROVAL', 'RETURNED', 'UNSETTLED', 'PENDING_SETTLEMENT', 'SETTLEMENT_APPROVED', 'COMPLETED'];
+// Status pills (order matches the spec):
+//   すべて / 下書き / 未精算 / 差し戻し / 進行中 / 精算承認済 / 完了
+// Virtual buckets (not raw statuses):
+//   UNSETTLED    = APPROVED (awaiting settlement input) + settlement-phase returns
+//   IN_PROGRESS  = 進行中 = PENDING_APPROVAL (ringi awaiting approval) OR
+//                  PENDING_SETTLEMENT (settlement awaiting approval)
+//   COMPLETED    = 完了 = COMPLETED (ringi-only 承認済 / 精算あり 振込日入力済) + CANCELLED (取り消し)
+const ALL_STATUS_KEYS = ['ALL', 'DRAFT', 'UNSETTLED', 'RETURNED', 'IN_PROGRESS', 'SETTLEMENT_APPROVED', 'COMPLETED'];
+
+// Legacy deep-links (dashboard search/tiles) may still pass raw pending statuses —
+// map them onto the 進行中 pill so those links keep landing on a highlighted filter.
+const normalizeFilter = (f: string): string => {
+  if (f === 'PENDING_APPROVAL' || f === 'PENDING_SETTLEMENT') return 'IN_PROGRESS'; // 進行中
+  if (f === 'APPROVED') return 'UNSETTLED';                                        // 承認済＝精算待ち→未精算
+  return ALL_STATUS_KEYS.includes(f) ? f : 'ALL';
+};
 
 export default function History() {
   const [searchParams] = useSearchParams();
@@ -223,14 +236,10 @@ export default function History() {
     CANCELLED:          t('status_cancelled'),
   };
 
-  const initialFilter = searchParams.get('filter') ?? 'ALL';
-  const [statusFilter, setStatusFilter] = useState(
-    ALL_STATUS_KEYS.includes(initialFilter) ? initialFilter : 'ALL'
-  );
+  const [statusFilter, setStatusFilter] = useState(normalizeFilter(searchParams.get('filter') ?? 'ALL'));
   // Re-sync filter when URL changes (e.g. dashboard tile navigation)
   useEffect(() => {
-    const f = searchParams.get('filter') ?? 'ALL';
-    setStatusFilter(ALL_STATUS_KEYS.includes(f) ? f : 'ALL');
+    setStatusFilter(normalizeFilter(searchParams.get('filter') ?? 'ALL'));
   }, [searchParams]);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Application | null>(null);
@@ -311,9 +320,12 @@ export default function History() {
   // settlement is not — it needs the user to fix and resend first).
   const matchesFilter = (a: Application, f: string): boolean => {
     if (f === 'ALL') return true;
-    if (f === 'UNSETTLED')          return a.status === 'APPROVED' || !!a.settlement_returned; // mirrors server UNSETTLED
-    if (f === 'PENDING_SETTLEMENT') return a.status === 'PENDING_SETTLEMENT' && !a.settlement_returned;
-    if (f === 'RETURNED')           return a.status === 'RETURNED' && !a.settlement_returned;
+    if (f === 'UNSETTLED')   return a.status === 'APPROVED' || !!a.settlement_returned; // mirrors server UNSETTLED
+    // 進行中 = awaiting approval in either phase; a returned settlement is NOT
+    // "awaiting approval" (needs the user to fix & resend) → excluded here, lives in 未精算.
+    if (f === 'IN_PROGRESS') return (a.status === 'PENDING_APPROVAL' || a.status === 'PENDING_SETTLEMENT') && !a.settlement_returned;
+    if (f === 'RETURNED')    return a.status === 'RETURNED' && !a.settlement_returned;
+    if (f === 'COMPLETED')   return a.status === 'COMPLETED' || a.status === 'CANCELLED'; // 完了 incl. 取り消し
     return a.status === f;
   };
   const matchesPhase = (a: Application, p: string): boolean => {
@@ -499,6 +511,7 @@ export default function History() {
                 const isActive = statusFilter === s;
                 const label = s === 'ALL' ? (lang === 'en' ? 'All' : 'すべて')
                   : s === 'UNSETTLED' ? (lang === 'en' ? 'Awaiting Settlement' : '未精算')
+                  : s === 'IN_PROGRESS' ? (lang === 'en' ? 'In Progress' : '進行中')
                   : (STATUS_LABEL[s] ?? s);
                 return (
                   <button key={s} onClick={() => setStatusFilter(s)}

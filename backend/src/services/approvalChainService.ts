@@ -19,7 +19,7 @@ export interface ChainContext {
   templateId:     string;
   formData:       Record<string, unknown>;
   patternId?:     string;           // caller-supplied pattern (secondary pattern override)
-  stageFilter?:   SlotType | null;  // filter chain to one stage; null = all
+  stageFilter?:   SlotType | SlotType[] | null;  // filter chain to one/more stages; null = all
 }
 
 interface SlotRow {
@@ -235,14 +235,15 @@ function matchesCondition(rule: ConditionRule, amount: number, departmentId: str
 function buildChain(
   assignments: SlotAssignment[],
   stopSlotId:  string | null,
-  stageFilter: SlotType | null,
+  stageFilter: SlotType | SlotType[] | null,
 ): ResolvedStep[] {
   const steps: ResolvedStep[] = [];
   let order = 1;
+  const allowed = stageFilter == null ? null : (Array.isArray(stageFilter) ? stageFilter : [stageFilter]);
 
   for (const slot of assignments) {
-    // Skip slots that don't match the current stage (RINGI vs SETTLEMENT vs CONFIRM)
-    if (stageFilter && slot.slot_type !== stageFilter) continue;
+    // Skip slots that don't match the requested stage(s) (RINGI / SETTLEMENT / CONFIRM)
+    if (allowed && !allowed.includes(slot.slot_type)) continue;
     // NULL approver_id = admin left this slot empty for this user → silently skip
     if (!slot.approver_id) continue;
 

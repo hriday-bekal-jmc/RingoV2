@@ -3,7 +3,7 @@
 
 import type pg from 'pg';
 import { query } from '../config/db';
-import { getRolePermissions, canRoleApprove } from '../services/rolePermissionsCache';
+import { canRoleApprove } from '../services/rolePermissionsCache';
 
 /**
  * Verify a chosen route_id is legal for {template, department, stage}.
@@ -46,12 +46,14 @@ const actorIsAdmin = (actor: Actor): boolean => Boolean(actor.is_admin);
 
 /**
  * Can the actor READ this application?
- * Allowed:
- *   - applicant themselves
- *   - any user listed in approval_steps as approver_id (assigned approver)
- *   - any user who has acted on the app (acted_by)
- *   - users in same department as applicant + managerial role (departmental visibility)
+ * Allowed (least-privilege — no department-wide visibility):
+ *   - the applicant themselves
+ *   - anyone on the approval route: an assigned approver (approver_id), the
+ *     originally-assigned approver before a proxy swap (original_approver_id),
+ *     or anyone who already acted on it (acted_by)
  *   - ADMIN
+ * A user's role/can_approve capability alone does NOT grant read — you must have
+ * a direct relationship to this specific application.
  */
 export async function assertCanReadApp(
   actor: Actor,
@@ -60,32 +62,20 @@ export async function assertCanReadApp(
 ): Promise<void> {
   if (actorIsAdmin(actor)) return;
 
-  // Departmental visibility is granted by CAPABILITY (role_permissions.can_approve),
-  // not a hardcoded role list — a role toggled "can approve" in the admin
-  // Permissions tab gets same-department read access automatically.
-  const roleMap = await getRolePermissions();
-  const approverRoles = Object.keys(roleMap).filter((r) => roleMap[r].canApprove);
-
   const q = client ? client.query.bind(client) : query;
   const r = await q(
     `SELECT 1
      FROM applications a
      LEFT JOIN approval_steps s ON s.application_id = a.id
-     LEFT JOIN users applicant ON applicant.id = a.applicant_id
-     LEFT JOIN users actor_u ON actor_u.id = $2
      WHERE a.id = $1
        AND (
          a.applicant_id = $2
          OR s.approver_id = $2
+         OR s.original_approver_id = $2
          OR s.acted_by = $2
-         OR (
-           applicant.department_id IS NOT NULL
-           AND applicant.department_id = actor_u.department_id
-           AND (actor_u.is_admin = TRUE OR actor_u.role = ANY($3::text[]))
-         )
        )
      LIMIT 1`,
-    [appId, actor.id, approverRoles],
+    [appId, actor.id],
   );
   if (r.rows.length === 0) throw httpErr(403, 'この申請を閲覧する権限がありません');
 }

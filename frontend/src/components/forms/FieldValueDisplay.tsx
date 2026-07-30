@@ -20,6 +20,8 @@ export interface DisplayField {
   fields?: DisplayField[];
   options?: Array<{ value: string; label_ja?: string; label_en?: string; label?: string }>;
   thousands_sep?: boolean;
+  money?: boolean; // number: currency — show with ¥ prefix
+  unit?: string;   // number: unit suffix (e.g. 人, km)
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -230,7 +232,10 @@ export function FieldValueContent({
   if (field.type === 'number') {
     const n = Number(value);
     if (Number.isFinite(n)) {
-      return <span className="tabular-nums">{field.thousands_sep === false ? String(n) : n.toLocaleString('ja-JP')}</span>;
+      const formatted = field.thousands_sep === false ? String(n) : n.toLocaleString('ja-JP');
+      // money → 40,000円 (suffix); unit → "40,000 人"; plain number otherwise.
+      const display = field.money ? `${formatted}円` : field.unit ? `${formatted} ${field.unit}` : formatted;
+      return <span className="tabular-nums">{display}</span>;
     }
   }
 

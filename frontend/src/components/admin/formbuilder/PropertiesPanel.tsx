@@ -373,6 +373,14 @@ export default function PropertiesPanel({
                   onChange={(v) => onUpdate({ thousands_sep: v ? undefined : false })}
                   label={en ? 'Thousands separators (1,234)' : '3桁区切り（カンマ）'}
                   hint={en ? 'Show commas in read/detail views — for money amounts.' : '詳細・表示画面でカンマ区切り表示（金額向け）。'} />
+                <Toggle checked={field.money ?? false} accent="teal"
+                  onChange={(v) => onUpdate({ money: v || undefined })}
+                  label={en ? 'Currency amount (円)' : '金額（円）'}
+                  hint={en ? 'Comma-format while typing + 円 suffix; shows 40,000円 on detail/approval pages.' : '入力中もカンマ区切り＋円表示。詳細・承認画面でも 40,000円 表示。'} />
+                <Toggle checked={field.auto_number ?? false} accent="teal"
+                  onChange={(v) => onUpdate({ auto_number: v || undefined })}
+                  label={en ? 'Auto row number (1, 2, 3…)' : '連番を自動付与（1, 2, 3…）'}
+                  hint={en ? 'In a repeat group, prefills the row number; stays editable.' : '繰り返し行内で行番号を自動入力。編集も可能。'} />
                 {/* Formula token-stream builder */}
                 {(() => {
                   const numSiblings = siblingFields.filter((f) => f.type === 'number' || f.type === 'allowance_days');
@@ -960,6 +968,10 @@ export default function PropertiesPanel({
                 <Field label={en ? 'Max length' : '最大文字数'}>
                   <input type="number" value={field.validation?.maxlength ?? ''} onChange={(e) => setVal({ maxlength: e.target.value ? Number(e.target.value) : undefined })} className="input text-xs w-28" />
                 </Field>
+                <Toggle checked={field.auto_number ?? false} accent="teal"
+                  onChange={(v) => onUpdate({ auto_number: v || undefined })}
+                  label={en ? 'Auto row number (001, 002…)' : '連番を自動付与（001, 002…）'}
+                  hint={en ? 'In a repeat group, prefills the row number; stays editable.' : '繰り返し行内で行番号を自動入力。編集も可能。'} />
               </Box>
             )}
 

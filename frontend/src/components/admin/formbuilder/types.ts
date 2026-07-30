@@ -126,6 +126,10 @@ export interface FormField {
   unit?: string;
   /** number: show thousands separators (1234567 → 1,234,567) in read views. Default on; set false to disable. */
   thousands_sep?: boolean;
+  /** number: currency — ¥ prefix + live comma formatting while typing + ¥ in read views. */
+  money?: boolean;
+  /** text (in a repeat_group): prefill a zero-padded sequential row number (001, 002…); stays editable. */
+  auto_number?: boolean;
   /** number: designates this field as the headline amount for accounting/settlements page */
   amount_field?: boolean;
   /**

@@ -45,6 +45,8 @@ interface FormField {
   count_field?: string;  // user_picker: auto-set sibling field with array length
   unit?:       string;   // display unit suffix instead of ¥ prefix (e.g. "人" for counts)
   thousands_sep?: boolean; // number: comma separators in read views (default on)
+  money?:      boolean;  // number: currency — ¥ prefix + live comma formatting while typing + ¥ in read view
+  auto_number?: boolean; // text (repeat_group): prefill sequential row number (001, 002…), editable
   col_span?: 'half' | 'full';
   show_mode?:         boolean;  // route_entry: show mode selector per row
   show_copy_return?:  boolean;  // route_entry: show copy-return button (default true)
@@ -168,6 +170,92 @@ function normalizeOptions(
         : (obj.label_ja || obj.label || obj.label_en || obj.value),
     };
   });
+}
+
+// ── MoneyInput ────────────────────────────────────────────────────────────────
+// Currency input: shows a ¥ prefix and formats the integer with thousands commas
+// LIVE while typing (1234567 → 1,234,567), while storing the raw number in the form.
+// Yen is integer-only, so non-digits are stripped. Resyncs when the external value
+// changes (copy-from-ringi / reset). Reused by top-level + repeat-group number cells.
+function MoneyInput({
+  value, onChange, placeholder, disabled,
+}: {
+  value: unknown;
+  onChange: (v: number | '') => void;
+  placeholder?: string;
+  disabled?: boolean;
+}) {
+  const toText = (v: unknown) => {
+    if (v === '' || v == null) return '';
+    const n = Number(v);
+    return Number.isFinite(n) ? n.toLocaleString('en-US') : '';
+  };
+  const [text, setText] = useState(() => toText(value));
+  // Resync when the form pushes a new value (copy/reset) — but not while the user
+  // is mid-edit (compare numerically so "1,000" vs 1000 doesn't fight the caret).
+  const lastNumRef = useRef<number | ''>(value === '' || value == null ? '' : Number(value));
+  useEffect(() => {
+    const incoming = value === '' || value == null ? '' : Number(value);
+    if (incoming === lastNumRef.current) return;
+    lastNumRef.current = incoming;
+    setText(toText(value));
+  }, [value]);
+
+  const handle = (raw: string) => {
+    const digits = raw.replace(/[^0-9]/g, '');
+    const num: number | '' = digits === '' ? '' : Number(digits);
+    lastNumRef.current = num;
+    setText(digits === '' ? '' : num.toLocaleString('en-US'));
+    onChange(num);
+  };
+
+  return (
+    <div className="relative">
+      <input
+        type="text"
+        inputMode="numeric"
+        value={text}
+        onChange={(e) => handle(e.target.value)}
+        placeholder={placeholder}
+        disabled={disabled}
+        className="input pr-8 tabular-nums"
+      />
+      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-warmgray-400 pointer-events-none text-sm">円</span>
+    </div>
+  );
+}
+
+// ── AutoNumberCell ──────────────────────────────────────────────────────────────
+// Repeat-group cell that prefills a sequential row number the FIRST time the row
+// is empty, then stays fully editable. Two modes:
+//   text   (default) → zero-padded string "001, 002…" (editable to letters, e.g. a/b/c)
+//   numeric          → plain number 1, 2, 3… (no leading zeros)
+function AutoNumberCell({
+  value, onChange, rowIndex, placeholder, numeric = false,
+}: {
+  value: unknown;
+  onChange: (v: string | number) => void;
+  rowIndex: number;
+  placeholder?: string;
+  numeric?: boolean;
+}) {
+  const seedText = numeric ? String(rowIndex + 1) : String(rowIndex + 1).padStart(3, '0'); // ponytail: pad width 3 (001)
+  const seeded = useRef(false);
+  useEffect(() => {
+    if (seeded.current) return;
+    seeded.current = true;
+    if (value == null || String(value).trim() === '') onChange(numeric ? rowIndex + 1 : seedText);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <input
+      type={numeric ? 'number' : 'text'}
+      value={String(value ?? '')}
+      onChange={(e) => onChange(numeric ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)}
+      placeholder={placeholder ?? seedText}
+      className="input"
+    />
+  );
 }
 
 export default function StandardInput({
@@ -380,12 +468,23 @@ export default function StandardInput({
       })()}
 
       {field.type === 'number' && !field.computed && (
-        <input
-          type="number"
-          placeholder={field.placeholder}
-          {...register(field.name, numberRules())}
-          className="input"
-        />
+        field.money && setValue ? (
+          <>
+            <input type="hidden" {...register(field.name, numberRules())} />
+            <MoneyInput
+              value={watch ? watch(field.name) : ''}
+              onChange={(v) => setValue(field.name, v, { shouldValidate: !isDraft, shouldDirty: true })}
+              placeholder={field.placeholder}
+            />
+          </>
+        ) : (
+          <input
+            type="number"
+            placeholder={field.placeholder}
+            {...register(field.name, numberRules())}
+            className="input"
+          />
+        )
       )}
 
       {field.type === 'date' && (() => {
@@ -712,11 +811,13 @@ function ComputedNumberDisplay({
   }, [current, isAutoComputed, setValue, field.name]);
 
   const fmtCurrent = field.thousands_sep === false ? String(current) : current.toLocaleString('ja-JP');
+  // money → 40,000円 (suffix); unit → "40,000 人"; else ¥ prefix (legacy default).
+  const display = field.money ? `${fmtCurrent}円` : field.unit ? `${fmtCurrent} ${field.unit}` : `¥${fmtCurrent}`;
   return (
     <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-teal-50/60 border border-teal-200/60">
       <input type="hidden" {...register(field.name, { valueAsNumber: true })} />
       <span className="text-xl font-bold text-teal-700">
-        {field.unit ? `${fmtCurrent} ${field.unit}` : `¥${fmtCurrent}`}
+        {display}
       </span>
       <span className="text-xs text-teal-500 font-medium">{lang === 'en' ? '(auto)' : '（自動計算）'}</span>
     </div>
@@ -1337,13 +1438,17 @@ function RepeatCell({
       </label>
 
       {field.type === 'text' && (
-        <input
-          type="text"
-          value={String(value ?? '')}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={field.placeholder}
-          className="input"
-        />
+        field.auto_number ? (
+          <AutoNumberCell value={value} onChange={onChange} rowIndex={rowIndex} placeholder={field.placeholder} />
+        ) : (
+          <input
+            type="text"
+            value={String(value ?? '')}
+            onChange={(e) => onChange(e.target.value)}
+            placeholder={field.placeholder}
+            className="input"
+          />
+        )
       )}
 
       {field.type === 'textarea' && (
@@ -1357,13 +1462,19 @@ function RepeatCell({
       )}
 
       {field.type === 'number' && (
-        <input
-          type="number"
-          value={value === 0 ? 0 : String(value ?? '')}
-          onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
-          placeholder={field.placeholder}
-          className="input"
-        />
+        field.auto_number ? (
+          <AutoNumberCell value={value} onChange={onChange} rowIndex={rowIndex} placeholder={field.placeholder} numeric />
+        ) : field.money ? (
+          <MoneyInput value={value} onChange={onChange} placeholder={field.placeholder} />
+        ) : (
+          <input
+            type="number"
+            value={value === 0 ? 0 : String(value ?? '')}
+            onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
+            placeholder={field.placeholder}
+            className="input"
+          />
+        )
       )}
 
       {field.type === 'date' && (

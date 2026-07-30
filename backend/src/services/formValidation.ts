@@ -22,6 +22,8 @@ export interface FormField {
   hidden?: boolean;
   formula?: string;
   sum_target?: string;
+  /** user_picker: sibling number field auto-set to the count of picked users (参加人数) */
+  count_field?: string;
   /** marks a field as belonging to a custom entry-renderer form (e.g. transportation) */
   entry_field?: boolean;
   date_diff_from?: string;
@@ -149,6 +151,8 @@ export function applyComputedFormData(schema: FormSchema | null | undefined, dat
   const formulaFields = flatFields.filter(
     (field) => field.type === 'number' && field.formula,
   );
+  // user_picker fields that auto-drive a sibling count field (参加人数 etc.)
+  const countFields = flatFields.filter((field) => !!field.count_field);
 
   // Whitelist: only keep keys that exist in the schema + internal _seed marker.
   // Drops any unknown keys the client sends (prevents JSONB bloat / injection).
@@ -159,7 +163,7 @@ export function applyComputedFormData(schema: FormSchema | null | undefined, dat
     if (allowedKeys.has(key)) sanitised[key] = data[key];
   }
 
-  if (computedTargets.size === 0 && formulaFields.length === 0) return sanitised;
+  if (computedTargets.size === 0 && formulaFields.length === 0 && countFields.length === 0) return sanitised;
 
   const next: Record<string, unknown> = { ...sanitised };
   const totals = new Map<string, number>();
@@ -216,6 +220,20 @@ export function applyComputedFormData(schema: FormSchema | null | undefined, dat
       numValues[dep] = typeof v === 'number' ? v : parseFloat(String(v ?? '0')) || 0;
     }
     next[field.name] = evalFormula(field.formula, numValues);
+  }
+
+  // Recalculate user-picker count fields (参加人数 etc.) — count must always equal
+  // the number of picked participants, even on copy or a direct POST. Picker value
+  // is stored as a JSON-stringified array (fallback: an already-parsed array).
+  for (const field of countFields) {
+    if (!field.count_field) continue;
+    const raw = data[field.name];
+    let len = 0;
+    if (Array.isArray(raw)) len = raw.length;
+    else if (typeof raw === 'string' && raw.trim()) {
+      try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) len = parsed.length; } catch { /* malformed → 0 */ }
+    }
+    next[field.count_field] = len;
   }
 
   return next;

@@ -4,7 +4,7 @@ import { requireAuth } from '../middlewares/authMiddleware';
 import { assertCanReadApp } from '../middlewares/authz';
 import { mutationLimiter } from '../middlewares/rateLimit';
 import { skipStepsThroughApplicant, type ResolvedStep } from '../services/approvalStepService';
-import { resolveChainFromUserSlots, previewChainForUser } from '../services/approvalChainService';
+import { resolveChainFromUserSlots, previewChainForUser, type SlotType } from '../services/approvalChainService';
 import { applyComputedFormData, validateFormData } from '../services/formValidation';
 import { insertOutboxEvent } from '../services/eventOutbox';
 import { deleteFilesForApplication, claimFilesForApplication } from '../services/fileCleanup';
@@ -46,6 +46,15 @@ router.use(requireAuth);
 router.use(mutationLimiter);
 
 type ApprovalStage = 'RINGI' | 'SETTLEMENT';
+
+// CONFIRM (確認) is always the FINAL acknowledgment phase of the workflow:
+//   pattern 1 (ringi-only)        → confirm runs after ringi
+//   pattern 2/3 (has settlement)  → confirm runs after settlement, before accounting
+// So attach CONFIRM to the SETTLEMENT chain always; to RINGI only for pattern 1.
+function stageFilterFor(routeStage: ApprovalStage, patternId: number): SlotType[] {
+  if (routeStage === 'SETTLEMENT') return ['SETTLEMENT', 'CONFIRM'];
+  return patternId === 1 ? ['RINGI', 'CONFIRM'] : ['RINGI'];
+}
 
 // Resolve the headline amount for a form submission.
 // Used to populate settlements.expected_amount / actual_amount so the accounting page sees the total.
@@ -337,15 +346,16 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
     const result = await withTransaction(async (client: pg.PoolClient) => {
       // Lock RETURNED application owned by applicant
       const appRes = await client.query(
-        `SELECT id, template_id FROM applications
-         WHERE id = $1 AND applicant_id = $2 AND status = 'RETURNED' FOR UPDATE`,
+        `SELECT a.id, a.template_id, t.pattern_id FROM applications a
+         JOIN form_templates t ON t.id = a.template_id
+         WHERE a.id = $1 AND a.applicant_id = $2 AND a.status = 'RETURNED' FOR UPDATE OF a`,
         [req.params.id, applicant_id],
       );
       if (appRes.rows.length === 0) {
         throw Object.assign(new Error('差し戻し済み申請が見つかりません'), { status: 404 });
       }
-      const { template_id } = appRes.rows[0] as {
-        template_id: string;
+      const { template_id, pattern_id } = appRes.rows[0] as {
+        template_id: string; pattern_id: number;
       };
       const schemaRes = await client.query(
         `SELECT COALESCE(v.schema_definition, active_v.schema_definition) AS schema_definition
@@ -378,7 +388,7 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
         templateId:     template_id,
         formData:       typeof form_data === 'object' && form_data ? form_data : {},
         patternId:      chosen_pattern_id ?? undefined,
-        stageFilter:    'RINGI',
+        stageFilter:    stageFilterFor('RINGI', pattern_id),
       });
       const routePolicy = skipStepsThroughApplicant(rawSteps, applicant_id);
       const resolvedSteps = routePolicy.steps;
@@ -513,7 +523,7 @@ router.post('/:id/submit', async (req: Request, res: Response): Promise<void> =>
         templateId:    template_id,
         formData:      {},
         patternId:     chosen_pattern_id ?? undefined,
-        stageFilter:   routeStage as 'RINGI' | 'SETTLEMENT',
+        stageFilter:   stageFilterFor(routeStage, draftRow.pattern_id),
       });
       const submitRoutePolicy = skipStepsThroughApplicant(rawSubmitSteps, applicant_id);
       const resolvedSubmitSteps = submitRoutePolicy.steps;
@@ -671,7 +681,7 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
         templateId:    template_id,
         formData:      settlement_data ?? {},
         patternId:     chosen_pattern_id ?? undefined,
-        stageFilter:   'SETTLEMENT',
+        stageFilter:   ['SETTLEMENT', 'CONFIRM'], // CONFIRM is the final phase after settlement
       });
       const settleRoutePolicy = skipStepsThroughApplicant(rawSettleSteps, applicant_id);
       const resolvedSteps = settleRoutePolicy.steps;
@@ -851,7 +861,7 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
         templateId:    template_id,
         formData:      settlement_data ?? {},
         patternId:     chosen_pattern_id ?? undefined,
-        stageFilter:   'SETTLEMENT',
+        stageFilter:   ['SETTLEMENT', 'CONFIRM'], // CONFIRM is the final phase after settlement
       });
       const settleRoutePolicy = skipStepsThroughApplicant(rawResubmitSettleSteps, applicant_id);
       const resolvedSteps = settleRoutePolicy.steps;
@@ -1001,7 +1011,7 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
         templateId:    template_id,
         formData:      form_data ?? {},
         patternId:     chosen_pattern_id ?? undefined,
-        stageFilter:   routeStage as 'RINGI' | 'SETTLEMENT',
+        stageFilter:   stageFilterFor(routeStage, pattern_id),
       });
       const routePolicy = skipStepsThroughApplicant(rawDirectSteps, applicant_id);
       const resolvedSteps = routePolicy.steps;
@@ -1346,7 +1356,8 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
 
     const stepsRes = await query(
       `SELECT s.step_order, s.stage, s.status, s.label, s.action_type,
-              s.comment, s.acted_at, s.approver_id, u.full_name AS approver_name
+              s.comment, s.acted_at, s.approver_id, u.full_name AS approver_name,
+              u.avatar_url AS approver_avatar
        FROM approval_steps s
        LEFT JOIN users u ON s.approver_id = u.id
        WHERE s.application_id = $1

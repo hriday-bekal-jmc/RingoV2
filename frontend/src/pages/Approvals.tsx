@@ -14,9 +14,8 @@ import { useAuth } from '../context/AuthContext';
 import RingoLoader from '../components/common/RingoLoader';
 import AmountPreview, { amountLegend } from '../components/common/AmountPreview';
 import { Sk } from '../components/common/Skeleton';
-import RepeatGroupDisplay from '../components/forms/RepeatGroupDisplay';
 import TransportationDetail from '../components/forms/TransportationDetail';
-import { FieldValueContent, isLongField } from '../components/forms/FieldValueDisplay';
+import DetailFieldGrid from '../components/forms/DetailFieldGrid';
 import UserAvatar from '../components/common/UserAvatar';
 
 // File URLs are same-origin (vite proxy /api in dev, reverse proxy in prod)
@@ -60,106 +59,8 @@ interface Application {
   current_approver_avatar?: string | null;
 }
 
-import StepBar from '../components/common/StepBar';
 import RouteTimeline from '../components/common/RouteTimeline';
-
-// ── Helpers ────────────────────────────────────────────────────────────────────
-
-/** Detect file upload values — works even when schema type isn't set to 'file' */
-function isFileValue(v: unknown): boolean {
-  if (typeof v !== 'string' || !v) return false;
-  return v.split(',').some((s) => s.trim().startsWith('/api/files/'));
-}
-
-function renderFileLinks(val: unknown, attachLabel: string) {
-  return (
-    <div className="flex flex-wrap gap-2 mt-1">
-      {String(val).split(',').filter(Boolean).map((url, i) => (
-        <a key={i} href={url.trim()} target="_blank" rel="noopener noreferrer"
-          className="inline-flex items-center gap-1.5 text-xs text-ringo-600 hover:text-ringo-700 bg-ringo-50/60 border border-ringo-200/60 px-2.5 py-1 rounded-lg font-medium transition-colors">
-          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
-          </svg>
-          {attachLabel} {i + 1}
-        </a>
-      ))}
-    </div>
-  );
-}
-
-// ── Form data viewer ──────────────────────────────────────────────────────────
-function FormDataViewer({ formData, schema, tFn }: {
-  formData: Record<string, unknown>;
-  schema: { fields: FormField[] } | null;
-  tFn: (k: any) => string;
-}) {
-  const fields = schema?.fields ?? [];
-
-  if (fields.length === 0) {
-    return (
-      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
-        {Object.entries(formData).map(([k, v]) => {
-          if (v == null || v === '') return null;
-          // Attempt JSON parse — catches user_picker arrays stored as JSON strings
-          let display: unknown = v;
-          if (typeof v === 'string') {
-            const trimmed = v.trim();
-            if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
-              try { display = JSON.parse(trimmed); } catch { /* keep as string */ }
-            }
-          }
-          const isArray = Array.isArray(display);
-          // If it's an array of objects with a "name" field → user list
-          const isUserList = isArray && (display as any[]).every((x: any) => x && typeof x === 'object' && 'name' in x);
-          const strVal = isUserList ? '' : String(v ?? '');
-          const isLong = isUserList || strVal.length > 40;
-          return (
-            <div key={k} className={isLong ? 'col-span-full' : ''}>
-              <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-0.5">{k}</dt>
-              <dd className="text-sm text-warmgray-800 break-words">
-                {isFileValue(v) ? renderFileLinks(v, tFn('attach_label'))
-                  : isUserList ? (
-                    <div className="flex flex-wrap gap-1.5 mt-0.5">
-                      {(display as any[]).map((u: any, i: number) => (
-                        <span key={i} className="inline-flex items-center gap-1.5 bg-violet-50 border border-violet-200/60 rounded-full px-2.5 py-0.5 text-xs font-medium text-violet-800">
-                          {u.avatar_url
-                            ? <img src={u.avatar_url} alt={u.name} className="w-4 h-4 rounded-full object-cover" />
-                            : <span className="w-4 h-4 rounded-full bg-violet-200 text-violet-700 font-bold text-[9px] flex items-center justify-center">{String(u.name).slice(0,2).toUpperCase()}</span>
-                          }
-                          {u.name}
-                        </span>
-                      ))}
-                    </div>
-                  ) : (strVal || '—')}
-              </dd>
-            </div>
-          );
-        })}
-      </dl>
-    );
-  }
-
-  return (
-    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
-      {fields.map((f) => {
-        const val = formData[f.name];
-        const isLong = isLongField(f, val);
-        return (
-          <div key={f.name} className={isLong ? 'col-span-full' : ''}>
-            <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-0.5">{f.label}</dt>
-            <dd className="text-sm text-warmgray-800 break-words">
-              <FieldValueContent
-                field={f}
-                value={val}
-                renderRepeat={(field, value) => <RepeatGroupDisplay field={field} value={value} compact />}
-              />
-            </dd>
-          </div>
-        );
-      })}
-    </dl>
-  );
-}
+import { motion, AnimatePresence } from 'framer-motion';
 
 // ── Full application detail panel (opened from DetailModal) ──────────────────
 interface AppDetailData {
@@ -189,6 +90,7 @@ interface AppDetailData {
     comment: string | null;
     acted_at: string | null;
     approver_name: string | null;
+    approver_avatar?: string | null;
   }>;
 }
 
@@ -218,6 +120,17 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
   });
 
   const viewApp = { ...app, ...detail } as Application & Partial<AppDetailData>;
+
+  const [showRoute, setShowRoute] = useState(false);
+
+  // Current-stage timeline (drives the slim strip + expandable route view).
+  const stageSteps = (detail?.steps ?? [])
+    .filter((s) => app.current_stage === 'SETTLEMENT' ? s.stage === 'SETTLEMENT' : (s.stage === 'RINGI' || !s.stage))
+    .filter((s) => s.status !== 'CANCELLED')
+    .sort((a, b) => a.step_order - b.step_order)
+    .map((s) => ({ ...s, approver_name: s.approver_name ?? undefined }));
+  const currentStepOrder = stageSteps.find((s) => s.status === 'PENDING')?.step_order;
+  const headlineAmount = app.row_preview?.numbers?.[0]?.value ?? null;
 
   const isConfirmStep = app.current_step_action === 'CONFIRM';
 
@@ -253,7 +166,7 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
       <div className="absolute inset-0 bg-warmgray-900/60 backdrop-blur-sm" onClick={onClose} />
 
       {/* Panel */}
-      <div className="relative glass rounded-none md:rounded-3xl shadow-2xl w-full max-w-3xl max-h-[100dvh] md:max-h-[90vh] flex flex-col animate-scale-in overflow-hidden">
+      <div className="relative glass rounded-none md:rounded-3xl shadow-2xl w-full max-w-5xl max-h-[100dvh] md:max-h-[90vh] flex flex-col animate-scale-in overflow-hidden">
 
         {/* Header */}
         <div className="px-7 pt-7 pb-5 border-b border-white/30 shrink-0">
@@ -291,73 +204,137 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
             </button>
           </div>
 
-          {/* Step progress — route timeline with names (collapses when > 5 steps) */}
-          <div className="mt-4">
-            {detail?.steps && detail.steps.length > 0 ? (() => {
-              const stageSteps = detail.steps
-                .filter((s) => app.current_stage === 'SETTLEMENT' ? s.stage === 'SETTLEMENT' : (s.stage === 'RINGI' || !s.stage))
-                .filter((s) => s.status !== 'CANCELLED')
-                .sort((a, b) => a.step_order - b.step_order)
-                .map((s) => ({ ...s, approver_name: s.approver_name ?? undefined }));
-              const pendingStep = stageSteps.find((s) => s.status === 'PENDING');
-              const currentStepOrder = pendingStep?.step_order;
-              return (
-                <RouteTimeline
-                  steps={stageSteps}
-                  currentStep={currentStepOrder}
-                  accent={app.current_stage === 'SETTLEMENT' ? 'teal' : 'ringo'}
-                />
-              );
-            })() : (
-              <StepBar current={Number(app.current_step)} total={Number(app.total_steps)} />
-            )}
-            {app.current_step_label && (
-              <p className="text-[11px] text-warmgray-400 mt-2">{t('approvals_current_lbl')}: {app.current_step_label}</p>
+          {/* Decision summary — amount + current step + a compact approver strip
+              (avatars + names), always visible so the approver decides without
+              scrolling. Full banded route is one tap away. */}
+          <div className="mt-4 space-y-2.5">
+            <div className="flex items-center gap-3 flex-wrap">
+              {headlineAmount != null && (
+                <span className="inline-flex items-baseline gap-1.5 px-3 py-1.5 rounded-xl bg-warmgray-800 text-white shrink-0">
+                  <span className="text-[10px] font-semibold uppercase tracking-widest opacity-70">{lang === 'en' ? 'Amount' : '金額'}</span>
+                  <span className="text-base font-bold tabular-nums">{headlineAmount.toLocaleString('ja-JP')}円</span>
+                </span>
+              )}
+              {app.current_step_label && (
+                <span className="text-[11px] text-warmgray-500 font-medium truncate">
+                  {app.current_step_label} ・ {Number(app.current_step)}/{Number(app.total_steps)}
+                </span>
+              )}
+              {stageSteps.length > 0 && (
+                <button
+                  onClick={() => setShowRoute((v) => !v)}
+                  className="ml-auto shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-ringo-500 hover:text-ringo-600 transition-colors"
+                >
+                  {lang === 'en' ? 'Route' : '承認ルート'}
+                  <svg className={`w-3 h-3 transition-transform ${showRoute ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                  </svg>
+                </button>
+              )}
+            </div>
+
+            {/* Route — collapsed shows the FULL route compactly (avatars + names);
+                expanded swaps to the detailed centered timeline. The wrapper animates
+                its height smoothly (framer `layout`); the two views crossfade. */}
+            {stageSteps.length > 0 && (
+              <AnimatePresence mode="wait" initial={false}>
+                {showRoute ? (
+                  <motion.div
+                    key="route-full"
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ height: { duration: 0.26, ease: [0.4, 0, 0.2, 1] }, opacity: { duration: 0.18 } }}
+                    style={{ overflow: 'hidden' }}
+                  >
+                    <div className="pt-1">
+                      <RouteTimeline
+                        steps={stageSteps}
+                        currentStep={currentStepOrder}
+                        accent={app.current_stage === 'SETTLEMENT' ? 'teal' : 'ringo'}
+                        autoCenter
+                      />
+                    </div>
+                  </motion.div>
+                ) : (
+                  <motion.div
+                    key="route-compact"
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ height: { duration: 0.26, ease: [0.4, 0, 0.2, 1] }, opacity: { duration: 0.18 } }}
+                    style={{ overflow: 'hidden' }}
+                  >
+                    <div className="flex items-center gap-1 overflow-x-auto pb-1 scrollbar-none">
+                      {stageSteps.map((s, i) => {
+                        const isCurrent = s.step_order === currentStepOrder;
+                        const isDone = s.status === 'APPROVED';
+                        const name = s.approver_name ?? s.label;
+                        return (
+                          <div key={s.step_order} className="flex items-center gap-1 shrink-0">
+                            {i > 0 && <span className={`w-4 h-px shrink-0 ${isDone || isCurrent ? 'bg-emerald-300' : 'bg-warmgray-200'}`} />}
+                            <div className="flex flex-col items-center gap-0.5 w-[54px]" title={name}>
+                              <UserAvatar
+                                name={name}
+                                avatarUrl={s.approver_avatar ?? undefined}
+                                size={7}
+                                ring={isCurrent ? 'ring-2 ring-ringo-500' : isDone ? 'ring-2 ring-emerald-400/70' : 'ring-1 ring-white/70'}
+                                className={isDone ? 'opacity-70' : ''}
+                              />
+                              <span className={`text-[9px] leading-tight text-center truncate w-full ${isCurrent ? 'text-ringo-600 font-bold' : 'text-warmgray-500 font-medium'}`}>
+                                {name}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
             )}
           </div>
         </div>
 
         {/* Body — scrollable */}
         <div className="flex-1 overflow-y-auto overflow-x-hidden">
-          <div className="px-7 py-5 space-y-6">
+          <div className="px-4 sm:px-6 py-4 space-y-4">
 
             {isDetailLoading && <RingoLoader.Block label={t('loading')} />}
             {isDetailError && (
               <div className="text-sm text-ringo-500 text-center py-8">{t('approvals_error_msg')}</div>
             )}
 
-            {/* Settlement stage badge */}
-            {app.current_stage === 'SETTLEMENT' && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-teal-50/80 border border-teal-200/60 text-teal-700 text-xs font-semibold">
-                <span>💴</span>
-                {t('approvals_settle_phase')}
-              </div>
-            )}
-
-            {/* Settlement data (if SETTLEMENT stage) */}
+            {/* 精算内容 — white card block (settlement stage) */}
             {!isDetailLoading && !isDetailError && app.current_stage === 'SETTLEMENT' && viewApp.settlement_data && (
-              <div>
-                <p className="section-title mb-4">{t('approvals_settle_content')}</p>
-                <FormDataViewer formData={viewApp.settlement_data} schema={viewApp.settlement_schema ?? null} tFn={t} />
+              <div className="card !p-4 sm:!p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <span className="text-base">💴</span>
+                  <p className="section-title mb-0 text-teal-600">{t('approvals_settle_content')}</p>
+                </div>
+                <DetailFieldGrid schemaFields={viewApp.settlement_schema?.fields} data={viewApp.settlement_data} settlement dense />
               </div>
             )}
 
-            {/* Original RINGI content */}
+            {/* 元の稟議内容 — separate white card block, clear division from 精算 */}
             {!isDetailLoading && !isDetailError && viewApp.form_data && (
-            <div>
-              <p className="section-title mb-4">
-                {app.current_stage === 'SETTLEMENT' ? t('approvals_original') : t('approvals_content')}
-              </p>
-              {(viewApp as AppDetailData).component_type === 'transportation' ? (
-                <TransportationDetail
-                  formData={viewApp.form_data as Record<string, unknown>}
-                  dailyAllowanceRate={(viewApp as AppDetailData).applicant_daily_rate}
-                  schema={(viewApp as AppDetailData).schema_definition ?? undefined}
-                />
-              ) : (
-                <FormDataViewer formData={viewApp.form_data} schema={viewApp.schema_definition ?? null} tFn={t} />
-              )}
-            </div>
+              <div className="card !p-4 sm:!p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <div className="w-1 h-4 rounded-full bg-gradient-to-b from-ringo-400 to-ringo-600" />
+                  <p className="section-title mb-0">
+                    {app.current_stage === 'SETTLEMENT' ? t('approvals_original') : t('approvals_content')}
+                  </p>
+                </div>
+                {(viewApp as AppDetailData).component_type === 'transportation' ? (
+                  <TransportationDetail
+                    formData={viewApp.form_data as Record<string, unknown>}
+                    dailyAllowanceRate={(viewApp as AppDetailData).applicant_daily_rate}
+                    schema={(viewApp as AppDetailData).schema_definition ?? undefined}
+                  />
+                ) : (
+                  <DetailFieldGrid schemaFields={viewApp.schema_definition?.fields} data={viewApp.form_data} dense />
+                )}
+              </div>
             )}
           </div>
         </div>
