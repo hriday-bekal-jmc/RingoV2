@@ -333,9 +333,10 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
 
   useEffect(() => { inputRef.current?.focus(); }, []);
 
-  const { data, isFetching } = useQuery<{ items: Array<{ id: string; application_number: string | null; template_name: string; template_title_en?: string | null; template_code?: string; status: string; created_at: string; row_preview?: { text?: { value: string } | null } | null }> }>({
+  const { data, isFetching } = useQuery<{ items: Array<{ id: string; application_number: string | null; template_name: string; template_title_en?: string | null; template_code?: string; status: string; created_at: string; archived_at?: string | null; row_preview?: { text?: { value: string } | null } | null }> }>({
     queryKey: ['search', debouncedQ],
-    queryFn: async () => (await apiClient.get(`/applications?q=${encodeURIComponent(debouncedQ)}&limit=30`)).data,
+    // include archived so they're findable, then grouped separately below
+    queryFn: async () => (await apiClient.get(`/applications?q=${encodeURIComponent(debouncedQ)}&archived=include&limit=30`)).data,
     enabled: debouncedQ.length >= 2,
     staleTime: 30_000,
     placeholderData: (prev) => prev,
@@ -395,7 +396,36 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
 
   const allResults = data?.items ?? [];
   const results = statusFilter ? allResults.filter(a => a.status === statusFilter) : allResults;
+  // Archived apps are still findable via search but listed under their own group.
+  const activeResults   = results.filter(a => !a.archived_at);
+  const archivedResults = results.filter(a => a.archived_at);
   const showEmpty = debouncedQ.length >= 2 && !isFetching && results.length === 0 && templateMatches.length === 0;
+
+  const renderAppRow = (app: typeof results[number], i: number, archived = false) => (
+    <li key={app.id} className="animate-fade-up" style={{ animationDelay: `${Math.min(i, 8) * 20}ms` }}>
+      <button
+        className="w-full flex items-center gap-3 px-5 py-3.5 hover:bg-white/40 transition-colors text-left"
+        onClick={() => { onClose(); navigate(`/applications/${app.id}`); }}
+      >
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <p className={`text-sm font-semibold truncate ${archived ? 'text-warmgray-500' : 'text-warmgray-800'}`}>
+              {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
+            </p>
+            <span className={STATUS_CLS[app.status] ?? 'badge-draft'}>{STATUS_LABEL[app.status] ?? app.status.replace(/_/g, ' ')}</span>
+            {archived && <span className="badge-draft text-[10px]">{lang === 'en' ? 'Archived' : 'アーカイブ'}</span>}
+          </div>
+          {app.row_preview?.text && (
+            <p className="text-[11px] text-warmgray-500 truncate mt-0.5">{app.row_preview.text.value}</p>
+          )}
+          <p className="text-[11px] text-warmgray-400 font-mono mt-0.5">
+            {app.application_number ?? '—'} · {new Date(app.created_at).toLocaleDateString(dateLocale)}
+          </p>
+        </div>
+        <svg className="w-3.5 h-3.5 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"/></svg>
+      </button>
+    </li>
+  );
 
   const handleFilterChip = (key: string) => {
     if (statusFilter === key) { setStatusFilter(null); return; }
@@ -487,36 +517,22 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
                 </div>
               )}
 
-              {results.length > 0 && (
+              {activeResults.length > 0 && (
                 <div className="pt-2 pb-1">
-                  {templateMatches.length > 0 && (
+                  {(templateMatches.length > 0 || archivedResults.length > 0) && (
                     <p className="section-title mb-0 px-5 pt-2">{lang === 'en' ? 'Application history' : '申請履歴'}</p>
                   )}
                   <ul className="divide-y divide-white/30">
-                    {results.map((app, i) => (
-                      <li key={app.id} className="animate-fade-up" style={{ animationDelay: `${Math.min(i, 8) * 20}ms` }}>
-                        <button
-                          className="w-full flex items-center gap-3 px-5 py-3.5 hover:bg-white/40 transition-colors text-left"
-                          onClick={() => { onClose(); navigate(`/applications/${app.id}`); }}
-                        >
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <p className="text-sm font-semibold text-warmgray-800 truncate">
-                                {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
-                              </p>
-                              <span className={STATUS_CLS[app.status] ?? 'badge-draft'}>{STATUS_LABEL[app.status] ?? app.status.replace(/_/g, ' ')}</span>
-                            </div>
-                            {app.row_preview?.text && (
-                              <p className="text-[11px] text-warmgray-500 truncate mt-0.5">{app.row_preview.text.value}</p>
-                            )}
-                            <p className="text-[11px] text-warmgray-400 font-mono mt-0.5">
-                              {app.application_number ?? '—'} · {new Date(app.created_at).toLocaleDateString(dateLocale)}
-                            </p>
-                          </div>
-                          <svg className="w-3.5 h-3.5 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3"/></svg>
-                        </button>
-                      </li>
-                    ))}
+                    {activeResults.map((app, i) => renderAppRow(app, i))}
+                  </ul>
+                </div>
+              )}
+
+              {archivedResults.length > 0 && (
+                <div className="pt-2 pb-1">
+                  <p className="section-title mb-0 px-5 pt-2">{lang === 'en' ? 'Archived' : 'アーカイブ'}</p>
+                  <ul className="divide-y divide-white/30">
+                    {archivedResults.map((app, i) => renderAppRow(app, i, true))}
                   </ul>
                 </div>
               )}

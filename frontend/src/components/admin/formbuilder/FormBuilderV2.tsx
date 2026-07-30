@@ -280,11 +280,28 @@ export default function FormBuilderV2({
   // ── Selection-aware ops (work on the selected field, child or top) ──
   const updateSelected = (patch: Partial<FormField>) => {
     if (selTopIndex < 0) return;
-    if (editingChild) {
-      setChildren(selTopIndex, (selTopField!.fields ?? []).map((c, j) => (j === selectedChild ? { ...c, ...patch } : c)));
-    } else {
-      patchTop(selTopIndex, patch);
-    }
+    // amount_field is the single "headline / accounting" value per schema — when
+    // it's turned on for the selected field, clear it from every other field
+    // (top-level + children) so only one is ever set. Single pass so the patch
+    // and the clearing apply atomically.
+    const clearOthers = patch.amount_field === true;
+    setCurrentFields(currentFields.map((f, i) => {
+      const isSelTop = i === selTopIndex;
+      let nf: FormField = f;
+      if (isSelTop && !editingChild)      nf = { ...f, ...patch };
+      else if (isSelTop && editingChild)  nf = { ...f, fields: (f.fields ?? []).map((c, j) => (j === selectedChild ? { ...c, ...patch } : c)) };
+      if (clearOthers) {
+        const selfTopIsHeadline = isSelTop && !editingChild;
+        if (!selfTopIsHeadline && nf.amount_field) nf = { ...nf, amount_field: undefined };
+        if (nf.fields) {
+          nf = { ...nf, fields: nf.fields.map((c, j) => {
+            const selfChildIsHeadline = isSelTop && editingChild && j === selectedChild;
+            return (!selfChildIsHeadline && c.amount_field) ? { ...c, amount_field: undefined } : c;
+          }) };
+        }
+      }
+      return nf;
+    }));
   };
   const removeSelected = () => {
     if (selTopIndex < 0) return;

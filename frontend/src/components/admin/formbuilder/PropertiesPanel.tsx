@@ -1147,8 +1147,26 @@ export default function PropertiesPanel({
                   </select>
                 </Field>
                 {isNumber && (
-                  <Toggle checked={field.amount_field ?? false} accent="emerald" onChange={(v) => onUpdate({ amount_field: v || undefined })}
-                    label={en ? 'Use as accounting amount' : '精算金額として使用'} hint={en ? 'Marks this as the headline amount on the accounting/settlements page.' : '会計・精算ページの金額として使用。'} />
+                  <Toggle
+                    checked={field.amount_field ?? false}
+                    accent="emerald"
+                    onChange={(v) => {
+                      if (v) {
+                        // Single headline per phase — warn before stealing it from another field.
+                        const existing = siblingFields.find((f) => f.name !== field.name && f.amount_field);
+                        if (existing && !window.confirm(en
+                          ? `"${existing.label}" is already the headline value for this phase. Replace it with "${field.label}"?`
+                          : `このフェーズの代表値は既に「${existing.label}」です。「${field.label}」に置き換えますか？`)) {
+                          return; // cancel — keep the current headline
+                        }
+                      }
+                      onUpdate({ amount_field: v || undefined });
+                    }}
+                    label={en ? 'Headline value (approval + accounting)' : '代表値（承認画面・会計）'}
+                    hint={en
+                      ? 'The single value shown on the approval page + accounting/settlements. One field per phase — turning it on here replaces any other.'
+                      : '承認画面と会計・精算ページに表示する代表値。フェーズごとに1項目のみ（他項目に設定すると置き換わります）。'}
+                  />
                 )}
                 {curRole === 'amount' && isNumber && otherSchemaFields.filter((x) => x.type === 'number').length > 0 && (
                   <Field label={en ? 'Compare with' : '比較対象'} hint={en ? 'Highlights the row amber when this value differs from the matching field in the other phase.' : '他フェーズの該当項目と値が異なると行が黄色で強調。'}>

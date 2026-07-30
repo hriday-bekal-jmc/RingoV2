@@ -409,6 +409,9 @@ router.delete('/form-templates/:id/versions/:vid', async (req: Request, res: Res
       if (v.rows[0].is_active) {
         throw Object.assign(new Error('有効なバージョンは削除できません'), { status: 409 });
       }
+      // Any application that still EXISTS (active or archived) pins this version's
+      // schema, so it blocks deletion. To free a version, HARD-DELETE its apps
+      // (removes the row); archiving only hides them from active queries.
       const refs = await client.query(
         `SELECT COUNT(*)::int AS n FROM applications WHERE template_version_id = $1`,
         [req.params.vid],

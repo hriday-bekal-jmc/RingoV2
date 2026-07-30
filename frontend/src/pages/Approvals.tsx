@@ -16,6 +16,7 @@ import AmountPreview, { amountLegend } from '../components/common/AmountPreview'
 import { Sk } from '../components/common/Skeleton';
 import TransportationDetail from '../components/forms/TransportationDetail';
 import DetailFieldGrid from '../components/forms/DetailFieldGrid';
+import { flattenFieldGroups } from '../components/forms/fieldLayout';
 import UserAvatar from '../components/common/UserAvatar';
 
 // File URLs are same-origin (vite proxy /api in dev, reverse proxy in prod)
@@ -130,7 +131,32 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
     .sort((a, b) => a.step_order - b.step_order)
     .map((s) => ({ ...s, approver_name: s.approver_name ?? undefined }));
   const currentStepOrder = stageSteps.find((s) => s.status === 'PENDING')?.step_order;
-  const headlineAmount = app.row_preview?.numbers?.[0]?.value ?? null;
+
+  // Headline value shown on the approval page = the admin-chosen amount_field of
+  // the CURRENT phase's schema, read from that phase's data (ringi→form_data,
+  // settlement→settlement_data). Falls back to the list row-preview amount only
+  // until the detail (schema) loads.
+  const isSettleStage = app.current_stage === 'SETTLEMENT';
+  const phaseSchema = isSettleStage ? viewApp.settlement_schema : viewApp.schema_definition;
+  const phaseData: Record<string, unknown> = (isSettleStage ? viewApp.settlement_data : viewApp.form_data) ?? {};
+  const headlineField = flattenFieldGroups(phaseSchema?.fields ?? []).find((f: any) => f.amount_field) as
+    | { name: string; label?: string; label_en?: string; money?: boolean; unit?: string } | undefined;
+  let headlineLabel: string | null = null;
+  let headlineText:  string | null = null;
+  if (headlineField) {
+    const raw = phaseData[headlineField.name];
+    const n = raw == null || raw === '' ? NaN : Number(raw);
+    if (Number.isFinite(n)) {
+      headlineLabel = (lang === 'en' ? (headlineField.label_en || headlineField.label) : headlineField.label) || (lang === 'en' ? 'Amount' : '金額');
+      headlineText = headlineField.money ? `${n.toLocaleString('ja-JP')}円`
+        : headlineField.unit ? `${n.toLocaleString('ja-JP')} ${headlineField.unit}`
+        : n.toLocaleString('ja-JP');
+    }
+  } else if (app.row_preview?.numbers?.[0]?.value != null) {
+    // pre-detail fallback (list preview)
+    headlineLabel = lang === 'en' ? 'Amount' : '金額';
+    headlineText = `${app.row_preview.numbers[0].value.toLocaleString('ja-JP')}円`;
+  }
 
   const isConfirmStep = app.current_step_action === 'CONFIRM';
 
@@ -209,10 +235,10 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
               scrolling. Full banded route is one tap away. */}
           <div className="mt-4 space-y-2.5">
             <div className="flex items-center gap-3 flex-wrap">
-              {headlineAmount != null && (
+              {headlineText != null && (
                 <span className="inline-flex items-baseline gap-1.5 px-3 py-1.5 rounded-xl bg-warmgray-800 text-white shrink-0">
-                  <span className="text-[10px] font-semibold uppercase tracking-widest opacity-70">{lang === 'en' ? 'Amount' : '金額'}</span>
-                  <span className="text-base font-bold tabular-nums">{headlineAmount.toLocaleString('ja-JP')}円</span>
+                  <span className="text-[10px] font-semibold uppercase tracking-widest opacity-70">{headlineLabel}</span>
+                  <span className="text-base font-bold tabular-nums">{headlineText}</span>
                 </span>
               )}
               {app.current_step_label && (
