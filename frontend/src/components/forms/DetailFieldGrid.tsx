@@ -63,29 +63,22 @@ export default function DetailFieldGrid({
     return <p className="text-xs text-warmgray-300">—</p>;
   }
 
-  // ── Dense: compact 2-col rows with hairline dividers (no white boxes) ──────
-  // Short fields → inline "LABEL … value" rows, 2 per line on wide screens.
-  // Long fields (textarea / repeat_group / user lists) → full width, stacked.
+  // ── Dense: same white-box field style as the detail page (label above value,
+  // each value in its own contained box), but forced to a 2-column grid so the
+  // approval modal stays compact. Long fields (textarea / repeat_group / user
+  // lists) span the full width. Clear separation + document readability.
   if (dense) {
     return (
-      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-8">
+      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3">
         {fields.map((f: any) => {
           const val = record[f.name];
           const long = isLongField(f, val);
-          if (long) {
-            return (
-              <div key={f.name} className="col-span-1 sm:col-span-2 py-2 border-b border-warmgray-100/70 last:border-0">
-                <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">{fieldLabel(f, lang)}</dt>
-                <dd className="text-sm text-warmgray-800 break-words">
-                  <FieldValueContent field={f} value={val} renderRepeat={(field, value) => <RepeatGroupDisplay field={field} value={value} />} />
-                </dd>
-              </div>
-            );
-          }
           return (
-            <div key={f.name} className="flex items-baseline justify-between gap-3 py-2 border-b border-warmgray-100/70 min-w-0">
-              <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 shrink-0">{fieldLabel(f, lang)}</dt>
-              <dd className={`text-sm text-right break-words min-w-0 tabular-nums ${settlement && f.computed ? 'font-bold text-teal-700' : 'font-medium text-warmgray-800'}`}>
+            <div key={f.name} className={long ? 'sm:col-span-2' : ''}>
+              <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">{fieldLabel(f, lang)}</dt>
+              <dd className={`text-sm font-medium text-warmgray-800 bg-white/60 border border-white/80 px-3.5 py-2.5 rounded-xl break-words min-h-[42px] ${
+                settlement && f.computed ? 'border-teal-200/60 bg-teal-50/40 text-teal-800 font-bold' : ''
+              }`}>
                 <FieldValueContent field={f} value={val} renderRepeat={(field, value) => <RepeatGroupDisplay field={field} value={value} />} />
               </dd>
             </div>
