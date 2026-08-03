@@ -7,7 +7,7 @@ import { SUPER_ADMIN_EMAILS } from '../../config/env';
 import { invalidateAdminReferenceCache } from '../../services/adminReferenceCache';
 import { validateBody } from '../../middlewares/validate';
 import { isValidGChatWebhook } from '../../services/gchatService';
-import { invalidateChainPreviews } from '../applicationRoutes';
+import { invalidateUserChainPreviews, emitRouteChangedOutbox } from '../applicationRoutes';
 import {
   createUserSchema, type CreateUserBody,
   updateUserSchema, type UpdateUserBody,
@@ -388,14 +388,17 @@ router.get('/users/:id/approval-slots', async (req: Request, res: Response): Pro
 router.put('/users/:id/approval-slots', validateBody(upsertUserSlotsSchema), async (req: Request, res: Response): Promise<void> => {
   const { slots } = req.body as UpsertUserSlotsBody;
   try {
-    await query(
-      `INSERT INTO user_approval_slots (user_id, slot_id, approver_id, updated_by)
-       SELECT $1, unnest($2::uuid[]), unnest($3::uuid[]), $4
-       ON CONFLICT (user_id, slot_id) DO UPDATE
-         SET approver_id = EXCLUDED.approver_id, updated_by = EXCLUDED.updated_by`,
-      [req.params.id, slots.map(s => s.slot_id), slots.map(s => s.approver_id), req.user!.id],
-    );
-    void invalidateChainPreviews(String(req.params.id));
+    await withTransaction(async (client) => {
+      await client.query(
+        `INSERT INTO user_approval_slots (user_id, slot_id, approver_id, updated_by)
+         SELECT $1, unnest($2::uuid[]), unnest($3::uuid[]), $4
+         ON CONFLICT (user_id, slot_id) DO UPDATE
+           SET approver_id = EXCLUDED.approver_id, updated_by = EXCLUDED.updated_by`,
+        [req.params.id, slots.map(s => s.slot_id), slots.map(s => s.approver_id), req.user!.id],
+      );
+      await emitRouteChangedOutbox(client, [String(req.params.id)]); // durable, in-tx
+    });
+    void invalidateUserChainPreviews(String(req.params.id));
     res.json({ message: 'スロットを更新しました' });
   } catch (err) {
     console.error('[admin] user approval-slots upsert failed:', err);
@@ -406,16 +409,21 @@ router.put('/users/:id/approval-slots', validateBody(upsertUserSlotsSchema), asy
 router.post('/users/:id/approval-slots/copy-from', validateBody(copyFromUserSchema), async (req: Request, res: Response): Promise<void> => {
   const { source_user_id, force } = req.body as CopyFromUserBody;
   try {
-    const r = await query(
-      `INSERT INTO user_approval_slots (user_id, slot_id, approver_id, updated_by)
-       SELECT $1, slot_id, approver_id, $3
-       FROM user_approval_slots
-       WHERE user_id = $2 AND approver_id IS NOT NULL
-       ON CONFLICT (user_id, slot_id) DO ${force ? 'UPDATE SET approver_id = EXCLUDED.approver_id, updated_by = EXCLUDED.updated_by' : 'NOTHING'}`,
-      [req.params.id, source_user_id, req.user!.id],
-    );
-    void invalidateChainPreviews(String(req.params.id));
-    res.json({ copied: r.rowCount ?? 0 });
+    let copied = 0;
+    await withTransaction(async (client) => {
+      const r = await client.query(
+        `INSERT INTO user_approval_slots (user_id, slot_id, approver_id, updated_by)
+         SELECT $1, slot_id, approver_id, $3
+         FROM user_approval_slots
+         WHERE user_id = $2 AND approver_id IS NOT NULL
+         ON CONFLICT (user_id, slot_id) DO ${force ? 'UPDATE SET approver_id = EXCLUDED.approver_id, updated_by = EXCLUDED.updated_by' : 'NOTHING'}`,
+        [req.params.id, source_user_id, req.user!.id],
+      );
+      copied = r.rowCount ?? 0;
+      await emitRouteChangedOutbox(client, [String(req.params.id)]);
+    });
+    void invalidateUserChainPreviews(String(req.params.id));
+    res.json({ copied });
   } catch (err) {
     console.error('[admin] copy-from-user slots failed:', err);
     res.status(500).json({ error: 'スロットのコピーに失敗しました' });

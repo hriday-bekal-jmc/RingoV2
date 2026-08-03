@@ -33,6 +33,7 @@ interface RoutePreview {
   routes: ApprovalRoute[];
   all_patterns: { id: string; name: string; is_default: boolean }[];
   department_has_route: boolean;
+  unassigned_slots?: { slot_code: string; label: string; slot_type: string }[];
 }
 
 // RoutePreviewCard and ChevronRight replaced by RouteTimeline component
@@ -244,15 +245,39 @@ export default function NewApplication() {
                   </div>
                 )}
 
-                {selectedRoute && (
+                {selectedRoute && selectedRoute.steps.length > 0 && (
                   <div className="bg-white/40 backdrop-blur-sm rounded-xl border border-white/60 p-4 overflow-x-auto">
                     <RouteTimeline
                       steps={selectedRoute.steps}
                       originLabel={t('route_applicant_node')}
                       doneLabel={t('route_done_node')}
-                      emptyMessage={t('route_no_steps')}
                       accent={template.pattern_id === 2 ? 'teal' : 'ringo'}
                     />
+                  </div>
+                )}
+
+                {/* Empty route → say EXACTLY which slots need an approver for this
+                    user, so the admin fills those specific ones (not a guess). */}
+                {selectedRoute && selectedRoute.steps.length === 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-800 space-y-1.5">
+                    <p className="font-semibold">{t('route_no_steps')}</p>
+                    {(routePreview?.unassigned_slots?.length ?? 0) > 0 && (
+                      <div className="text-xs text-amber-700">
+                        <span className="font-semibold">{lang === 'ja' ? '承認者が未設定のスロット：' : 'Slots with no approver:'}</span>
+                        <div className="mt-1 flex flex-wrap gap-1.5">
+                          {routePreview!.unassigned_slots!.map((s) => (
+                            <span key={s.slot_code} className="inline-flex items-center px-2 py-0.5 rounded-full bg-white border border-amber-200 font-medium">
+                              {s.label}
+                            </span>
+                          ))}
+                        </div>
+                        <p className="mt-1.5 text-[11px] text-amber-600">
+                          {lang === 'ja'
+                            ? '管理 › メンバー › 該当ユーザーのルート設定で、上記スロットに承認者を割り当ててください。'
+                            : 'Assign approvers to the slots above in Admin › Members › this user’s route settings.'}
+                        </p>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

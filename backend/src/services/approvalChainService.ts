@@ -65,10 +65,20 @@ export async function previewChainForUser(
   pattern_name: string;
   pattern_id:   string;
   all_patterns: Array<{ id: string; name: string; is_default: boolean }>;
+  // Active slots for the resolved pattern that have NO approver for this applicant
+  // (neither personal nor dept). Drives the actionable "assign these slots" message
+  // instead of a blank "contact admin" — tells the admin exactly what's missing.
+  unassigned_slots: Array<{ slot_code: string; label: string; slot_type: SlotType }>;
 }> {
-  const roleRes = await client.query(`SELECT role FROM users WHERE id = $1`, [applicantId]);
-  const applicantRole = (roleRes.rows[0] as { role: string } | undefined)?.role ?? null;
-  const ctx: ChainContext = { applicantId, departmentId: null, applicantRole, templateId, formData: {}, patternId };
+  const roleRes = await client.query(`SELECT role, department_id FROM users WHERE id = $1`, [applicantId]);
+  const roleRow = roleRes.rows[0] as { role: string; department_id: string | null } | undefined;
+  const applicantRole = roleRow?.role ?? null;
+  // Use the applicant's real department so the dept-level slot fallback applies —
+  // otherwise users whose approvers come from dept_approval_slots (not personal
+  // user_approval_slots) get an empty preview, while submission (which passes the
+  // dept) would resolve fine. Preview must match submission.
+  const departmentId = roleRow?.department_id ?? null;
+  const ctx: ChainContext = { applicantId, departmentId, applicantRole, templateId, formData: {}, patternId };
   const resolvedPatternId = await resolvePatternId(client, ctx);
 
   const [patternRes, allPatternsRes, activeSlots] = await Promise.all([
@@ -84,7 +94,13 @@ export async function previewChainForUser(
     loadPatternSlots(client, resolvedPatternId),
   ]);
 
-  const assignments = await loadUserSlotAssignments(client, applicantId, activeSlots, null);
+  const assignments = await loadUserSlotAssignments(client, applicantId, activeSlots, departmentId);
+
+  // Slots the pattern needs but this applicant has no approver for → surfaced so
+  // the admin can fill exactly those instead of guessing which of the 18 to set.
+  const unassigned_slots = assignments
+    .filter((a) => !a.approver_id)
+    .map((a) => ({ slot_code: a.slot_code, label: a.label_ja, slot_type: a.slot_type }));
 
   // Preview shows full chain (no stage filter, no conditions) so user sees all approvers
   const steps = buildChain(assignments, null, null);
@@ -111,6 +127,7 @@ export async function previewChainForUser(
     pattern_name: (patternRes.rows[0] as { name: string } | undefined)?.name ?? '',
     pattern_id:   resolvedPatternId,
     all_patterns: allPatternsRes.rows as Array<{ id: string; name: string; is_default: boolean }>,
+    unassigned_slots,
   };
 }
 

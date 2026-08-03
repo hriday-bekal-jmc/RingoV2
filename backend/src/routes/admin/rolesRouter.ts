@@ -36,13 +36,34 @@ router.get('/roles', async (_req: Request, res: Response): Promise<void> => {
     const result = await query(
       `SELECT code, label_ja, label_en, is_system,
               (SELECT COUNT(*)::int FROM users WHERE role = roles.code) AS user_count
-       FROM roles ORDER BY is_system DESC, created_at ASC`,
+       FROM roles ORDER BY sort_order NULLS LAST, created_at ASC`,
     );
     void setJsonCache(cacheKey, result.rows, ADMIN_REF_CACHE_TTL_SEC);
     res.json(result.rows);
   } catch (err) {
     console.error('[admin] roles list failed:', err);
     res.status(500).json({ error: 'ロール一覧の取得に失敗しました' });
+  }
+});
+
+// PUT /roles/reorder — persist a new manual order (codes in desired order).
+router.put('/roles/reorder', async (req: Request, res: Response): Promise<void> => {
+  const codes = (req.body as { codes?: unknown }).codes;
+  if (!Array.isArray(codes) || codes.some((x) => typeof x !== 'string')) {
+    res.status(400).json({ error: 'codes (string[]) required' }); return;
+  }
+  try {
+    await query(
+      `UPDATE roles r SET sort_order = t.ord
+       FROM unnest($1::text[]) WITH ORDINALITY AS t(code, ord)
+       WHERE t.code = r.code`,
+      [codes],
+    );
+    void invalidateAdminReferenceCache('roles');
+    res.json({ message: '並び順を更新しました' });
+  } catch (err) {
+    console.error('[admin] role reorder failed:', err);
+    res.status(500).json({ error: '並び順の更新に失敗しました' });
   }
 });
 

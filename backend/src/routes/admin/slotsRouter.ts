@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { query, withTransaction } from '../../config/db';
 import { validateBody } from '../../middlewares/validate';
-import { invalidateChainPreviews } from '../applicationRoutes';
+import { invalidateUserChainPreviews, emitRouteChangedOutbox } from '../applicationRoutes';
 import {
   createSlotSchema, type CreateSlotBody,
   bulkUpdateSlotSchema, type BulkUpdateSlotBody,
@@ -100,25 +100,29 @@ router.delete('/approval-slots/:id', async (req: Request, res: Response): Promis
       return;
     }
 
-    // Collect impact + affected user IDs before CASCADE removes them
-    const [affectedUsersRes, patternCount, conditionCount] = await Promise.all([
-      query(`SELECT DISTINCT user_id FROM user_approval_slots WHERE slot_id = $1`, [req.params.id]),
-      query(`SELECT COUNT(*) AS cnt FROM approval_pattern_slots WHERE slot_id = $1`, [req.params.id]),
-      query(`SELECT COUNT(*) AS cnt FROM approval_conditions WHERE stop_at_slot_id = $1`, [req.params.id]),
-    ]);
-    const affectedUserIds = affectedUsersRes.rows.map((r: { user_id: string }) => r.user_id);
+    let affectedUserIds: string[] = [];
+    let patternCnt = 0;
+    let conditionCnt = 0;
+    await withTransaction(async (client) => {
+      // Collect impact + affected user IDs before CASCADE removes them
+      const [affectedUsersRes, patternCount, conditionCount] = await Promise.all([
+        client.query(`SELECT DISTINCT user_id FROM user_approval_slots WHERE slot_id = $1`, [req.params.id]),
+        client.query(`SELECT COUNT(*) AS cnt FROM approval_pattern_slots WHERE slot_id = $1`, [req.params.id]),
+        client.query(`SELECT COUNT(*) AS cnt FROM approval_conditions WHERE stop_at_slot_id = $1`, [req.params.id]),
+      ]);
+      affectedUserIds = affectedUsersRes.rows.map((r: { user_id: string }) => r.user_id);
+      patternCnt = Number((patternCount.rows[0] as any).cnt);
+      conditionCnt = Number((conditionCount.rows[0] as any).cnt);
 
-    await query(`DELETE FROM approval_slots WHERE id = $1`, [req.params.id]);
+      await client.query(`DELETE FROM approval_slots WHERE id = $1`, [req.params.id]);
+      await emitRouteChangedOutbox(client, affectedUserIds); // durable, commits with the delete
+    });
 
-    for (const uid of affectedUserIds) void invalidateChainPreviews(uid);
+    for (const uid of affectedUserIds) void invalidateUserChainPreviews(uid); // clear server cache post-commit
 
     res.json({
       message: 'スロットを削除しました',
-      removed: {
-        user_assignments: affectedUserIds.length,
-        patterns:         Number((patternCount.rows[0] as any).cnt),
-        conditions:       Number((conditionCount.rows[0] as any).cnt),
-      },
+      removed: { user_assignments: affectedUserIds.length, patterns: patternCnt, conditions: conditionCnt },
     });
   } catch (err) {
     console.error('[admin] delete slot failed:', err);
@@ -131,22 +135,28 @@ router.delete('/approval-slots/:id', async (req: Request, res: Response): Promis
 router.post('/approval-slots/bulk-update', validateBody(bulkUpdateSlotSchema), async (req: Request, res: Response): Promise<void> => {
   const { department_id, slot_id, approver_id } = req.body as BulkUpdateSlotBody;
   try {
-    const usersRes = await query(
-      `SELECT id FROM users WHERE department_id = $1 AND is_active = TRUE AND deleted_at IS NULL`,
-      [department_id],
-    );
-    const userIds = usersRes.rows.map((r: { id: string }) => r.id);
-    if (userIds.length === 0) { res.json({ updated_count: 0 }); return; }
+    let userIds: string[] = [];
+    let updatedCount = 0;
+    await withTransaction(async (client) => {
+      const usersRes = await client.query(
+        `SELECT id FROM users WHERE department_id = $1 AND is_active = TRUE AND deleted_at IS NULL`,
+        [department_id],
+      );
+      userIds = usersRes.rows.map((r: { id: string }) => r.id);
+      if (userIds.length === 0) return;
 
-    const r = await query(
-      `INSERT INTO user_approval_slots (user_id, slot_id, approver_id, updated_by)
-       SELECT unnest($1::uuid[]), $2, $3, $4
-       ON CONFLICT (user_id, slot_id) DO UPDATE
-         SET approver_id = EXCLUDED.approver_id, updated_by = EXCLUDED.updated_by`,
-      [userIds, slot_id, approver_id, req.user!.id],
-    );
-    for (const uid of userIds) void invalidateChainPreviews(uid);
-    res.json({ updated_count: r.rowCount ?? 0 });
+      const r = await client.query(
+        `INSERT INTO user_approval_slots (user_id, slot_id, approver_id, updated_by)
+         SELECT unnest($1::uuid[]), $2, $3, $4
+         ON CONFLICT (user_id, slot_id) DO UPDATE
+           SET approver_id = EXCLUDED.approver_id, updated_by = EXCLUDED.updated_by`,
+        [userIds, slot_id, approver_id, req.user!.id],
+      );
+      updatedCount = r.rowCount ?? 0;
+      await emitRouteChangedOutbox(client, userIds);
+    });
+    for (const uid of userIds) void invalidateUserChainPreviews(uid);
+    res.json({ updated_count: updatedCount });
   } catch (err) {
     console.error('[admin] bulk-update slots failed:', err);
     res.status(500).json({ error: '一括更新に失敗しました' });
@@ -191,8 +201,9 @@ router.post('/approval-slots/replace-approver', validateBody(replaceApproverSche
         ? await client.query(`${base} AND slot_id = $4`, [to_user_id, req.user!.id, from_user_id, slot_id])
         : await client.query(base, [to_user_id, req.user!.id, from_user_id]);
       updatedCount = r.rowCount ?? 0;
+      await emitRouteChangedOutbox(client, affectedOwners);
     });
-    for (const userId of affectedOwners) void invalidateChainPreviews(userId);
+    for (const userId of affectedOwners) void invalidateUserChainPreviews(userId);
     res.json({ updated_count: updatedCount });
   } catch (err) {
     console.error('[admin] replace-approver failed:', err);

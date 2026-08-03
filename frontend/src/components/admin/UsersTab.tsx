@@ -22,6 +22,24 @@ import type { User, Department } from './adminTypes';
 //     Tile grid, not a list — the "add new" tile is always the first tile, so
 //     it never scrolls out of reach no matter how many departments exist.
 
+// Position → hue: terracotta (ringo) at the top transitioning to teal at the
+// bottom, so a list reads as one gradient — same colour language as the route.
+const posColor = (i: number, n: number): string =>
+  `hsl(${Math.round(14 + (n <= 1 ? 0 : i / (n - 1)) * (172 - 14))}, 62%, 52%)`;
+
+// ↑/↓ reorder buttons shared by both panels. Disabled at the ends.
+function ReorderArrows({ i, n, disabled, onMove }: {
+  i: number; n: number; disabled: boolean; onMove: (dir: -1 | 1) => void;
+}) {
+  const btn = 'w-6 h-6 flex items-center justify-center rounded-md text-warmgray-400 hover:text-ringo-500 hover:bg-white/70 disabled:opacity-25 disabled:hover:bg-transparent transition-colors text-xs';
+  return (
+    <div className="flex items-center">
+      <button type="button" title="上へ" disabled={disabled || i === 0}     onClick={() => onMove(-1)} className={btn}>▲</button>
+      <button type="button" title="下へ" disabled={disabled || i === n - 1} onClick={() => onMove(1)}  className={btn}>▼</button>
+    </div>
+  );
+}
+
 function DepartmentsPanel({ departments, onClose, showToast }: {
   departments: Department[];
   onClose: () => void;
@@ -46,6 +64,17 @@ function DepartmentsPanel({ departments, onClose, showToast }: {
     onSuccess: () => { invalidate(); setNewName(''); showToast('部署を作成しました'); },
     onError: (err: any) => showToast(`作成失敗: ${err.message}`, 'error'),
   });
+
+  const reorderMutation = useMutation({
+    mutationFn: async (ids: string[]) => (await apiClient.put('/admin/departments/reorder', { ids })).data,
+    onSuccess: () => invalidate(),
+    onError: (err: any) => showToast(`並び替え失敗: ${err.message}`, 'error'),
+  });
+  const move = (i: number, dir: -1 | 1) => {
+    const next = [...departments];
+    [next[i], next[i + dir]] = [next[i + dir], next[i]];
+    reorderMutation.mutate(next.map((d) => d.id));
+  };
 
   const startEdit = (d: Department) => { setEditingId(d.id); setEditName(d.name); };
   const saveEdit = (id: string) => {
@@ -91,7 +120,7 @@ function DepartmentsPanel({ departments, onClose, showToast }: {
                 </td>
               </tr>
 
-              {departments.map((d) => (
+              {departments.map((d, i) => (
                 <tr key={d.id}>
                   <td className="py-3 pr-3">
                     {editingId === d.id ? (
@@ -103,17 +132,23 @@ function DepartmentsPanel({ departments, onClose, showToast }: {
                         className="input text-sm py-1.5 w-full"
                       />
                     ) : (
-                      <span className="text-sm font-semibold text-warmgray-800">{d.name}</span>
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-1 h-5 rounded-full shrink-0" style={{ background: posColor(i, departments.length) }} />
+                        <span className="text-sm font-semibold text-warmgray-800">{d.name}</span>
+                      </div>
                     )}
                   </td>
-                  <td className="py-3 w-28">
+                  <td className="py-3 w-40">
                     {editingId === d.id ? (
                       <div className="flex gap-2">
                         <button disabled={renameMutation.isPending} onClick={() => saveEdit(d.id)} className="flex-1 text-xs font-bold text-white bg-ringo-500 hover:bg-ringo-600 rounded-lg py-1.5 disabled:opacity-40">保存</button>
                         <button onClick={() => setEditingId(null)} className="text-xs text-warmgray-400 hover:text-warmgray-600 px-1">✕</button>
                       </div>
                     ) : (
-                      <button onClick={() => startEdit(d)} className="text-xs text-warmgray-400 hover:text-ringo-500 transition-colors">編集</button>
+                      <div className="flex items-center justify-end gap-2">
+                        <ReorderArrows i={i} n={departments.length} disabled={reorderMutation.isPending} onMove={(dir) => move(i, dir)} />
+                        <button onClick={() => startEdit(d)} className="text-xs text-warmgray-400 hover:text-ringo-500 transition-colors">編集</button>
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -169,6 +204,17 @@ function RolesPanel({ roles, onClose, showToast }: {
     onError: (err: any) => { showToast(`削除失敗: ${err.response?.data?.error ?? err.message}`, 'error'); setConfirmDeleteCode(null); },
   });
 
+  const reorderMutation = useMutation({
+    mutationFn: async (codes: string[]) => (await apiClient.put('/admin/roles/reorder', { codes })).data,
+    onSuccess: () => invalidate(),
+    onError: (err: any) => showToast(`並び替え失敗: ${err.response?.data?.error ?? err.message}`, 'error'),
+  });
+  const move = (i: number, dir: -1 | 1) => {
+    const next = [...roles];
+    [next[i], next[i + dir]] = [next[i + dir], next[i]];
+    reorderMutation.mutate(next.map((r) => r.code));
+  };
+
   const startEdit = (r: RoleEntry) => { setEditingCode(r.code); setEditJa(r.label_ja); };
   const saveEdit = (code: string) => {
     if (!editJa.trim()) return;
@@ -213,7 +259,7 @@ function RolesPanel({ roles, onClose, showToast }: {
                 </td>
               </tr>
 
-              {roles.map((r) => (
+              {roles.map((r, i) => (
                 <tr key={r.code}>
                   <td className="py-3 pr-2">
                     {editingCode === r.code ? (
@@ -225,10 +271,13 @@ function RolesPanel({ roles, onClose, showToast }: {
                         className="input text-sm py-1.5 w-full"
                       />
                     ) : (
-                      <span className="text-sm font-semibold text-warmgray-800">{r.label_ja}</span>
+                      <div className="flex items-center gap-2.5">
+                        <span className="w-1 h-5 rounded-full shrink-0" style={{ background: posColor(i, roles.length) }} />
+                        <span className="text-sm font-semibold text-warmgray-800">{r.label_ja}</span>
+                      </div>
                     )}
                   </td>
-                  <td className="py-3 w-28">
+                  <td className="py-3 w-44">
                     {editingCode === r.code ? (
                       <div className="flex gap-2">
                         <button disabled={renameMutation.isPending} onClick={() => saveEdit(r.code)} className="flex-1 text-xs font-bold text-white bg-ringo-500 hover:bg-ringo-600 rounded-lg py-1.5 disabled:opacity-40">保存</button>
@@ -241,6 +290,7 @@ function RolesPanel({ roles, onClose, showToast }: {
                       </div>
                     ) : (
                       <div className="flex items-center gap-2 justify-end">
+                        <ReorderArrows i={i} n={roles.length} disabled={reorderMutation.isPending} onMove={(dir) => move(i, dir)} />
                         <button onClick={() => startEdit(r)} className="text-xs text-warmgray-400 hover:text-ringo-500 transition-colors">編集</button>
                         {!r.is_system && (
                           <button onClick={() => setConfirmDeleteCode(r.code)} className="text-xs text-warmgray-300 hover:text-red-500 transition-colors">削除</button>

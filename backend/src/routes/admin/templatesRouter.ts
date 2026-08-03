@@ -6,7 +6,8 @@ import {
   ADMIN_REF_CACHE_TTL_SEC,
   adminRefCacheKey,
 } from '../../services/adminReferenceCache';
-import { invalidateRoutePreviews } from '../applicationRoutes';
+import { invalidateRoutePreviews, invalidateTemplateChainPreviews } from '../applicationRoutes';
+import { emitAll } from '../sseRoutes';
 import {
   upsertTemplatePatternsSchema, type UpsertTemplatePatternsBody,
   upsertConditionsSchema, type UpsertConditionsBody,
@@ -62,7 +63,9 @@ router.put('/templates/:id/patterns', validateBody(upsertTemplatePatternsSchema)
         );
       }
     });
-    void invalidateRoutePreviews(String(req.params.id));
+    void invalidateRoutePreviews(String(req.params.id));          // legacy route cache
+    void invalidateTemplateChainPreviews(String(req.params.id));  // the cache the preview actually reads
+    emitAll('ROUTE_CHANGED'); // form's pattern changed → push live refresh to everyone using it
     res.json({ message: 'パターンを更新しました' });
   } catch (err) {
     console.error('[admin] template patterns upsert failed:', err);

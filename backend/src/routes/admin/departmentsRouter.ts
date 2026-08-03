@@ -26,11 +26,33 @@ router.get('/departments', async (_req: Request, res: Response): Promise<void> =
     const cached = await getJsonCache<unknown[]>(cacheKey);
     if (cached) { res.json(cached); return; }
 
-    const result = await query(`SELECT id, name, code FROM departments ORDER BY created_at`);
+    const result = await query(`SELECT id, name, code FROM departments ORDER BY sort_order NULLS LAST, created_at`);
     void setJsonCache(cacheKey, result.rows, ADMIN_REF_CACHE_TTL_SEC);
     res.json(result.rows);
   } catch (err) {
     res.status(500).json({ error: '部署一覧の取得に失敗しました' });
+  }
+});
+
+// PUT /departments/reorder — persist a new manual order (ids in desired order).
+// sort_order = 1-based position; every department list orders by it.
+router.put('/departments/reorder', async (req: Request, res: Response): Promise<void> => {
+  const ids = (req.body as { ids?: unknown }).ids;
+  if (!Array.isArray(ids) || ids.some((x) => typeof x !== 'string')) {
+    res.status(400).json({ error: 'ids (string[]) required' }); return;
+  }
+  try {
+    await query(
+      `UPDATE departments d SET sort_order = t.ord
+       FROM unnest($1::uuid[]) WITH ORDINALITY AS t(id, ord)
+       WHERE t.id = d.id`,
+      [ids],
+    );
+    void invalidateAdminReferenceCache('departments');
+    res.json({ message: '並び順を更新しました' });
+  } catch (err) {
+    console.error('[admin] department reorder failed:', err);
+    res.status(500).json({ error: '並び順の更新に失敗しました' });
   }
 });
 

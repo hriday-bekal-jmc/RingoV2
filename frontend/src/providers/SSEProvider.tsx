@@ -127,6 +127,14 @@ function keysForTemplateUpdated(): KeyList {
   return [['template'], ['templates'], ['dashboard', 'summary']];
 }
 
+function keysForRouteChanged(): KeyList {
+  // Admin changed a user's slot assignments (route approvers) or a pattern.
+  // Refetch the applicant's route preview (new application + detail settlement)
+  // so the new approvers show live, no reload. Server Redis cache is already
+  // cleared by invalidateChainPreviews, so the refetch recomputes fresh.
+  return [['route-preview'], ['route-preview-settle']];
+}
+
 // ─── Batched invalidation ────────────────────────────────────────────────────
 //
 // Coalesce all invalidation requests in a 50ms window so a burst of events
@@ -205,6 +213,9 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     const onTemplateUpdated = (): void => {
       debounced.enqueue(keysForTemplateUpdated());
     };
+    const onRouteChanged = (): void => {
+      debounced.enqueue(keysForRouteChanged());
+    };
 
     es.addEventListener('APPROVAL_ACTION',       onApprovalAction);
     es.addEventListener('APPLICATION_SUBMITTED', onAppSubmitted);
@@ -213,6 +224,7 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener('CSV_EXPORT_READY',      onCsvReady);
     es.addEventListener('PERMISSIONS_UPDATED',   onPermissionsUpdated);
     es.addEventListener('TEMPLATE_UPDATED',      onTemplateUpdated);
+    es.addEventListener('ROUTE_CHANGED',         onRouteChanged);
 
     // ── Admin changed THIS user's profile (role / dept / active / password) ─
     // Backend emits via outbox → emitToUsers([userId], 'user-state-changed').
@@ -241,6 +253,7 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
       window.removeEventListener('pagehide', onPageHide);
       es.removeEventListener('PERMISSIONS_UPDATED', onPermissionsUpdated);
       es.removeEventListener('TEMPLATE_UPDATED', onTemplateUpdated);
+      es.removeEventListener('ROUTE_CHANGED', onRouteChanged);
       es.close();
       esRef.current = null;
     };

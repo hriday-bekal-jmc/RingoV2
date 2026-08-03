@@ -1,7 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { query, withTransaction } from '../../config/db';
 import { validateBody } from '../../middlewares/validate';
-import { invalidateChainPreviews } from '../applicationRoutes';
+import { invalidatePatternChainPreviews } from '../applicationRoutes';
+import { emitAll } from '../sseRoutes';
 import { upsertPatternSchema, type UpsertPatternBody } from '../../schemas/adminSchemas';
 
 const router = Router();
@@ -77,7 +78,10 @@ router.put('/approval-patterns/:id', validateBody(upsertPatternSchema), async (r
         );
       }
     });
-    void invalidateChainPreviews(String(req.params.id));
+    void invalidatePatternChainPreviews(String(req.params.id));
+    emitAll('ROUTE_CHANGED'); // pattern change affects everyone using this pattern's forms
+    // (broadcast is ephemeral by design — rare, system-wide, and self-heals via
+    //  the client's refetchOnMount:'always'. Per-user route edits use the durable outbox.)
     res.json({ message: 'パターンを更新しました' });
   } catch (err) {
     console.error('[admin] update pattern failed:', err);

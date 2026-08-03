@@ -24,10 +24,13 @@ import './index.css';
  *     invalidation flips data to stale immediately on real change, so the
  *     90s is purely a guard against ping-pong refetches.
  *
- *   - Persistence: successful queries are serialised to localStorage and
- *     rehydrated on next load so pages render instantly with last-known data
- *     while fresh data fetches in background. maxAge 24h, cleared on logout.
- *     Infinite/paginated queries are excluded (too large, staleness matters).
+ *   - Stale-while-revalidate: persistence rehydrates from localStorage so pages
+ *     paint instantly with last-known data, and `refetchOnMount: 'always'` fires
+ *     a BACKGROUND revalidation on every mount regardless of staleTime — so a
+ *     fresh load (incl. right after a deploy / Redis clear) shows cached data
+ *     immediately, then swaps in fresh within one round-trip. Concurrent mounts
+ *     of the same key are de-duped into one request, so the cost is negligible.
+ *     maxAge 24h, cleared on logout. Infinite/paginated queries are excluded.
  */
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -39,6 +42,10 @@ const queryClient = new QueryClient({
         if (status && status >= 400 && status < 500) return false;
         return failCount < 1;
       },
+      // Paint cached instantly, then always background-revalidate on mount (SWR).
+      // This is what makes a post-deploy load reflect updates without a manual
+      // storage clear — the stale paint is replaced as soon as fresh data lands.
+      refetchOnMount:       'always',
       // SSEProvider drives invalidation — window focus refetch would be noise
       refetchOnWindowFocus: false,
       refetchOnReconnect:   true,
@@ -90,7 +97,12 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       persistOptions={{
         persister: localPersister,
         maxAge: 24 * 60 * 60 * 1000, // 24h
-        buster: 'v2',                  // bump when cache shape changes incompatibly
+        // Cache-SHAPE version. Bump ONLY when persisted query data structure
+        // changes in a way old-shape cache would break the new code. Do NOT tie
+        // this to the build/deploy hash — that would drop the whole cache every
+        // deploy and kill the instant-paint. Freshness comes from SWR revalidation
+        // (refetchOnMount:'always') + SSE invalidation, not from busting.
+        buster: 'v2',
         dehydrateOptions: {
           shouldDehydrateQuery: (query) =>
             query.state.status === 'success' &&

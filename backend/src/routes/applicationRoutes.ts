@@ -23,12 +23,41 @@ export async function invalidateRoutePreviews(templateId: string): Promise<void>
   await invalidateCachePattern(`route-preview:${templateId}:*`);
 }
 
-/** Called by adminRoutes when user slot assignments or template patterns change. */
-export async function invalidateChainPreviews(userOrTemplateId: string): Promise<void> {
-  await Promise.all([
-    invalidateCachePattern(`chain-preview:*:${userOrTemplateId}`),
-    invalidateCachePattern(`chain-preview:${userOrTemplateId}:*`),
-  ]);
+// Route-preview cache key — FIXED 3-segment schema `chain-preview:<user>:<template>:<pattern>`
+// so each dimension sits in a known position and a single glob invalidates it
+// reliably (no id-in-any-segment guessing).
+export const chainPreviewKey = (userId: string, templateId: string, patternId?: string): string =>
+  `chain-preview:${userId}:${templateId}:${patternId ?? 'all'}`;
+
+/** Invalidate every cached route preview for one applicant (slot-assignment change). */
+export async function invalidateUserChainPreviews(userId: string): Promise<void> {
+  await invalidateCachePattern(`chain-preview:${userId}:*`);
+}
+
+/** Invalidate every cached route preview that used one pattern (pattern definition change). */
+export async function invalidatePatternChainPreviews(patternId: string): Promise<void> {
+  await invalidateCachePattern(`chain-preview:*:*:${patternId}`);
+}
+
+/** Invalidate every cached route preview for one template (its pattern assignment changed). */
+export async function invalidateTemplateChainPreviews(templateId: string): Promise<void> {
+  await invalidateCachePattern(`chain-preview:*:${templateId}:*`);
+}
+
+/**
+ * Durable "your route changed" notification. Written to the transactional outbox
+ * INSIDE the caller's tx so it commits atomically with the slot change — the
+ * poller then publishes it (at-least-once, replayable via Last-Event-ID), and
+ * each recipient's client refetches its route preview live. Pair with
+ * invalidateUserChainPreviews() after commit so the refetch recomputes fresh.
+ */
+export async function emitRouteChangedOutbox(client: pg.PoolClient, userIds: string[]): Promise<void> {
+  if (userIds.length === 0) return;
+  await insertOutboxEvent(client, {
+    event_type:         'ROUTE_CHANGED',
+    entity_type:        'user',
+    recipient_user_ids: userIds,
+  });
 }
 import {
   createApplicationSchema, type CreateApplicationBody,
@@ -211,7 +240,7 @@ router.get('/route-preview', async (req: Request, res: Response): Promise<void> 
 
   if (!template_id) { res.status(400).json({ error: 'template_id required' }); return; }
 
-  const cacheKey = `chain-preview:${template_id}:${applicantId}${pattern_id ? `:${pattern_id}` : ''}`;
+  const cacheKey = chainPreviewKey(applicantId, template_id, pattern_id);
 
   try {
     const cached = await getJsonCache(cacheKey);
@@ -232,6 +261,7 @@ router.get('/route-preview', async (req: Request, res: Response): Promise<void> 
         }],
         all_patterns:        preview.all_patterns,
         department_has_route: preview.steps.length > 0 || preview.all_patterns.length > 0,
+        unassigned_slots:    preview.unassigned_slots,
       };
       void setJsonCache(cacheKey, result, 300); // 5 min — user-specific, refreshes quickly
       res.json(result);

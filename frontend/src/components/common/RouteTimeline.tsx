@@ -243,7 +243,9 @@ export default function RouteTimeline({
     .map((phase) => ({ phase, list: steps.filter((s) => phaseOf(s) === phase) }))
     .filter((b) => b.list.length > 0);
 
-  if (bands.length > 1) {
+  // Always use the boxed band layout — even a single-phase route (ringi-only or
+  // settlement-only) gets its labelled box, matching multi-phase routes.
+  if (bands.length >= 1) {
     const renderSteps = (list: RouteStep[], acc: 'ringo' | 'teal') =>
       list.map((step) => (
         <div key={step.step_order} className="flex items-start">
