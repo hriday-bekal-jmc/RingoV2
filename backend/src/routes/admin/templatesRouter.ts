@@ -8,6 +8,7 @@ import {
 } from '../../services/adminReferenceCache';
 import { invalidateRoutePreviews, invalidateTemplateChainPreviews } from '../applicationRoutes';
 import { emitAll } from '../sseRoutes';
+import { allowedStagesForWorkflow } from '../../services/approvalChainService';
 import {
   upsertTemplatePatternsSchema, type UpsertTemplatePatternsBody,
   upsertConditionsSchema, type UpsertConditionsBody,
@@ -66,7 +67,27 @@ router.put('/templates/:id/patterns', validateBody(upsertTemplatePatternsSchema)
     void invalidateRoutePreviews(String(req.params.id));          // legacy route cache
     void invalidateTemplateChainPreviews(String(req.params.id));  // the cache the preview actually reads
     emitAll('ROUTE_CHANGED'); // form's pattern changed → push live refresh to everyone using it
-    res.json({ message: 'パターンを更新しました' });
+
+    // Warn (don't block) if any assigned pattern carries slots for a phase this
+    // form doesn't run — those steps are silently dropped at submission.
+    const wfRes = await query(`SELECT pattern_id FROM form_templates WHERE id = $1`, [req.params.id]);
+    const allowed = allowedStagesForWorkflow(Number((wfRes.rows[0] as { pattern_id?: number } | undefined)?.pattern_id ?? 3));
+    const bad = await query(
+      `SELECT DISTINCT ap.name, s.slot_type
+       FROM form_template_patterns ftp
+       JOIN approval_pattern_slots aps ON aps.pattern_id = ftp.pattern_id
+       JOIN approval_slots s ON s.id = aps.slot_id
+       JOIN approval_patterns ap ON ap.id = ftp.pattern_id
+       WHERE ftp.template_id = $1 AND s.slot_type <> ALL($2::text[])`,
+      [req.params.id, allowed],
+    );
+    let warning: string | undefined;
+    if (bad.rows.length > 0) {
+      const names  = [...new Set(bad.rows.map((r: any) => r.name))].join('、');
+      const stages = [...new Set(bad.rows.map((r: any) => r.slot_type))].join('/');
+      warning = `このフォームでは実行されない段階（${stages}）を含むパターンがあります：${names}。該当ステップは無視されます。`;
+    }
+    res.json({ message: 'パターンを更新しました', warning });
   } catch (err) {
     console.error('[admin] template patterns upsert failed:', err);
     res.status(500).json({ error: 'パターンの更新に失敗しました' });

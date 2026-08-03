@@ -132,21 +132,18 @@ export async function resolveApprovalSteps(
 }
 
 /**
- * If applicant appears in route, start from the step after their first match.
- * Example: manager submits on [manager, section head, GM] -> [section head, GM].
+ * Self-in-route trimming was removed. It came from the old route system where a
+ * submitter could sit inside their own route, so approval "started after" them —
+ * but that also dropped every approver BEFORE them, emptying otherwise-valid
+ * routes. The new slot system avoids self-in-route by design (leave the slot
+ * blank / use a higher approver), so we keep the chain EXACTLY as resolved. If a
+ * user does appear in their own route, they act as a normal approver on that step.
+ *
+ * Kept as a pass-through so callers (preview / submit / resubmit) need no changes.
  */
 export function skipStepsThroughApplicant(
   steps: ResolvedStep[],
-  applicantId: string,
+  _applicantId: string,
 ): ApplicantRouteTrimResult {
-  const ownStepIndex = steps.findIndex((step) => step.approver_id === applicantId);
-  if (ownStepIndex < 0) {
-    return { steps, skipped_steps: 0, skipped_through_step_order: null };
-  }
-
-  return {
-    steps:                      steps.slice(ownStepIndex + 1),
-    skipped_steps:              ownStepIndex + 1,
-    skipped_through_step_order: steps[ownStepIndex].step_order,
-  };
+  return { steps, skipped_steps: 0, skipped_through_step_order: null };
 }

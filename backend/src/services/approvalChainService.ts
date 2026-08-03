@@ -41,6 +41,17 @@ interface ConditionRule {
   stop_at_slot_id: string;
 }
 
+// A form's workflow type (form_templates.pattern_id) decides which phases it
+// actually runs. The approval pattern only supplies approvers WITHIN those phases;
+// slots for a phase the form doesn't have are inert (dropped at submission). Use
+// this as the single source of truth so preview + warnings match execution.
+//   1 = ringi only, 2 = settlement only, 3 = ringi → settlement.
+export function allowedStagesForWorkflow(workflowType: number): SlotType[] {
+  if (workflowType === 1) return ['RINGI', 'CONFIRM'];
+  if (workflowType === 2) return ['SETTLEMENT', 'CONFIRM'];
+  return ['RINGI', 'SETTLEMENT', 'CONFIRM'];
+}
+
 // ── Main resolver ─────────────────────────────────────────────────────────────
 export async function resolveChainFromUserSlots(
   client: pg.PoolClient,
@@ -81,7 +92,7 @@ export async function previewChainForUser(
   const ctx: ChainContext = { applicantId, departmentId, applicantRole, templateId, formData: {}, patternId };
   const resolvedPatternId = await resolvePatternId(client, ctx);
 
-  const [patternRes, allPatternsRes, activeSlots] = await Promise.all([
+  const [patternRes, allPatternsRes, activeSlots, wfRes] = await Promise.all([
     client.query(`SELECT name FROM approval_patterns WHERE id = $1`, [resolvedPatternId]),
     client.query(
       `SELECT ap.id, ap.name, ftp.is_default
@@ -92,17 +103,24 @@ export async function previewChainForUser(
       [templateId],
     ),
     loadPatternSlots(client, resolvedPatternId),
+    client.query(`SELECT pattern_id FROM form_templates WHERE id = $1`, [templateId]),
   ]);
 
-  const assignments = await loadUserSlotAssignments(client, applicantId, activeSlots, departmentId);
+  const assignmentsAll = await loadUserSlotAssignments(client, applicantId, activeSlots, departmentId);
 
-  // Slots the pattern needs but this applicant has no approver for → surfaced so
-  // the admin can fill exactly those instead of guessing which of the 18 to set.
+  // Keep only the slots for phases this form actually runs — a pattern may carry
+  // extra-phase slots (e.g. settlement slots on a ringi-only form) that never
+  // execute, so preview + unassigned must not show them.
+  const allowed = allowedStagesForWorkflow(Number((wfRes.rows[0] as { pattern_id?: number } | undefined)?.pattern_id ?? 3));
+  const assignments = assignmentsAll.filter((a) => allowed.includes(a.slot_type));
+
+  // Slots the (in-phase) pattern needs but this applicant has no approver for →
+  // surfaced so the admin can fill exactly those.
   const unassigned_slots = assignments
     .filter((a) => !a.approver_id)
     .map((a) => ({ slot_code: a.slot_code, label: a.label_ja, slot_type: a.slot_type }));
 
-  // Preview shows full chain (no stage filter, no conditions) so user sees all approvers
+  // Preview shows the in-phase chain (no conditions) so user sees all approvers that run
   const steps = buildChain(assignments, null, null);
 
   // Enrich with actual approver names + avatars — single batch query

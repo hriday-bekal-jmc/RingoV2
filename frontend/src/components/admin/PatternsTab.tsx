@@ -423,17 +423,17 @@ export default function PatternsTab({ showToast }: {
   const effectiveConditions  = pendingConditions  ?? conditions;
 
   const saveAssignmentsMutation = useMutation({
-    mutationFn: async () => {
-      await apiClient.put(`/admin/templates/${selectedTemplateId}/patterns`, {
-        patterns: effectiveAssignments.map(({ pattern_id, is_default, priority }) => ({
-          pattern_id, is_default, priority,
-        })),
-      });
-    },
-    onSuccess: () => {
+    mutationFn: async () => (await apiClient.put(`/admin/templates/${selectedTemplateId}/patterns`, {
+      patterns: effectiveAssignments.map(({ pattern_id, is_default, priority }) => ({
+        pattern_id, is_default, priority,
+      })),
+    })).data as { message: string; warning?: string },
+    onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'template-patterns', selectedTemplateId] });
       setPendingAssignments(null);
       showToast('パターン割り当てを保存しました');
+      // Out-of-phase slots were kept but won't run for this form — flag it.
+      if (data?.warning) showToast(data.warning, 'error');
     },
     onError: (err: any) => showToast(`保存失敗: ${err.message}`, 'error'),
   });
