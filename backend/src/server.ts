@@ -37,6 +37,8 @@ import allowanceRoutes from './routes/allowanceRoutes';
 import userSearchRoutes from './routes/userSearchRoutes';
 // DEV-ONLY: i18n overrides editor (gated by email). Remove on prod cleanup.
 import devRoutes from './routes/devRoutes';
+// TEMP diagnostic — remove with src/middlewares/requestTiming.ts
+import { requestTiming, instrumentRedis } from './middlewares/requestTiming';
 
 const app: Application = express();
 const PORT = env.PORT;
@@ -74,6 +76,12 @@ app.set('etag', false);
 //
 // Value of 1 = trust the first hop. Increase if multiple proxies in chain.
 app.set('trust proxy', 1);
+
+// ── TEMP: per-request timing diagnostic (Server-Timing header + slow log) ─────
+// Registered FIRST so it measures the whole request. Delete this block and
+// src/middlewares/requestTiming.ts when the perf investigation is done.
+instrumentRedis(redis);
+app.use(requestTiming);
 
 // ── Security & parsing ────────────────────────────────────────────────────────
 app.use(helmet({

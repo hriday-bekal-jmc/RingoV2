@@ -1,6 +1,7 @@
 import pg, { type QueryResult } from 'pg';
 import fs from 'fs';
 import { env } from './env';
+import { trackDb } from '../middlewares/requestTiming'; // TEMP diagnostic
 
 const { Pool } = pg;
 
@@ -72,6 +73,7 @@ export const query = async (
     return await pool.query(text, params);
   } finally {
     const durationMs = Date.now() - start;
+    trackDb(durationMs); // TEMP diagnostic — remove with requestTiming.ts
     if (durationMs >= env.SLOW_QUERY_MS) {
       console.warn(`[pg] slow query ${durationMs}ms ${normalizeSql(text)}`);
     }
@@ -82,6 +84,18 @@ export const withTransaction = async <T>(
   fn: (client: pg.PoolClient) => Promise<T>,
 ): Promise<T> => {
   const client = await pool.connect();
+  // TEMP diagnostic — time in-transaction queries too (submit/approve paths).
+  // Remove this wrapper together with requestTiming.ts.
+  const rawQuery = client.query.bind(client);
+  (client as any).query = (...args: unknown[]) => {
+    const t0 = Date.now();
+    const out = (rawQuery as (...a: unknown[]) => unknown)(...args);
+    const done = () => trackDb(Date.now() - t0);
+    if (out && typeof (out as Promise<unknown>).then === 'function') {
+      (out as Promise<unknown>).then(done, done);
+    } else { done(); }
+    return out;
+  };
   try {
     await client.query('BEGIN');
     const result = await fn(client);
