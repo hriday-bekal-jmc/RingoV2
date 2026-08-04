@@ -9,6 +9,7 @@ import Layout from '../components/common/Layout';
 import RingoLoader from '../components/common/RingoLoader';
 import CalendarPicker from '../components/forms/CalendarPicker';
 import { Sk } from '../components/common/Skeleton';
+import { ErrorPanel } from '../components/common/QueryState';
 import { useLang } from '../context/LanguageContext';
 import { useScrollLock } from '../hooks/useScrollLock';
 
@@ -527,6 +528,9 @@ export default function Accounting() {
     isFetchingNextPage,
     isLoading,
     isFetching,
+    isError,
+    error,
+    refetch,
   } = useInfiniteQuery<{ items: Settlement[]; hasMore: boolean; offset: number; total: number | null; nextCursor?: string | null }>({
     // Status + both date ranges are server-side filters — CSV export must match
     // exactly what's on screen, so all of them drive the query, not just display.
@@ -755,7 +759,11 @@ export default function Accounting() {
         )}
 
         {/* Table */}
-        {showLoader ? (
+        {/* Error is checked FIRST — a failed fetch also has zero rows, and falling
+            through to the empty state made a load failure look like data loss. */}
+        {isError ? (
+          <ErrorPanel error={error} onRetry={() => void refetch()} />
+        ) : showLoader ? (
           <div className="card !p-0 md:overflow-hidden">
             <div className="overflow-x-auto">
               <table className="table-base w-full min-w-[860px]">

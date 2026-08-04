@@ -125,11 +125,18 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
   const [showRoute, setShowRoute] = useState(false);
 
   // Current-stage timeline (drives the slim strip + expandable route view).
-  const stageSteps = (detail?.steps ?? [])
+  const stageStepsAll = (detail?.steps ?? [])
     .filter((s) => app.current_stage === 'SETTLEMENT' ? s.stage === 'SETTLEMENT' : (s.stage === 'RINGI' || !s.stage))
     .filter((s) => s.status !== 'CANCELLED')
     .sort((a, b) => a.step_order - b.step_order)
     .map((s) => ({ ...s, approver_name: s.approver_name ?? undefined }));
+  // A return + resubmit creates a NEW round (step_order 101+, 201+…). The route
+  // should show only the CURRENT (latest) round — older rounds are superseded
+  // history, and showing them duplicates every approver with jumbled numbers.
+  const maxRound = stageStepsAll.length
+    ? Math.max(...stageStepsAll.map((s) => Math.floor(s.step_order / 100)))
+    : 0;
+  const stageSteps = stageStepsAll.filter((s) => Math.floor(s.step_order / 100) === maxRound);
   const currentStepOrder = stageSteps.find((s) => s.status === 'PENDING')?.step_order;
 
   // Headline value shown on the approval page = the admin-chosen amount_field of

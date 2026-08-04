@@ -229,6 +229,11 @@ export default function RouteTimeline({
     return <p className="text-xs text-ringo-500">{emptyMessage}</p>;
   }
 
+  // Badge = clean 1-based position, NOT raw step_order. step_order encodes the
+  // resubmit round in its hundreds digit (round 1 → 101+), so after a return the
+  // raw numbers jump (…5, 102, 103…). Display sequential positions instead.
+  const displayNo = new Map(steps.map((s, i) => [s.step_order, i + 1]));
+
   // Multi-phase route: render labeled, colour-coded bands so each approval phase
   // reads as distinct. Phase per step: CONFIRM by action_type (final acknowledgment,
   // stamped stage='SETTLEMENT' on submitted apps), then SETTLEMENT, else RINGI.
@@ -255,7 +260,7 @@ export default function RouteTimeline({
             name={step.approver_name ?? step.approver_role ?? step.label ?? `Step ${step.step_order}`}
             avatarUrl={step.approver_avatar}
             variant="approver"
-            index={step.step_order}
+            index={displayNo.get(step.step_order) ?? step.step_order}
             accent={acc}
             actionType={step.action_type ?? 'APPROVE'}
             isCurrent={currentStep !== undefined && step.step_order === currentStep}
