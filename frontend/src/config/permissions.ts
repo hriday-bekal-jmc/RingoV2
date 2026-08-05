@@ -25,6 +25,10 @@ export interface RolePermissions {
   canApprove: boolean;
   canSettle: boolean;
   canAdmin: boolean;
+  /** 全社閲覧 — read every application, no actions */
+  canViewAll: boolean;
+  /** 全社承認 — read + act on any application (audited server-side) */
+  canApproveAll: boolean;
   approverRoles: string[];
   navItems: NavPermission[];
 }
@@ -63,6 +67,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: true,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: ['SHITSUCHO'],
     navItems: APPROVER_FULL_NAV,
   },
@@ -75,6 +81,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: true,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: ['GM'],
     navItems: APPROVER_FULL_NAV,
   },
@@ -87,6 +95,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: true,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: ['SENIOR_MANAGER'],
     navItems: APPROVER_FULL_NAV,
   },
@@ -99,6 +109,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: true,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: ['MANAGER'],
     navItems: APPROVER_FULL_NAV,
   },
@@ -111,6 +123,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: true,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: ['SUB_MANAGER'],
     navItems: APPROVER_FULL_NAV,
   },
@@ -123,6 +137,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: false,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: [],
     navItems: BASE_NAV,
   },
@@ -135,6 +151,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: false,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: [],
     navItems: BASE_NAV,
   },
@@ -147,6 +165,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: false,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: [],
     navItems: BASE_NAV,
   },
@@ -159,6 +179,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: false,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: [],
     navItems: BASE_NAV,
   },
@@ -171,6 +193,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: false,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: [],
     navItems: BASE_NAV,
   },
@@ -183,6 +207,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: true,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: ['SENMU'],
     navItems: EXEC_NAV,
   },
@@ -195,6 +221,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: true,
     canSettle: false,
     canAdmin: false,
+    canViewAll: false,
+    canApproveAll: false,
     approverRoles: ['PRESIDENT'],
     navItems: EXEC_NAV,
   },
@@ -207,6 +235,8 @@ const ROLE_MAP: Record<Role, RolePermissions> = {
     canApprove: true,
     canSettle: true,
     canAdmin: true,
+    canViewAll: true,
+    canApproveAll: true,
     approverRoles: [
       'SHITSUCHO', 'GM', 'SENIOR_MANAGER', 'MANAGER', 'SUB_MANAGER',
       'SUB_MANAGER_TSUKI', 'LEADER', 'SUB_LEADER', 'CHIEF', 'MEMBER',

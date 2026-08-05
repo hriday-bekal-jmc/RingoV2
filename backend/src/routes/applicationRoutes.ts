@@ -1344,7 +1344,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
   try {
     // ── Authorization: must be applicant, assigned approver, prior actor,
     //    same-dept manager+, SOUMU, or ADMIN
-    await assertCanReadApp({ id: req.user!.id, role: req.user!.role, is_admin: req.user!.is_admin }, String(req.params.id));
+    await assertCanReadApp(req.user!, String(req.params.id));
 
     // Schema resolution: prefer the locked version (form_template_versions row
     // captured at submit time). Falls back to current form_templates schema

@@ -617,28 +617,65 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
             </p>
             <div className="space-y-2">
               {([
-                { cap: 'can_approve', labelJa: '承認権限（承認・差し戻し・却下）', labelEn: 'Approval (approve / return / reject)' },
-                { cap: 'can_settle',  labelJa: '精算管理アクセス',                  labelEn: 'Accounting / Settlement access' },
-                { cap: 'can_admin',   labelJa: '管理者パネルアクセス',              labelEn: 'Admin panel access' },
-              ] as const).map(({ cap, labelJa, labelEn }) => (
-                <label key={cap} className="flex items-center gap-3 cursor-pointer select-none group">
-                  <div
-                    onClick={() => toggleCap(cap)}
-                    className={`w-9 h-5 rounded-full transition-colors duration-200 flex items-center px-0.5 ${capOverrides.includes(cap) ? 'bg-ringo-500' : 'bg-warmgray-200'}`}
-                  >
-                    <div className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${capOverrides.includes(cap) ? 'translate-x-4' : 'translate-x-0'}`} />
-                  </div>
-                  <span className={`text-xs font-medium transition-colors ${capOverrides.includes(cap) ? 'text-ringo-700' : 'text-warmgray-600'}`}>
-                    {lang === 'en' ? labelEn : labelJa}
-                  </span>
-                  {capOverrides.includes(cap) && (
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-ringo-50 text-ringo-600 border border-ringo-200/60">
-                      {lang === 'en' ? 'GRANTED' : '付与済み'}
-                    </span>
-                  )}
-                </label>
-              ))}
+                { cap: 'can_approve_all', labelJa: '全社承認',           labelEn: 'Company-wide approval',
+                  hintJa: '全ての申請を閲覧・承認できます（操作は監査ログに記録）',
+                  hintEn: 'View and approve any application (recorded in the audit log)' },
+                { cap: 'can_view_all',    labelJa: '全社閲覧（閲覧のみ）', labelEn: 'Company-wide view (read-only)',
+                  hintJa: '全ての申請を閲覧できます。操作はできません',
+                  hintEn: 'View any application. No actions.' },
+                { cap: 'can_settle',      labelJa: '精算管理アクセス',     labelEn: 'Accounting / Settlement access',
+                  hintJa: '精算管理ページ。振込日・金額の登録と、精算対象の申請の閲覧',
+                  hintEn: 'Accounting page: transfer dates, amounts, and the settlements listed there' },
+                { cap: 'can_admin',       labelJa: '管理者パネルアクセス', labelEn: 'Admin panel access',
+                  hintJa: '管理画面を操作できます。権限付与・管理者の作成はできません',
+                  hintEn: 'Use the admin panel. Cannot grant permissions or create admins.' },
+                { cap: 'can_approve',     labelJa: '承認者として指名可能', labelEn: 'Eligible as approver',
+                  hintJa: 'ルートに割り当てられた申請は、この権限がなくても承認できます',
+                  hintEn: 'Route-assigned approvals work without this; used for eligibility.' },
+              ] as const).map(({ cap, labelJa, labelEn, hintJa, hintEn }) => {
+                // Admin is a superset server-side, so show these as ON and locked
+                // rather than writing 5 override rows. Persisting derived state would
+                // leave stale grants behind if Admin is later turned off.
+                const implied = form.is_admin;
+                const on = implied || capOverrides.includes(cap);
+                return (
+                  <label key={cap} className={`flex items-start gap-3 select-none group ${implied ? 'opacity-60' : 'cursor-pointer'}`}>
+                    <div
+                      onClick={() => { if (!implied) toggleCap(cap); }}
+                      className={`mt-0.5 shrink-0 w-9 h-5 rounded-full transition-colors duration-200 flex items-center px-0.5 ${on ? 'bg-ringo-500' : 'bg-warmgray-200'}`}
+                    >
+                      <div className={`w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${on ? 'translate-x-4' : 'translate-x-0'}`} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`text-xs font-medium transition-colors ${on ? 'text-ringo-700' : 'text-warmgray-600'}`}>
+                          {lang === 'en' ? labelEn : labelJa}
+                        </span>
+                        {implied ? (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-warmgray-100 text-warmgray-500 border border-warmgray-200/70">
+                            {lang === 'en' ? 'VIA ADMIN' : '管理者に含む'}
+                          </span>
+                        ) : on && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-ringo-50 text-ringo-600 border border-ringo-200/60">
+                            {lang === 'en' ? 'GRANTED' : '付与済み'}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-warmgray-400 leading-snug mt-0.5">
+                        {lang === 'en' ? hintEn : hintJa}
+                      </p>
+                    </div>
+                  </label>
+                );
+              })}
             </div>
+            {form.is_admin && (
+              <p className="text-[11px] text-warmgray-500 mt-3">
+                {lang === 'en'
+                  ? 'Admin access already includes every capability above.'
+                  : '「Admin access」は上記すべての権限を含みます。'}
+              </p>
+            )}
           </div>
         )}
 

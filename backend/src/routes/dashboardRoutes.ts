@@ -16,7 +16,6 @@ import { query } from '../config/db';
 import { extractRowPreview } from '../services/rowPreview';
 import { swrJson, SWR_HARD_TTL_SEC } from '../services/cache';
 import { isAdminUser, requireAuth } from '../middlewares/authMiddleware';
-import { canRoleApprove } from '../services/rolePermissionsCache';
 
 const router = Router();
 router.use(requireAuth);
@@ -82,7 +81,10 @@ const ZERO_COUNTS: StatusCounts = {
 router.get('/summary', async (req: Request, res: Response): Promise<void> => {
   const userId = req.user!.id;
   const role   = req.user!.role;
-  const canApprove = await canRoleApprove(role, isAdminUser(req.user));
+  // Relationship-based: no capability gate. Every approval query below is scoped
+  // to approver_id = this user, so a non-approver simply gets zero rows. The old
+  // can_approve gate ALSO hid counts from users who were legitimately assigned to
+  // a route slot but whose role lacked the flag.
 
   // Stale-while-revalidate: a soft-stale cache is served instantly while a
   // fresh copy recomputes in the background — only a truly cold load waits on
@@ -169,8 +171,7 @@ router.get('/summary', async (req: Request, res: Response): Promise<void> => {
     );
 
       // 3. Pending approvals — only for approvers
-    const pendingRes = canApprove
-      ? await query(
+    const pendingRes = await query(
             `SELECT
                s.id, s.application_id, a.application_number,
                t.title_ja AS template_name, t.title AS template_title_en,
@@ -187,11 +188,9 @@ router.get('/summary', async (req: Request, res: Response): Promise<void> => {
              ORDER BY s.created_at ASC
              LIMIT 5`,
             [userId],
-          )
-      : { rows: [] as Array<Record<string, unknown>> };
+    );
 
-    const confirmCountRes = canApprove
-      ? await query(
+    const confirmCountRes = await query(
             `SELECT COUNT(*)::int AS confirm_count
              FROM approval_steps s
              JOIN applications a ON a.id = s.application_id
@@ -200,14 +199,12 @@ router.get('/summary', async (req: Request, res: Response): Promise<void> => {
                AND s.action_type = 'CONFIRM'
                AND a.archived_at IS NULL`,
             [userId],
-          )
-      : { rows: [{ confirm_count: 0 }] as Array<Record<string, unknown>> };
+    );
 
     // 3b. "Scheduled for review" count — apps where the user is a downstream
     // (WAITING, higher step_order) approver: can preview but not yet act.
     // Same proven logic as GET /approvals/pending/count's proxy_total.
-    const proxyRes = canApprove
-      ? await query(
+    const proxyRes = await query(
             `SELECT COUNT(DISTINCT a.id)::int AS proxy_total
              FROM applications a
              JOIN approval_steps ps ON ps.application_id = a.id AND ps.status = 'PENDING'
@@ -222,8 +219,7 @@ router.get('/summary', async (req: Request, res: Response): Promise<void> => {
                    AND ms.step_order > ps.step_order
                )`,
             [userId],
-          )
-      : { rows: [{ proxy_total: 0 }] as Array<Record<string, unknown>> };
+    );
 
     // Build status_counts
     const status_counts: StatusCounts = { ...ZERO_COUNTS };
@@ -258,7 +254,7 @@ router.get('/summary', async (req: Request, res: Response): Promise<void> => {
       })),
     };
 
-    if (canApprove) {
+    {
       summary.pending_approvals = {
         items: pendingRes.rows.map((r: any) => ({
           id:                 r.id,
@@ -397,13 +393,9 @@ router.get('/admin-overview', async (req: Request, res: Response): Promise<void>
 // No Redis cache: the list is small and must always be fresh.
 router.get('/pending-approvals', async (req: Request, res: Response): Promise<void> => {
   const userId     = req.user!.id;
-  const role       = req.user!.role;
-  const canApprove = await canRoleApprove(role, isAdminUser(req.user));
-
-  if (!canApprove) {
-    res.json({ items: [], nextCursor: null });
-    return;
-  }
+  // Relationship-based: the list is filtered to this user's own PENDING steps,
+  // so no capability gate is needed (and the old one blocked assigned approvers
+  // whose role lacked can_approve).
 
   const limit = Math.min(Number(req.query.limit) || 25, 50);
 

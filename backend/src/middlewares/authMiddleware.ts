@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { query } from '../config/db';
 import { redis } from '../config/redis';
 import { SUPER_ADMIN_EMAILS } from '../config/env';
+import { can } from '../services/capabilities';
 
 export interface JwtPayload {
   id:            string;
@@ -10,11 +11,23 @@ export interface JwtPayload {
   role:          string;
   is_admin:      boolean;
   department_id: string | null;
-  cap_overrides?: string[];
+  /**
+   * Per-user capability grants. Always populated by requireAuth (defaults to []),
+   * so it is NOT optional — that guarantee is what lets authz helpers demand it
+   * and stops overrides from being silently dropped at a call site.
+   */
+  cap_overrides: string[];
   tv?:           number;
   iat?:          number;
   exp?:          number;
 }
+
+/**
+ * What actually goes INTO the signed token. cap_overrides is deliberately absent:
+ * capabilities are resolved per request (Redis/DB) so a revoked grant takes effect
+ * immediately instead of living in an un-revocable token until it expires.
+ */
+export type TokenPayload = Omit<JwtPayload, 'cap_overrides'>;
 
 export interface UserState {
   is_active:      boolean;
@@ -117,13 +130,43 @@ export function isAdminUser(user?: { role?: string; is_admin?: boolean | null } 
   return Boolean(user?.is_admin);
 }
 
+/**
+ * Admin PANEL access — `is_admin` OR the can_admin capability (role flag or
+ * per-user 管理者パネルアクセス). Delegated admins can manage masters but must NOT
+ * be able to grant permissions or create admins: guard those specific endpoints
+ * with `requireSuperAdmin` below, never with this.
+ */
 export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   if (!req.user) {
     res.status(401).json({ error: 'Not authenticated' });
     return;
   }
+  void can(req.user, 'can_admin')
+    .then((allowed) => {
+      if (!allowed) { res.status(403).json({ error: 'Admin permissions required' }); return; }
+      next();
+    })
+    .catch(() => {
+      // Capability lookup failed (DB/Redis) → fail CLOSED unless truly is_admin.
+      if (isAdminUser(req.user)) { next(); return; }
+      res.status(403).json({ error: 'Admin permissions required' });
+    });
+}
+
+/**
+ * Privilege-escalation guard: TRUE `is_admin` only, never satisfiable by a
+ * capability override. Required on anything that can widen access — granting
+ * admin, editing per-user capability overrides, editing role permissions,
+ * creating/deleting roles. Without this, a can_admin user could simply grant
+ * themselves is_admin and the delegation boundary would be decorative.
+ */
+export function requireSuperAdmin(req: Request, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({ error: 'Not authenticated' });
+    return;
+  }
   if (!isAdminUser(req.user)) {
-    res.status(403).json({ error: 'Admin permissions required' });
+    res.status(403).json({ error: 'この操作は管理者のみ実行できます' });
     return;
   }
   next();

@@ -19,6 +19,7 @@ import type { drive_v3 } from 'googleapis';
 import fs from 'fs';
 import { Readable } from 'stream';
 import { env } from '../config/env';
+import { redis } from '../config/redis';
 
 // ── Folder category map ───────────────────────────────────────────────────────
 export type DriveFolder = 'receipts' | 'invoices' | 'transportation' | 'contracts' | 'other';
@@ -108,23 +109,63 @@ async function getAccessToken(): Promise<string> {
 // Fetch Drive's auto-generated thumbnail (images, PDF, Office docs) — a few KB,
 // rendered by Google. Returns null when the file has no thumbnail (unsupported
 // type). `size` sizes the longest edge via the thumbnailLink =sNNN token.
+/**
+ * Fetch a Drive-generated thumbnail, cached in Redis.
+ *
+ * WHY the cache: the uncached path costs ~860ms of measured wall time because it
+ * makes three sequential calls to Google (metadata → token → download). A page
+ * with several attachments therefore burned seconds and, via the browser's
+ * 6-connections-per-origin limit, delayed every other API request behind it.
+ * The HTTP `max-age` on the response only helps the SAME browser on a repeat
+ * view — a new user/tab paid full price every time.
+ *
+ * A thumbnail for a given file+size never changes (Drive files here are
+ * write-once), so this is safe to cache hard. Misses are cached too (as '404')
+ * so files without a thumbnail don't re-hit Drive on every render.
+ */
+const THUMB_TTL_SEC   = 7 * 24 * 60 * 60; // 7 days
+const THUMB_MISS_TTL  = 60 * 60;          // 1 hour — re-check occasionally
+const THUMB_MAX_BYTES = 512 * 1024;       // don't cache anything unexpectedly large
+
 export async function getDriveThumbnail(
   fileId: string,
   size = 220,
 ): Promise<{ buffer: Buffer; contentType: string } | null> {
+  const key = `thumb:${fileId}:${size}`;
+
+  try {
+    const hit = await redis.get(key);
+    if (hit === '404') return null;
+    if (hit) {
+      const sep = hit.indexOf('|');
+      return { contentType: hit.slice(0, sep), buffer: Buffer.from(hit.slice(sep + 1), 'base64') };
+    }
+  } catch { /* Redis down → fall through to Drive */ }
+
   const drive = getDrive();
   const meta = await drive.files.get({
     fileId,
     fields: 'thumbnailLink,hasThumbnail',
     supportsAllDrives: true,
   });
-  if (!meta.data.hasThumbnail || !meta.data.thumbnailLink) return null;
+  if (!meta.data.hasThumbnail || !meta.data.thumbnailLink) {
+    void redis.setex(key, THUMB_MISS_TTL, '404').catch(() => {});
+    return null;
+  }
   const link = meta.data.thumbnailLink.replace(/=s\d+$/, `=s${size}`);
   const token = await getAccessToken();
   const resp = await fetch(link, { headers: { Authorization: `Bearer ${token}` } });
-  if (!resp.ok) return null;
+  if (!resp.ok) {
+    void redis.setex(key, THUMB_MISS_TTL, '404').catch(() => {});
+    return null;
+  }
   const buffer = Buffer.from(await resp.arrayBuffer());
-  return { buffer, contentType: resp.headers.get('content-type') ?? 'image/jpeg' };
+  const contentType = resp.headers.get('content-type') ?? 'image/jpeg';
+
+  if (buffer.byteLength <= THUMB_MAX_BYTES) {
+    void redis.setex(key, THUMB_TTL_SEC, `${contentType}|${buffer.toString('base64')}`).catch(() => {});
+  }
+  return { buffer, contentType };
 }
 
 // ── Types ─────────────────────────────────────────────────────────────────────

@@ -42,10 +42,14 @@ const queryClient = new QueryClient({
         if (status && status >= 400 && status < 500) return false;
         return failCount < 1;
       },
-      // Paint cached instantly, then always background-revalidate on mount (SWR).
-      // This is what makes a post-deploy load reflect updates without a manual
-      // storage clear — the stale paint is replaced as soon as fresh data lands.
-      refetchOnMount:       'always',
+      // NOTE: deliberately NOT 'always'. The default (refetch when STALE) already
+      // gives the post-deploy / next-morning freshness we want, because a cache
+      // rehydrated from localStorage is always older than staleTime — so it
+      // revalidates on the first mount anyway. 'always' additionally refetched on
+      // EVERY mount, which measured as ~20 duplicate /permissions and
+      // /approvals/pending/count calls per session: no freshness gain, and with
+      // the browser's 6-connections-per-origin limit it delayed real requests.
+      refetchOnMount:       true,
       // SSEProvider drives invalidation — window focus refetch would be noise
       refetchOnWindowFocus: false,
       refetchOnReconnect:   true,
@@ -60,9 +64,23 @@ const queryClient = new QueryClient({
 // Persist dashboard/template/reference queries to localStorage.
 // Infinite queries (pagination) and auth-state are excluded — they're either
 // too large or contain session-sensitive data handled separately.
+// These must NEVER be restored from localStorage. They are cursor-paginated
+// (infinite) lists whose freshness is the whole point — a rehydrated snapshot
+// paints BEFORE any network request, so a stale/empty page appeared first and the
+// real rows only showed up after revalidation ("blank for a while, then it came
+// back"). Clearing site storage "fixed" it for the same reason.
+//
+// NOTE: these strings are matched against queryKey[0] — they MUST equal the real
+// keys. The previous list used 'accountingApps' / 'historyApps' / 'adminApps',
+// none of which exist (the real keys are 'accountingSettlements' /
+// 'myApplications' / ['admin','applications']), so nothing was actually excluded.
+// If you rename a query key, update it here too.
 const EXCLUDED_PERSIST_KEYS = new Set([
-  'approvalHistory', 'adminApps', 'appDetailHistory',
-  'historyApps', 'accountingApps',
+  'accountingSettlements', // Accounting list (infinite)
+  'myApplications',        // History list (infinite)
+  'approvalHistory',       // Approval history (infinite)
+  'pendingApprovals',      // Approvals inbox (infinite)
+  'proxyApprovals',        // Proxy inbox (infinite)
 ]);
 
 export const localPersister = createSyncStoragePersister({
@@ -101,12 +119,15 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         // changes in a way old-shape cache would break the new code. Do NOT tie
         // this to the build/deploy hash — that would drop the whole cache every
         // deploy and kill the instant-paint. Freshness comes from SWR revalidation
-        // (refetchOnMount:'always') + SSE invalidation, not from busting.
-        buster: 'v2',
+        // (refetchOnMount + staleTime) + SSE invalidation, not from busting.
+        buster: 'v3', // bumped: persisted-key exclusions changed, drop old snapshots once
         dehydrateOptions: {
           shouldDehydrateQuery: (query) =>
             query.state.status === 'success' &&
-            !EXCLUDED_PERSIST_KEYS.has(String(query.queryKey[0])),
+            !EXCLUDED_PERSIST_KEYS.has(String(query.queryKey[0])) &&
+            // admin applications list is ['admin','applications',…] — also infinite,
+            // so it can't be matched by queryKey[0] alone.
+            !(query.queryKey[0] === 'admin' && query.queryKey[1] === 'applications'),
         },
       }}
     >

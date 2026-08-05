@@ -5,6 +5,7 @@ import { invalidateRolePermissionsCache } from '../../services/rolePermissionsCa
 import { validateBody } from '../../middlewares/validate';
 import { updatePermissionsSchema, type UpdatePermissionsBody } from '../../schemas/adminSchemas';
 import type pg from 'pg';
+import { requireSuperAdmin } from '../../middlewares/authMiddleware';
 
 const router = Router();
 
@@ -48,7 +49,8 @@ router.get('/role-permissions', async (_req: Request, res: Response): Promise<vo
   }
 });
 
-router.patch('/role-permissions/:role', validateBody(updatePermissionsSchema), async (req: Request, res: Response): Promise<void> => {
+// Editing a role's capabilities can widen access for everyone holding it → true admin only.
+router.patch('/role-permissions/:role', requireSuperAdmin, validateBody(updatePermissionsSchema), async (req: Request, res: Response): Promise<void> => {
   const role = String(req.params.role);
 
   // Role validity is enforced by the role_permissions_role_fkey FK to roles(code)

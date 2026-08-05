@@ -38,7 +38,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     // ── Authorization: if the file is attached to an application, the
     //    caller must have read access to that application. Files with no
     //    application_id (drafts mid-upload) are restricted to uploader.
-    const actor = { id: req.user!.id, role: req.user!.role, is_admin: req.user!.is_admin };
+    const actor = req.user!;
     if (f.application_id) {
       await assertCanReadApp(actor, f.application_id);
     } else if (f.uploader_id !== actor.id && !isAdminUser(req.user)) {
@@ -104,7 +104,7 @@ router.get('/:id/thumbnail', async (req: Request, res: Response): Promise<void> 
       drive_file_id: string | null;
     };
 
-    const actor = { id: req.user!.id, role: req.user!.role, is_admin: req.user!.is_admin };
+    const actor = req.user!;
     if (f.application_id) {
       await assertCanReadApp(actor, f.application_id);
     } else if (f.uploader_id !== actor.id && !isAdminUser(req.user)) {
@@ -218,7 +218,7 @@ router.post('/:id/ocr', async (req: Request, res: Response): Promise<void> => {
     };
 
     // Auth: same as GET
-    const actor = { id: req.user!.id, role: req.user!.role, is_admin: req.user!.is_admin };
+    const actor = req.user!;
     if (f.application_id) {
       await assertCanReadApp(actor, f.application_id);
     } else if (f.uploader_id !== actor.id && !isAdminUser(req.user)) {

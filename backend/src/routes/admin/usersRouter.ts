@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import argon2 from 'argon2';
 import { query, withTransaction, pool } from '../../config/db';
-import { invalidateUserStateCache } from '../../middlewares/authMiddleware';
+import { invalidateUserStateCache, requireSuperAdmin, isAdminUser } from '../../middlewares/authMiddleware';
 import { insertOutboxEvent } from '../../services/eventOutbox';
 import { SUPER_ADMIN_EMAILS } from '../../config/env';
 import { invalidateAdminReferenceCache } from '../../services/adminReferenceCache';
@@ -30,7 +30,11 @@ async function hasOtherActiveAdmin(userId: string): Promise<boolean> {
   return Boolean(r.rows[0]?.ok);
 }
 
-const VALID_CAPABILITIES = new Set(['can_approve', 'can_settle', 'can_admin']);
+// Must match the CHECK constraint in migration 088 and Capability in
+// services/capabilities.ts.
+const VALID_CAPABILITIES = new Set([
+  'can_approve', 'can_settle', 'can_admin', 'can_view_all', 'can_approve_all',
+]);
 
 // ─── Users ────────────────────────────────────────────────────────────────────
 
@@ -55,8 +59,21 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
   }
 });
 
+/**
+ * Only a true admin may grant/revoke the admin flag. A delegated admin
+ * (can_admin) can manage users but must not be able to mint admins — otherwise
+ * the delegation boundary is decorative. Returns true if the request was rejected.
+ */
+function blockedAdminFlagChange(req: Request, res: Response, wants: boolean | undefined): boolean {
+  if (wants === undefined) return false;
+  if (isAdminUser(req.user)) return false;
+  res.status(403).json({ error: '管理者権限の付与・変更は管理者のみ実行できます' });
+  return true;
+}
+
 router.post('/users', validateBody(createUserSchema), async (req: Request, res: Response): Promise<void> => {
   const { full_name, email, role, is_admin, department_id, password, is_active } = req.body as CreateUserBody;
+  if (is_admin && blockedAdminFlagChange(req, res, is_admin)) return;
   try {
     const hash = password ? await argon2.hash(password) : null;
     const rateRow = await query(
@@ -85,6 +102,7 @@ router.post('/users', validateBody(createUserSchema), async (req: Request, res: 
 router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, res: Response): Promise<void> => {
   const { id } = req.params;
   const { full_name, email, role, is_admin, department_id, password, is_active } = req.body as UpdateUserBody;
+  if (blockedAdminFlagChange(req, res, is_admin)) return;
 
   try {
     // ─── SUPER ADMIN SAFEGUARD ───
@@ -332,7 +350,8 @@ router.get('/users/:id/capability-overrides', async (req: Request, res: Response
   }
 });
 
-router.put('/users/:id/capability-overrides', async (req: Request, res: Response): Promise<void> => {
+// Granting capabilities is itself a privilege-escalation surface → true admin only.
+router.put('/users/:id/capability-overrides', requireSuperAdmin, async (req: Request, res: Response): Promise<void> => {
   const { capabilities } = req.body as { capabilities?: string[] };
   if (!Array.isArray(capabilities)) {
     res.status(400).json({ error: 'capabilities must be an array' }); return;

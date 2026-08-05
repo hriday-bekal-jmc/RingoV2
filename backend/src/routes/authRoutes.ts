@@ -9,7 +9,7 @@ import {
   invalidateUserStateCache,
   loadUserState,
   requireAuth,
-  type JwtPayload,
+  type JwtPayload, TokenPayload,
 } from '../middlewares/authMiddleware';
 import { authLimiter } from '../middlewares/rateLimit';
 import { env, SUPER_ADMIN_EMAILS } from '../config/env';
@@ -49,7 +49,7 @@ async function issueToken(
   );
   const tv = (tvRow.rows[0]?.token_version as number | undefined) ?? 0;
   const isAdmin = Boolean(tvRow.rows[0]?.is_admin) || user.is_admin || SUPER_ADMIN_EMAILS.has(user.email.toLowerCase());
-  const payload: JwtPayload = {
+  const payload: TokenPayload = {
     id:            user.id,
     email:         user.email,
     role:          user.role,

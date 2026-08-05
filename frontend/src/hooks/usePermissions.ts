@@ -19,6 +19,8 @@ interface RolePermRow {
   canApprove: boolean;
   canSettle: boolean;
   canAdmin: boolean;
+  canViewAll?: boolean;
+  canApproveAll?: boolean;
   navPages: string[];
 }
 
@@ -49,7 +51,13 @@ export function usePermissions(roleOverride?: string, isAdminOverride?: boolean)
   const overrides   = user?.cap_overrides ?? [];
   const hasOverride = (cap: string) => overrides.includes(cap);
 
-  const canApprove = dbRow.canApprove || isAdmin || hasOverride('can_approve');
+  // Mirrors services/capabilities.ts on the server: additive only — an override or
+  // the admin flag GRANTS, never revokes. This is display/nav only; the server
+  // re-checks every request, so a stale client can't widen access.
+  const canViewAll    = Boolean(dbRow.canViewAll)    || isAdmin || hasOverride('can_view_all');
+  const canApproveAll = Boolean(dbRow.canApproveAll) || isAdmin || hasOverride('can_approve_all');
+  // 全社承認 implies ordinary approval rights (it is a superset).
+  const canApprove = dbRow.canApprove || isAdmin || hasOverride('can_approve') || canApproveAll;
   const canSettle  = dbRow.canSettle  || isAdmin || hasOverride('can_settle');
   const canAdmin   = dbRow.canAdmin   || isAdmin || hasOverride('can_admin');
 
@@ -70,6 +78,8 @@ export function usePermissions(roleOverride?: string, isAdminOverride?: boolean)
     canApprove,
     canSettle,
     canAdmin,
+    canViewAll,
+    canApproveAll,
     navItems: finalNavItems,
   };
 }

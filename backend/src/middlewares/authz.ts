@@ -3,7 +3,7 @@
 
 import type pg from 'pg';
 import { query } from '../config/db';
-import { canRoleApprove } from '../services/rolePermissionsCache';
+import { can, capsOf } from '../services/capabilities';
 
 /**
  * Verify a chosen route_id is legal for {template, department, stage}.
@@ -40,20 +40,37 @@ export interface HttpErr extends Error { status: number }
 export const httpErr = (status: number, message: string): HttpErr =>
   Object.assign(new Error(message), { status }) as HttpErr;
 
-interface Actor { id: string; role: string; is_admin?: boolean | null }
+// cap_overrides is a REQUIRED key (value may be undefined) on purpose: making it
+// optional is how per-user grants got silently dropped at several call sites.
+// Pass req.user directly and the compiler keeps you honest.
+interface Actor {
+  id: string;
+  role: string;
+  is_admin?: boolean | null;
+  cap_overrides: string[] | null | undefined;
+}
 
 const actorIsAdmin = (actor: Actor): boolean => Boolean(actor.is_admin);
 
 /**
  * Can the actor READ this application?
- * Allowed (least-privilege — no department-wide visibility):
- *   - the applicant themselves
- *   - anyone on the approval route: an assigned approver (approver_id), the
- *     originally-assigned approver before a proxy swap (original_approver_id),
- *     or anyone who already acted on it (acted_by)
- *   - ADMIN
- * A user's role/can_approve capability alone does NOT grant read — you must have
- * a direct relationship to this specific application.
+ *
+ * Scope model — relationship first, capability second. Rank alone never grants
+ * visibility (department-wide read was deliberately removed):
+ *
+ *   RELATIONSHIP (no capability needed)
+ *     - the applicant themselves
+ *     - anyone on the approval route: assigned approver (approver_id), the
+ *       originally-assigned approver before a proxy swap (original_approver_id),
+ *       or anyone who already acted (acted_by)
+ *
+ *   CAPABILITY
+ *     - is_admin                      → everything
+ *     - can_view_all / can_approve_all → everything (全社閲覧 / 全社承認)
+ *     - can_settle                    → SCOPED: only applications that entered the
+ *       settlement pipeline (a settlements row exists). Accounting staff must be
+ *       able to open the rows on their own page — previously they saw the row and
+ *       got 403 on click — but they get no window into pure-ringi applications.
  */
 export async function assertCanReadApp(
   actor: Actor,
@@ -61,6 +78,9 @@ export async function assertCanReadApp(
   client?: pg.PoolClient,
 ): Promise<void> {
   if (actorIsAdmin(actor)) return;
+
+  const caps = await capsOf(actor, ['can_view_all', 'can_approve_all', 'can_settle']);
+  if (caps.can_view_all || caps.can_approve_all) return; // company-wide readers
 
   const q = client ? client.query.bind(client) : query;
   const r = await q(
@@ -73,9 +93,11 @@ export async function assertCanReadApp(
          OR s.approver_id = $2
          OR s.original_approver_id = $2
          OR s.acted_by = $2
+         -- 精算管理: scoped to applications that reached the settlement pipeline
+         OR ($3::boolean AND EXISTS (SELECT 1 FROM settlements st WHERE st.application_id = a.id))
        )
      LIMIT 1`,
-    [appId, actor.id],
+    [appId, actor.id, caps.can_settle],
   );
   if (r.rows.length === 0) throw httpErr(403, 'この申請を閲覧する権限がありません');
 }
@@ -125,17 +147,36 @@ export async function assertCanActOnStep(
 
   if (actorIsAdmin(actor)) return step;
 
-  // Explicit approver assigned → must be actor
+  // Explicit approver assigned → normally must BE that actor. 全社承認
+  // (can_approve_all) may act on anyone's step — for covering an absence or
+  // unblocking a stuck route — but that bypasses the segregation of duties the
+  // route exists to enforce, so it is written to audit_logs with the approver who
+  // was actually supposed to act. Without that trail the approval history becomes
+  // unexplainable, which is the whole point of this app.
   if (step.approver_id) {
-    if (step.approver_id !== actor.id) {
-      throw httpErr(403, 'この承認ステップはあなたに割り当てられていません');
+    if (step.approver_id === actor.id) return step;
+
+    if (await can(actor, 'can_approve_all')) {
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'OUT_OF_ROUTE_APPROVAL', 'approval_step', $2, $3::jsonb)`,
+        [actor.id, step.id, JSON.stringify({
+          application_id:      appId,
+          assigned_approver_id: step.approver_id,
+          stage:               step.stage,
+          step_order:          step.step_order,
+          via:                 'can_approve_all',
+        })],
+      );
+      return step;
     }
-    return step;
+    throw httpErr(403, 'この承認ステップはあなたに割り当てられていません');
   }
 
-  // Unassigned step → role gate by CAPABILITY (role_permissions.can_approve),
-  // same for both stages — matches every other approver-role check in the app.
-  if (!(await canRoleApprove(actor.role, false))) {
+  // Unassigned step (legacy routes only — the slot system always sets approver_id)
+  // → capability gate. Uses the shared resolver so per-user grants are honoured;
+  // previously this passed loose fields and silently ignored overrides.
+  if (!(await can(actor, 'can_approve')) && !(await can(actor, 'can_approve_all'))) {
     throw httpErr(403, 'この承認ステップを操作する権限がありません');
   }
   return step;

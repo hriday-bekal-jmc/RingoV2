@@ -11,6 +11,8 @@ interface RolePermRow {
   can_approve: boolean;
   can_settle: boolean;
   can_admin: boolean;
+  can_view_all: boolean;
+  can_approve_all: boolean;
   nav_pages: string[];
 }
 
@@ -23,6 +25,8 @@ router.get('/permissions', async (_req: Request, res: Response): Promise<void> =
       canApprove: boolean;
       canSettle: boolean;
       canAdmin: boolean;
+      canViewAll: boolean;
+      canApproveAll: boolean;
       navPages: string[];
     }> = {};
 
@@ -32,6 +36,8 @@ router.get('/permissions', async (_req: Request, res: Response): Promise<void> =
         canApprove: row.can_approve,
         canSettle:  row.can_settle,
         canAdmin:   row.can_admin,
+        canViewAll:    row.can_view_all,
+        canApproveAll: row.can_approve_all,
         navPages:   row.nav_pages,
       };
     }

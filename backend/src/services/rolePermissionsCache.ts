@@ -29,11 +29,18 @@ const CACHE_KEY   = 'role_perms:all';
 const TTL_SEC     = 60;          // L2 (Redis)
 const L1_TTL_MS   = 30 * 1_000;  // L1 (in-process) — ≤ L2 so it never serves older than Redis
 
+/**
+ * Keyed by the DB/capability name (see services/capabilities.ts) so a resolver can
+ * do entry[cap] without a camelCase translation table — one less place to forget
+ * a new capability.
+ */
 interface RolePermEntry {
-  canSubmit:  boolean;
-  canApprove: boolean;
-  canSettle:  boolean;
-  canAdmin:   boolean;
+  can_submit:      boolean;
+  can_approve:     boolean;
+  can_settle:      boolean;
+  can_admin:       boolean;
+  can_view_all:    boolean;
+  can_approve_all: boolean;
 }
 
 type RolePermMap = Record<string, RolePermEntry>;
@@ -43,21 +50,21 @@ let l1: { map: RolePermMap; expiresAt: number } | null = null;
 let inflight: Promise<RolePermMap> | null = null;
 
 async function loadFromDb(): Promise<RolePermMap> {
-  const { rows } = await pool.query<{
-    role:        string;
-    can_submit:  boolean;
-    can_approve: boolean;
-    can_settle:  boolean;
-    can_admin:   boolean;
-  }>('SELECT role, can_submit, can_approve, can_settle, can_admin FROM role_permissions');
+  const { rows } = await pool.query<RolePermEntry & { role: string }>(
+    `SELECT role, can_submit, can_approve, can_settle, can_admin,
+            can_view_all, can_approve_all
+     FROM role_permissions`,
+  );
 
   const map: RolePermMap = {};
   for (const r of rows) {
     map[r.role] = {
-      canSubmit:  r.can_submit,
-      canApprove: r.can_approve,
-      canSettle:  r.can_settle,
-      canAdmin:   r.can_admin,
+      can_submit:      r.can_submit,
+      can_approve:     r.can_approve,
+      can_settle:      r.can_settle,
+      can_admin:       r.can_admin,
+      can_view_all:    r.can_view_all,
+      can_approve_all: r.can_approve_all,
     };
   }
   return map;
@@ -104,24 +111,20 @@ export function invalidateRolePermissionsCache(): void {
   redis.del(CACHE_KEY).catch(() => {});
 }
 
-/** Convenience: can user with given role (or personal overrides) access settlement/accounting? */
+/**
+ * DEPRECATED — use `can(actor, cap)` from services/capabilities.ts instead.
+ *
+ * These take loose fields with an OPTIONAL capOverrides argument, which is exactly
+ * how per-user grants got silently dropped at two call sites. Kept only so any
+ * straggler compiles; the resolver logic itself now lives in capabilities.ts and
+ * is NOT duplicated here.
+ */
 export async function canRoleSettle(role: string, isAdmin: boolean, capOverrides?: string[]): Promise<boolean> {
-  if (isAdmin) return true;
-  if (capOverrides?.includes('can_settle')) return true;
-  const map = await getRolePermissions();
-  return map[role]?.canSettle ?? false;
+  const { can } = await import('./capabilities');
+  return can({ role, is_admin: isAdmin, cap_overrides: capOverrides }, 'can_settle');
 }
 
 export async function canRoleApprove(role: string, isAdmin: boolean, capOverrides?: string[]): Promise<boolean> {
-  if (isAdmin) return true;
-  if (capOverrides?.includes('can_approve')) return true;
-  const map = await getRolePermissions();
-  return map[role]?.canApprove ?? false;
-}
-
-export async function canRoleAdmin(role: string, isAdmin: boolean, capOverrides?: string[]): Promise<boolean> {
-  if (isAdmin) return true;
-  if (capOverrides?.includes('can_admin')) return true;
-  const map = await getRolePermissions();
-  return map[role]?.canAdmin ?? false;
+  const { can } = await import('./capabilities');
+  return can({ role, is_admin: isAdmin, cap_overrides: capOverrides }, 'can_approve');
 }

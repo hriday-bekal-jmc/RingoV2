@@ -622,7 +622,7 @@ router.post('/:id/return', async (req: Request, res: Response): Promise<void> =>
       //    unassigned step / ADMIN. Locks app row + verifies status.
       const currentStep = await assertCanActOnStep(
         client,
-        { id: userId, role, is_admin: req.user!.is_admin },
+        req.user!,
         String(id),
         ['PENDING_APPROVAL', 'PENDING_SETTLEMENT'],
       );
@@ -695,7 +695,7 @@ router.post('/:id/reject', async (req: Request, res: Response): Promise<void> =>
       // ── Authorization: only assigned approver / role-gated / ADMIN
       const currentStep = await assertCanActOnStep(
         client,
-        { id: userId, role, is_admin: req.user!.is_admin },
+        req.user!,
         String(id),
         ['PENDING_APPROVAL', 'PENDING_SETTLEMENT'],
       );

@@ -112,9 +112,13 @@ export default function App() {
         } />
 
         {/* 承認待ち */}
+        {/* Relationship-based: no capability gate. The API only ever returns steps
+            assigned to the caller, so an approver who was put in a route slot can
+            always act even if their ROLE lacks can_approve — the old gate blocked
+            them with an empty page and no explanation. */}
         <Route path="/approvals" element={
           <RequireAuth>
-            <RequirePermission check={(p) => p.canApprove}>
+            <RequirePermission check={() => true}>
               <Approvals />
             </RequirePermission>
           </RequireAuth>
@@ -133,9 +137,10 @@ export default function App() {
         } />
 
         {/* 承認履歴 (lazy) */}
+        {/* Same reasoning as /approvals: this lists only what the caller acted on. */}
         <Route path="/approval-history" element={
           <RequireAuth>
-            <RequirePermission check={(p) => p.canApprove}>
+            <RequirePermission check={() => true}>
               <LazyRoute><ApprovalHistory /></LazyRoute>
             </RequirePermission>
           </RequireAuth>
