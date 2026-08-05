@@ -23,6 +23,7 @@ import FileThumb from '../common/FileThumb';
 import { fieldColSpanClass, flattenFieldGroups } from '../forms/fieldLayout';
 import PatternBadge from '../common/PatternBadge';
 import CollapsibleComment from '../common/CollapsibleComment';
+import { ActedForBox } from '../common/ActedAs';
 import { Sk } from '../common/Skeleton';
 
 interface ApplicationDetail {
@@ -79,6 +80,9 @@ interface StepRow {
   approver_email: string | null;
   approver_avatar: string | null;
   acted_by_name: string | null;
+  /** Authority the actor used — SELF | PROXY | ADMIN | APPROVE_ALL (migration 092). */
+  acted_as:      string | null;
+  actor_avatar:  string | null;
   created_at:    string;
 }
 
@@ -527,6 +531,15 @@ function TimelineCard({ steps, lang, dateLocale }: { steps: StepRow[]; lang: 'ja
             {s.acted_by_name && ` · ${lang === 'en' ? 'by' : '実行'}: ${s.acted_by_name}`}
           </p>
         )}
+        {/* Override — spell out who acted for whom instead of a plain "実行:" line. */}
+        <ActedForBox
+          actedAs={s.acted_as}
+          actorName={s.acted_by_name}
+          actorAvatar={s.actor_avatar}
+          assignedName={s.approver_name}
+          assignedAvatar={s.approver_avatar}
+          lang={lang}
+        />
         {s.comment && (
           <div className={`mt-2 text-xs px-2.5 py-2 rounded-lg min-w-0 overflow-hidden ${
             s.status === 'RETURNED'  ? 'bg-amber-50 border border-amber-200 text-amber-800' :

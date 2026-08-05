@@ -341,7 +341,13 @@ function UserSlotsEditor({ userId, allUsers, departments, onPayloadChange }: {
   const { data: slots = [] } = useQuery<ApprovalSlot[]>({
     queryKey: ['admin', 'approval-slots'],
     queryFn: async () => (await apiClient.get('/admin/approval-slots')).data,
-    staleTime: 30 * 60_000,
+    // 60s, not 30min: this list changes when an admin adds/deletes a slot or a
+    // migration re-phases one, and a 30-minute window (persisted to localStorage)
+    // meant the UI kept showing the OLD phase layout long after the data changed.
+    // 5 min: this endpoint is ETag-backed, so a revalidation costs a ~100-byte
+    // 304, and SSE (ROUTE_CHANGED / PERMISSIONS_UPDATED) refreshes it instantly on
+    // real changes. The window only exists for what SSE cannot see (migrations).
+    staleTime: 5 * 60_000,
   });
 
   const { data: assignments = [], isLoading } = useQuery<SlotAssignment[]>({
@@ -364,7 +370,10 @@ function UserSlotsEditor({ userId, allUsers, departments, onPayloadChange }: {
   const groups: { title: string; type: string }[] = [
     { title: '稟議フェーズ', type: 'RINGI' },
     { title: '精算フェーズ', type: 'SETTLEMENT' },
-    { title: '確認フェーズ', type: 'CONFIRM' },
+    // Acknowledge-only phases — these approvers press 確認, never 承認, and never
+    // block 精算承認済.
+    { title: '精算管理フェーズ（確認のみ）', type: 'SETTLE_MGR' },
+    { title: '確認フェーズ（確認のみ）',     type: 'CONFIRM' },
   ];
 
   if (isLoading) return <div className="text-center text-warmgray-400 text-sm py-8">読み込み中...</div>;
@@ -431,8 +440,10 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
   ).map((r: any) => ({ value: r.code ?? r, label: lang === 'en' ? (r.label_en ?? r.label_ja ?? r) : (r.label_ja ?? r) }));
 
   // Per-user capability overrides
+  // Local state = the EFFECTIVE on/off the admin sees. What gets stored (grant vs
+  // deny vs nothing) is derived on save by comparing against what the role gives.
   const [capOverrides, setCapOverrides] = useState<string[]>([]);
-  const { data: existingOverrides } = useQuery<{ capability: string }[]>({
+  const { data: existingOverrides } = useQuery<{ capability: string; effect?: string }[]>({
     queryKey: ['admin', 'user-overrides', user?.id],
     queryFn: async () => (await apiClient.get(`/admin/users/${user!.id}/capability-overrides`)).data,
     enabled: !isNew && !!user?.id,
@@ -445,13 +456,6 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
   // the admin had just flipped — the switch visibly snapped back and the save sent
   // the server's old set. Local edit state must not be clobbered by background
   // revalidation while a form is open.
-  const seededForUserRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!existingOverrides) return;
-    if (seededForUserRef.current === (user?.id ?? null)) return; // already seeded
-    seededForUserRef.current = user?.id ?? null;
-    setCapOverrides(existingOverrides.map((o) => o.capability));
-  }, [existingOverrides, user?.id]);
   const toggleCap = (cap: string) =>
     setCapOverrides((prev) => prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap]);
 
@@ -471,6 +475,54 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
   });
 
   const set = (k: string, v: any) => setForm((p) => ({ ...p, [k]: v }));
+
+  // What the SELECTED ROLE already grants, read from the same /permissions map that
+  // the Permissions tab edits. Rendered as an ON+locked toggle ("ロールに含む") so an
+  // admin sees the EFFECTIVE permission instead of a misleading OFF switch that
+  // tempts a redundant per-user override. Applies to every capability, not just
+  // approval — whatever the role grants shows as on.
+  const { data: rolePerms } = useQuery<Record<string, {
+    canApprove: boolean; canSettle: boolean; canAdmin: boolean;
+    canViewAll?: boolean; canApproveAll?: boolean; navPages: string[];
+  }>>({
+    queryKey: ['permissions'],
+    queryFn: async () => (await apiClient.get('/permissions')).data,
+    // 5 min: this endpoint is ETag-backed, so a revalidation costs a ~100-byte
+    // 304, and SSE (ROUTE_CHANGED / PERMISSIONS_UPDATED) refreshes it instantly on
+    // real changes. The window only exists for what SSE cannot see (migrations).
+    staleTime: 5 * 60_000,
+  });
+  const roleRow = rolePerms?.[form.role];
+  const roleGrants = (cap: string): boolean => {
+    if (!roleRow) return false;
+    switch (cap) {
+      // This toggle means "show the approval menus", and a role grants that either
+      // through its capability flag OR by listing those pages in nav_pages.
+      case 'can_approve':     return roleRow.canApprove || (roleRow.navPages ?? []).includes('/approvals');
+      case 'can_settle':      return roleRow.canSettle;
+      case 'can_admin':       return roleRow.canAdmin;
+      case 'can_view_all':    return Boolean(roleRow.canViewAll);
+      case 'can_approve_all': return Boolean(roleRow.canApproveAll);
+      default:                return false;
+    }
+  };
+
+  const ALL_CAPS = ['can_approve_all', 'can_view_all', 'can_settle', 'can_admin', 'can_approve'] as const;
+
+  // Seed the EFFECTIVE state once per user: what the ROLE grants, plus explicit
+  // ALLOWs, minus explicit DENYs. Waits for BOTH queries so a slow /permissions
+  // response can't seed a half-truth. Never re-seeds while the modal is open —
+  // background revalidation must not clobber in-progress edits.
+  const seededForUserRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!existingOverrides || !rolePerms) return;
+    if (seededForUserRef.current === (user?.id ?? null)) return;
+    seededForUserRef.current = user?.id ?? null;
+    const allow = new Set(existingOverrides.filter((o) => o.effect !== 'DENY').map((o) => o.capability));
+    const deny  = new Set(existingOverrides.filter((o) => o.effect === 'DENY').map((o) => o.capability));
+    setCapOverrides(ALL_CAPS.filter((c) => !deny.has(c) && (allow.has(c) || roleGrants(c))));
+  }, [existingOverrides, rolePerms, user?.id]);
+
 
   // Single save: commit the route edits first (if any), then user fields.
   // If the route save fails, keep the modal open so nothing is silently lost.
@@ -492,12 +544,23 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
     // save would (a) make a delegated admin's ordinary user edit fail, because
     // granting capabilities is restricted to true admins, and (b) rewrite the rows
     // for no reason.
-    const originalCaps = (existingOverrides ?? []).map((o) => o.capability);
-    const capsChanged =
-      originalCaps.length !== capOverrides.length ||
-      [...originalCaps].sort().join(',') !== [...capOverrides].sort().join(',');
+    // Store only DIFFERENCES from the role: ALLOW where the user has it and the role
+    // doesn't, DENY where the role has it and the user shouldn't. Matching the role
+    // stores nothing, so later role changes keep flowing through (inherit).
+    const rows = ALL_CAPS.flatMap((cap) => {
+      const on = capOverrides.includes(cap);
+      const byRole = roleGrants(cap);
+      if (on && !byRole) return [{ capability: cap, effect: 'ALLOW' }];
+      if (!on && byRole) return [{ capability: cap, effect: 'DENY' }];
+      return [];
+    });
+    const key = (r: { capability: string; effect: string }[]) =>
+      r.map((x) => `${x.capability}:${x.effect}`).sort().join(',');
+    const existingRows = (existingOverrides ?? []).map((o) => ({
+      capability: o.capability, effect: o.effect === 'DENY' ? 'DENY' : 'ALLOW',
+    }));
     const payload: Record<string, any> = { ...form, department_id: form.department_id || null };
-    if (capsChanged) payload.cap_overrides = capOverrides;
+    if (key(rows) !== key(existingRows)) payload.cap_overrides = rows;
     if (!payload.password) delete payload.password;
     onSave(payload);
   };
@@ -656,8 +719,14 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                 // Admin is a superset server-side, so show these as ON and locked
                 // rather than writing 5 override rows. Persisting derived state would
                 // leave stale grants behind if Admin is later turned off.
-                const implied = form.is_admin;
-                const on = implied || capOverrides.includes(cap);
+                // Admin stays locked (is_admin is an absolute superset server-side).
+                // A ROLE grant is only a default: the admin may switch it off for this
+                // one person, which is stored as an explicit DENY.
+                const viaAdmin = form.is_admin;
+                const viaRole  = roleGrants(cap);
+                const implied  = viaAdmin;
+                const on = viaAdmin || capOverrides.includes(cap);
+                const denied = viaRole && !on;
                 return (
                   <label key={cap} className={`flex items-start gap-3 select-none group ${implied ? 'opacity-60' : 'cursor-pointer'}`}>
                     <div
@@ -671,9 +740,17 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                         <span className={`text-xs font-medium transition-colors ${on ? 'text-ringo-700' : 'text-warmgray-600'}`}>
                           {lang === 'en' ? labelEn : labelJa}
                         </span>
-                        {implied ? (
+                        {viaAdmin ? (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-warmgray-100 text-warmgray-500 border border-warmgray-200/70">
                             {lang === 'en' ? 'VIA ADMIN' : '管理者に含む'}
+                          </span>
+                        ) : denied ? (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/70">
+                            {lang === 'en' ? 'REVOKED FOR USER' : '個別に解除'}
+                          </span>
+                        ) : on && viaRole ? (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-warmgray-100 text-warmgray-500 border border-warmgray-200/70">
+                            {lang === 'en' ? 'VIA ROLE' : 'ロールに含む'}
                           </span>
                         ) : on && (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-ringo-50 text-ringo-600 border border-ringo-200/60">
@@ -689,11 +766,17 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                 );
               })}
             </div>
-            {form.is_admin && (
+            {form.is_admin ? (
               <p className="text-[11px] text-warmgray-500 mt-3">
                 {lang === 'en'
                   ? 'Admin access already includes every capability above.'
                   : '「Admin access」は上記すべての権限を含みます。'}
+              </p>
+            ) : (
+              <p className="text-[11px] text-warmgray-500 mt-3">
+                {lang === 'en'
+                  ? 'Toggles show the effective permission. Turning off one the role grants revokes it for this user only.'
+                  : 'トグルは実際に有効な権限です。ロールで付与された項目をオフにすると、このユーザーのみ解除されます。'}
               </p>
             )}
           </div>

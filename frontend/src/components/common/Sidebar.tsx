@@ -1,10 +1,11 @@
+import { useMemo } from 'react';
 import { NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { motion } from 'framer-motion';
 import { useAuth } from '../../context/AuthContext';
 import { useSidebar } from '../../context/SidebarContext';
 import { useLang } from '../../context/LanguageContext';
-import { usePermissions } from '../../hooks/usePermissions';
+import { usePermissions, ALL_NAV_ITEMS } from '../../hooks/usePermissions';
 import apiClient from '../../services/apiClient';
 import UserAvatar from './UserAvatar';
 import { preloadRoute } from '../../routes/lazyPages';
@@ -80,17 +81,32 @@ export default function Sidebar() {
   const location = useLocation();
   const perms = usePermissions(user?.role, user?.is_admin);
 
+  // Always fetched, NOT gated on perms.canApprove. It used to be, which created a
+  // catch-22: a user assigned to a route slot whose role lacks the approval flag
+  // never learned they had a pending approval — no badge, no menu, no hint. The
+  // endpoint is scoped to the caller's own steps and returns 0 for everyone else.
   const { data: pendingRes } = useQuery<{ total: number }>({
     queryKey: ['pendingApprovals', 'badge'],
     queryFn: async () => (await apiClient.get('/approvals/pending/count')).data,
-    enabled: perms.canApprove,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
   const pendingCount = pendingRes?.total ?? 0;
 
+  // Menus follow the work: if approvals are actually waiting for this user, surface
+  // 承認待ち / 承認履歴 even when their role's nav_pages omits them. The capability
+  // toggle then only decides whether the menus show with ZERO pending.
+  const navItems = useMemo<typeof perms.navItems>(() => {
+    if (pendingCount === 0) return perms.navItems;
+    const missing = ['/approvals', '/approval-history']
+      .filter((to) => !perms.navItems.some((n) => n.to === to))
+      .map((to) => ALL_NAV_ITEMS.find((n) => n.to === to)!)
+      .filter(Boolean);
+    return missing.length > 0 ? [...perms.navItems, ...missing] : perms.navItems;
+  }, [perms.navItems, pendingCount]);
+
   // Active index for the sliding pill indicator
-  const activeIndex = perms.navItems.findIndex((item) =>
+  const activeIndex = navItems.findIndex((item) =>
     item.to === '/dashboard'
       ? location.pathname === '/dashboard'
       : location.pathname.startsWith(item.to),
@@ -148,7 +164,7 @@ export default function Sidebar() {
 
           {/* Nav */}
           <nav className="relative flex-1 overflow-hidden flex flex-col py-3 px-2 space-y-0.5">
-            {perms.navItems.map((item) => {
+            {navItems.map((item) => {
               const i18nKey = NAV_I18N[item.to] as any;
               const label = i18nKey ? t(i18nKey) : item.label;
               return (
@@ -273,7 +289,7 @@ export default function Sidebar() {
             gap: '2px',
           }}
         >
-            {perms.navItems.map((item, idx) => {
+            {navItems.map((item, idx) => {
             const short = NAV_SHORT[item.to];
             const label = short
               ? (lang === 'en' ? short.en : short.ja)

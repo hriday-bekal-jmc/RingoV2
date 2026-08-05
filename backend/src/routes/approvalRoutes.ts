@@ -11,6 +11,9 @@ import { decodeCursor, encodeCursor, parsePageLimit } from '../services/paginati
 import { extractRowPreview } from '../services/rowPreview';
 import { swrJson, SWR_HARD_TTL_SEC, invalidateCachePattern } from '../services/cache';
 import type pg from 'pg';
+import { canSeeAllApplications } from '../services/capabilities';
+import { ROUTE_ACTIVE_STATUSES, canActOnStatus, stepActionable } from '../services/stepGate';
+import { resolveActingAuthority } from '../middlewares/authz';
 
 const router = Router();
 router.use(requireAuth);
@@ -20,7 +23,8 @@ router.use(mutationLimiter);
 // Sub-millisecond: single indexed COUNT on approval_steps.
 router.get('/pending/count', async (req: Request, res: Response): Promise<void> => {
   const { id: userId } = req.user!;
-  const systemView = isAdminUser(req.user) && req.query.all === 'true';
+  // Company-wide view is a CAPABILITY (全社閲覧 / 全社承認), not just is_admin.
+  const systemView = req.query.all === 'true' && await canSeeAllApplications(req.user);
   try {
     const r = await query(
       systemView
@@ -28,19 +32,19 @@ router.get('/pending/count', async (req: Request, res: Response): Promise<void> 
            FROM approval_steps s
            JOIN applications a ON a.id = s.application_id
            WHERE s.status = 'PENDING'
-             AND a.status IN ('PENDING_APPROVAL','PENDING_SETTLEMENT')
+             AND ${stepActionable('s')}
              AND a.archived_at IS NULL`
         : `SELECT
              (SELECT COUNT(*)::int FROM approval_steps s
               JOIN applications a ON a.id = s.application_id
               WHERE s.status = 'PENDING'
-                AND a.status IN ('PENDING_APPROVAL','PENDING_SETTLEMENT')
+                AND ${stepActionable('s')}
                 AND a.archived_at IS NULL
                 AND s.approver_id = $1) AS total,
              (SELECT COUNT(DISTINCT a.id)::int
               FROM applications a
               JOIN approval_steps ps ON ps.application_id = a.id AND ps.status = 'PENDING'
-              WHERE a.status IN ('PENDING_APPROVAL','PENDING_SETTLEMENT')
+              WHERE ${stepActionable('ps')}
                 AND a.archived_at IS NULL
                 AND EXISTS (
                   SELECT 1 FROM approval_steps ms
@@ -65,10 +69,15 @@ router.get('/pending/count', async (req: Request, res: Response): Promise<void> 
 const APPROVAL_PAGE_SIZE = 25;
 router.get('/pending', async (req: Request, res: Response): Promise<void> => {
   const { id: userId } = req.user!;
-  const systemView = isAdminUser(req.user) && req.query.all === 'true';
+  // Company-wide view is a CAPABILITY (全社閲覧 / 全社承認), not just is_admin.
+  const systemView = req.query.all === 'true' && await canSeeAllApplications(req.user);
   const limit  = parsePageLimit(req.query.limit, APPROVAL_PAGE_SIZE, 100);
   const offset = Math.max(Number(req.query.offset ?? 0), 0);
   const cursor = decodeCursor(req.query.cursor);
+  // 承認 / 確認 tab split must happen HERE, not on the client: filtering a fetched
+  // page hides matches that live on later pages and reports the wrong total.
+  const actionType = req.query.action_type === 'CONFIRM' || req.query.action_type === 'APPROVE'
+    ? req.query.action_type : null;
   try {
     const result = await query(
       `SELECT
@@ -102,16 +111,17 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
          FROM approval_steps
          WHERE application_id = a.id AND stage = s.stage AND step_order / 100 = s.step_order / 100
        ) step_cnt ON TRUE
-       WHERE a.status IN ('PENDING_APPROVAL', 'PENDING_SETTLEMENT')
+       WHERE ${stepActionable('s')}
          AND a.archived_at IS NULL
          AND ($1 OR s.approver_id = $2)
+         AND ($7::text IS NULL OR COALESCE(s.action_type, 'APPROVE') = $7)
          AND (
            $3::timestamptz IS NULL
            OR (a.created_at, a.id) < ($3::timestamptz, $4::uuid)
          )
        ORDER BY a.created_at DESC, a.id DESC
        LIMIT $5 OFFSET $6`,
-      [systemView, userId, cursor?.created_at ?? null, cursor?.id ?? null, limit + 1, cursor ? 0 : offset],
+      [systemView, userId, cursor?.created_at ?? null, cursor?.id ?? null, limit + 1, cursor ? 0 : offset, actionType],
     );
     const rows    = result.rows;
     const total   = Number(rows[0]?.total_count ?? 0);
@@ -209,7 +219,7 @@ router.get('/pending/proxy', async (req: Request, res: Response): Promise<void> 
          FROM approval_steps
          WHERE application_id = a.id AND stage = ps.stage AND step_order / 100 = ps.step_order / 100
        ) step_cnt ON TRUE
-       WHERE a.status IN ('PENDING_APPROVAL','PENDING_SETTLEMENT')
+       WHERE ${stepActionable('ps')}
          AND a.archived_at IS NULL
          AND EXISTS (
            SELECT 1 FROM approval_steps ms
@@ -272,13 +282,17 @@ router.get('/pending/proxy', async (req: Request, res: Response): Promise<void> 
 });
 
 // ── Shared approve logic — used by single /:id/approve, bulk /bulk-approve, and /:id/proxy-approve ──
+// Takes the WHOLE actor, never loose fields: the authority resolver needs cap_overrides, and
+// dropping it is exactly how per-user grants have silently stopped working before.
+type Actor = NonNullable<Request['user']>;
 async function processSingleApprove(
   appId: string,
-  userId: string,
-  isAdmin: boolean,
+  actor: Actor,
   comment: string | undefined,
-  proxyUserId?: string, // When set: skip assignee check, record proxy_approved_by
+  proxyUserId?: string, // When set: proxy route — records acted_as='PROXY'
 ): Promise<Record<string, unknown>> {
+  const userId  = actor.id;
+  const isAdmin = isAdminUser(actor);
   let recipients: string[] = [];
   const result = await withTransaction(async (client: pg.PoolClient) => {
     const appRow = await client.query(
@@ -286,12 +300,10 @@ async function processSingleApprove(
       [appId],
     );
     if (appRow.rows.length === 0) throw Object.assign(new Error('Application not found'), { status: 404 });
-    if (!['PENDING_APPROVAL', 'PENDING_SETTLEMENT'].includes(appRow.rows[0].status as string)) {
-      throw Object.assign(new Error(`Cannot approve from status: ${appRow.rows[0].status}`), { status: 409 });
-    }
+    const appStatus = String(appRow.rows[0].status);
 
     const currentStepRes = await client.query(
-      `SELECT id, step_order, approver_id, stage FROM approval_steps
+      `SELECT id, step_order, approver_id, stage, action_type, label FROM approval_steps
        WHERE application_id = $1 AND status = 'PENDING'
        ORDER BY step_order ASC LIMIT 1`,
       [appId],
@@ -301,66 +313,65 @@ async function processSingleApprove(
     }
     const currentStep = currentStepRes.rows[0] as {
       id: string; step_order: number; approver_id: string | null; stage: string;
+      action_type: string | null; label: string | null;
     };
 
-    if (proxyUserId) {
-      // Proxy path: verify actor has a WAITING step with higher step_order in same app+stage
-      if (!isAdmin) {
-        const myStepRes = await client.query(
-          `SELECT id FROM approval_steps
-           WHERE application_id = $1 AND stage = $2 AND status = 'WAITING'
-             AND approver_id = $3 AND step_order > $4
-           LIMIT 1`,
-          [appId, currentStep.stage, proxyUserId, currentStep.step_order],
-        );
-        if (myStepRes.rows.length === 0) {
-          throw Object.assign(
-            new Error('この申請を代理承認する権限がありません'),
-            { status: 403 },
-          );
-        }
-      }
-    } else {
-      // Regular path: must be assigned approver or role-gated
-      if (!isAdmin && currentStep.approver_id && currentStep.approver_id !== userId) {
+    // Status gate — must run AFTER the step is known, because the answer depends on
+    // the step type. An acknowledgment (精算管理 / 確認必須) is still owed once the
+    // app has finalized past the route (精算承認済 / 完了); a real approval is not.
+    // See services/stepGate.ts.
+    if (!canActOnStatus(appStatus, currentStep.action_type)) {
+      throw Object.assign(new Error(`Cannot approve from status: ${appStatus}`), { status: 409 });
+    }
+
+    if (proxyUserId && !isAdmin) {
+      // Proxy-specific precondition: the actor must hold a WAITING step further down the
+      // same stage, i.e. be a downstream approver covering for the assignee.
+      const myStepRes = await client.query(
+        `SELECT id FROM approval_steps
+         WHERE application_id = $1 AND stage = $2 AND status = 'WAITING'
+           AND approver_id = $3 AND step_order > $4
+         LIMIT 1`,
+        [appId, currentStep.stage, proxyUserId, currentStep.step_order],
+      );
+      if (myStepRes.rows.length === 0) {
         throw Object.assign(
-          new Error('この承認ステップはあなたに割り当てられていません。別の承認者が担当しています。'),
+          new Error('この申請を代理承認する権限がありません'),
           { status: 403 },
         );
       }
+    }
 
-      if (!isAdmin && !currentStep.approver_id) {
-        const prevActorRes = await client.query(
-          `SELECT acted_by FROM approval_steps
-           WHERE application_id = $1 AND stage = 'RINGI' AND status = 'APPROVED'
-           ORDER BY step_order DESC LIMIT 1`,
-          [appId],
+    // Single authority gate, shared with return/reject. Also writes the audit row for an
+    // override, and tells us what to persist as acted_as.
+    const actedAs = await resolveActingAuthority(client, actor, appId, currentStep, {
+      proxy: Boolean(proxyUserId),
+    });
+
+    // Segregation of duties on legacy unassigned steps: whoever approved the previous step
+    // may not approve the next one too. Admins excepted (they unblock stuck routes).
+    if (!proxyUserId && !isAdmin && !currentStep.approver_id) {
+      const prevActorRes = await client.query(
+        `SELECT acted_by FROM approval_steps
+         WHERE application_id = $1 AND stage = 'RINGI' AND status = 'APPROVED'
+         ORDER BY step_order DESC LIMIT 1`,
+        [appId],
+      );
+      if (prevActorRes.rows.length > 0 && prevActorRes.rows[0].acted_by === userId) {
+        throw Object.assign(
+          new Error('直前のステップを承認した方は、次のステップを承認できません。別の承認者が必要です。'),
+          { status: 403 },
         );
-        if (prevActorRes.rows.length > 0 && prevActorRes.rows[0].acted_by === userId) {
-          throw Object.assign(
-            new Error('直前のステップを承認した方は、次のステップを承認できません。別の承認者が必要です。'),
-            { status: 403 },
-          );
-        }
       }
     }
 
-    if (proxyUserId) {
-      await client.query(
-        `UPDATE approval_steps
-         SET status = 'APPROVED', comment = $2, acted_at = CURRENT_TIMESTAMP,
-             acted_by = $3, proxy_approved_by = $4
-         WHERE id = $1`,
-        [currentStep.id, comment ?? null, userId, proxyUserId],
-      );
-    } else {
-      await client.query(
-        `UPDATE approval_steps
-         SET status = 'APPROVED', comment = $2, acted_at = CURRENT_TIMESTAMP, acted_by = $3
-         WHERE id = $1`,
-        [currentStep.id, comment ?? null, userId],
-      );
-    }
+    await client.query(
+      `UPDATE approval_steps
+       SET status = 'APPROVED', comment = $2, acted_at = CURRENT_TIMESTAMP,
+           acted_by = $3, acted_as = $4, proxy_approved_by = $5
+       WHERE id = $1`,
+      [currentStep.id, comment ?? null, userId, actedAs, proxyUserId ?? null],
+    );
 
     const nextStepRes = await client.query(
       `SELECT id, step_order FROM approval_steps
@@ -371,13 +382,44 @@ async function processSingleApprove(
 
     let updatedApp: Record<string, unknown>;
 
+    // Advance the chain: the next waiting step becomes pending (sequential, and
+    // acknowledgment steps take their turn here too so they land in the right inbox).
+    let advancedTo: number | null = null;
     if (nextStepRes.rows.length > 0) {
       const nextStep = nextStepRes.rows[0] as { id: string; step_order: number };
       await client.query(`UPDATE approval_steps SET status = 'PENDING' WHERE id = $1`, [nextStep.id]);
+      advancedTo = nextStep.step_order;
+    }
+
+    // Does a real APPROVAL still owe this stage? Acknowledgment steps (精算管理 /
+    // 確認必須, action_type='CONFIRM') deliberately do NOT count: the settlement is
+    // approved once the last approver signs, so the app moves to 精算管理一覧 while
+    // the acknowledgments stay open. Otherwise 精算管理 could never reach the page
+    // where their own work happens.
+    const blockingRes = await client.query(
+      `SELECT 1 FROM approval_steps
+       WHERE application_id = $1 AND stage = $2
+         AND status IN ('PENDING', 'WAITING')
+         AND COALESCE(action_type, 'APPROVE') <> 'CONFIRM'
+       LIMIT 1`,
+      [appId, currentStep.stage],
+    );
+    const stageStillBlocked = blockingRes.rows.length > 0;
+
+    // Only finalize from a not-yet-finalized status — an acknowledgment arriving
+    // after accounting already closed the app must never drag it back from
+    // COMPLETED to SETTLEMENT_APPROVED.
+    const preFinalRes = await client.query(`SELECT status FROM applications WHERE id = $1`, [appId]);
+    const notFinalizedYet = ROUTE_ACTIVE_STATUSES
+      .includes(String(preFinalRes.rows[0]?.status ?? ''));
+
+    if (stageStillBlocked || !notFinalizedYet) {
       const appRes = await client.query(
         `SELECT id, status, application_number FROM applications WHERE id = $1`, [appId],
       );
-      updatedApp = { ...appRes.rows[0], advanced_to_step: nextStep.step_order };
+      updatedApp = advancedTo !== null
+        ? { ...appRes.rows[0], advanced_to_step: advancedTo }
+        : appRes.rows[0];
     } else {
       const year = new Date().getFullYear();
       const tmplRes = await client.query(
@@ -415,13 +457,21 @@ async function processSingleApprove(
          RETURNING id, status, application_number`,
         [appId, newStatus, appNumber],
       );
-      updatedApp = appRes.rows[0];
+      updatedApp = advancedTo !== null
+        ? { ...appRes.rows[0], advanced_to_step: advancedTo }
+        : appRes.rows[0];
     }
 
     await client.query(
-      `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-       VALUES ('APPROVAL_APPROVE', 'application', $1, $2::jsonb)`,
-      [appId, JSON.stringify({ step: currentStep.step_order, actor: userId, comment: comment ?? null })],
+      `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($3, 'APPROVAL_APPROVE', 'application', $1, $2::jsonb)`,
+      [appId, JSON.stringify({
+        step:        currentStep.step_order,
+        label:       currentStep.label,
+        acted_as:    actedAs,
+        assigned_to: currentStep.approver_id,
+        comment:     comment ?? null,
+      }), userId],
     );
 
     const isSettlementStage = currentStep.stage === 'SETTLEMENT';
@@ -488,7 +538,7 @@ router.post('/bulk-approve', async (req: Request, res: Response): Promise<void> 
   try {
     const results = await Promise.allSettled(
       (applicationIds as string[]).map((id) =>
-        processSingleApprove(String(id), userId, isAdmin, comment),
+        processSingleApprove(String(id), req.user!, comment),
       ),
     );
 
@@ -532,7 +582,7 @@ router.post('/bulk-proxy-approve', async (req: Request, res: Response): Promise<
   try {
     const results = await Promise.allSettled(
       (applicationIds as string[]).map((id) =>
-        processSingleApprove(String(id), userId, isAdmin, comment, userId),
+        processSingleApprove(String(id), req.user!, comment, userId),
       ),
     );
 
@@ -556,9 +606,8 @@ router.post('/:id/approve', async (req: Request, res: Response): Promise<void> =
   const { id } = req.params;
   const { comment } = (req.body ?? {}) as { comment?: string };
   const { id: userId } = req.user!;
-  const isAdmin = isAdminUser(req.user);
   try {
-    const result = await processSingleApprove(String(id), userId, isAdmin, comment);
+    const result = await processSingleApprove(String(id), req.user!, comment);
     void invalidateHistoryCache(userId);
     const status = (result as { status?: string }).status;
     const isFinal = status === 'APPROVED' || status === 'COMPLETED' || status === 'SETTLEMENT_APPROVED';
@@ -592,9 +641,8 @@ router.post('/:id/proxy-approve', async (req: Request, res: Response): Promise<v
   const { id } = req.params;
   const { comment } = (req.body ?? {}) as { comment?: string };
   const { id: userId } = req.user!;
-  const isAdmin = isAdminUser(req.user);
   try {
-    const result = await processSingleApprove(String(id), userId, isAdmin, comment, userId);
+    const result = await processSingleApprove(String(id), req.user!, comment, userId);
     const status = (result as { status?: string }).status;
     const isFinal = status === 'APPROVED' || status === 'COMPLETED' || status === 'SETTLEMENT_APPROVED';
     res.json({
@@ -642,9 +690,10 @@ router.post('/:id/return', async (req: Request, res: Response): Promise<void> =>
       // Mark the pending step as RETURNED (with comment)
       await client.query(
         `UPDATE approval_steps
-         SET status = 'RETURNED', comment = $2, acted_at = CURRENT_TIMESTAMP, acted_by = $3
+         SET status = 'RETURNED', comment = $2, acted_at = CURRENT_TIMESTAMP,
+             acted_by = $3, acted_as = $4
          WHERE id = $1`,
-        [currentStep.id, comment ?? null, userId],
+        [currentStep.id, comment ?? null, userId, currentStep.acted_as],
       );
 
       // Cancel any downstream WAITING steps in the same stage — they are dead branches now.
@@ -655,9 +704,14 @@ router.post('/:id/return', async (req: Request, res: Response): Promise<void> =>
         [id, pendingStage],
       );
       await client.query(
-        `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-         VALUES ('APPROVAL_RETURN', 'application', $1, $2::jsonb)`,
-        [id, JSON.stringify({ actor: userId, comment: comment ?? null })],
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($3, 'APPROVAL_RETURN', 'application', $1, $2::jsonb)`,
+        [id, JSON.stringify({
+          step:        currentStep.step_order,
+          acted_as:    currentStep.acted_as,
+          assigned_to: currentStep.approver_id,
+          comment:     comment ?? null,
+        }), userId],
       );
 
       const recipients = await computeApplicationRecipients(client, String(id), {
@@ -711,14 +765,20 @@ router.post('/:id/reject', async (req: Request, res: Response): Promise<void> =>
       );
       await client.query(
         `UPDATE approval_steps
-         SET status = 'REJECTED', comment = $2, acted_at = CURRENT_TIMESTAMP, acted_by = $3
+         SET status = 'REJECTED', comment = $2, acted_at = CURRENT_TIMESTAMP,
+             acted_by = $3, acted_as = $4
          WHERE id = $1`,
-        [currentStep.id, comment ?? null, userId],
+        [currentStep.id, comment ?? null, userId, currentStep.acted_as],
       );
       await client.query(
-        `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-         VALUES ('APPROVAL_REJECT', 'application', $1, $2::jsonb)`,
-        [id, JSON.stringify({ actor: userId, comment: comment ?? null })],
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($3, 'APPROVAL_REJECT', 'application', $1, $2::jsonb)`,
+        [id, JSON.stringify({
+          step:        currentStep.step_order,
+          acted_as:    currentStep.acted_as,
+          assigned_to: currentStep.approver_id,
+          comment:     comment ?? null,
+        }), userId],
       );
 
       const recipients = await computeApplicationRecipients(client, String(id), {
@@ -750,7 +810,8 @@ router.post('/:id/reject', async (req: Request, res: Response): Promise<void> =>
 // ?approver  (admin + all=true) → filter by approver name (ILIKE)
 router.get('/history', async (req: Request, res: Response): Promise<void> => {
   const userId    = req.user!.id;
-  const systemView = isAdminUser(req.user) && req.query.all === 'true';
+  // Company-wide view is a CAPABILITY (全社閲覧 / 全社承認), not just is_admin.
+  const systemView = req.query.all === 'true' && await canSeeAllApplications(req.user);
   const { template_id, date_from, date_to, applicant, approver, keyword, completion, action_type } = req.query as Record<string, string>;
   const cursor = decodeCursor(req.query.cursor);
 
@@ -835,13 +896,20 @@ router.get('/history', async (req: Request, res: Response): Promise<void> => {
         s.acted_at,
         u_app.full_name AS applicant_name,
         u_app.avatar_url AS applicant_avatar,
+        -- approver_name kept for compatibility, but it is the ACTOR. acted_as + assigned_name
+        -- say whether that actor was the person the route asked for.
         u_act.full_name AS approver_name,
+        u_act.full_name AS actor_name,
+        s.acted_as,
+        s.approver_id  AS assigned_approver_id,
+        u_asg.full_name AS assigned_name,
         a.status AS app_status
       FROM approval_steps s
       JOIN applications a ON s.application_id = a.id
       JOIN form_templates t ON a.template_id = t.id
       LEFT JOIN users u_app ON a.applicant_id = u_app.id
       LEFT JOIN users u_act ON s.acted_by = u_act.id
+      LEFT JOIN users u_asg ON s.approver_id = u_asg.id
       WHERE ${conditions.join(' AND ')}
       ORDER BY s.acted_at DESC NULLS LAST, s.id DESC
       LIMIT $${limitIdx} OFFSET $${offsetIdx}`;

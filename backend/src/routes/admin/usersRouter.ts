@@ -340,7 +340,7 @@ router.patch('/users/:id/notifications', async (req: Request, res: Response): Pr
 router.get('/users/:id/capability-overrides', async (req: Request, res: Response): Promise<void> => {
   try {
     const res2 = await query(
-      `SELECT capability, created_at FROM user_capability_overrides WHERE user_id = $1`,
+      `SELECT capability, effect, created_at FROM user_capability_overrides WHERE user_id = $1`,
       [req.params.id],
     );
     res.json(res2.rows);
@@ -352,10 +352,18 @@ router.get('/users/:id/capability-overrides', async (req: Request, res: Response
 
 // Granting capabilities is itself a privilege-escalation surface → true admin only.
 router.put('/users/:id/capability-overrides', requireSuperAdmin, async (req: Request, res: Response): Promise<void> => {
-  const { capabilities } = req.body as { capabilities?: string[] };
-  if (!Array.isArray(capabilities)) {
+  // Accepts either ['can_settle'] (legacy, = ALLOW) or
+  // [{ capability: 'can_settle', effect: 'DENY' }]. DENY revokes a capability the
+  // ROLE grants — the "everyone in this role except this person" case.
+  type CapInput = string | { capability?: string; effect?: string };
+  const raw = (req.body as { capabilities?: CapInput[] }).capabilities;
+  if (!Array.isArray(raw)) {
     res.status(400).json({ error: 'capabilities must be an array' }); return;
   }
+  const parsed = raw.map((c) => (typeof c === 'string'
+    ? { capability: c, effect: 'ALLOW' }
+    : { capability: String(c?.capability ?? ''), effect: c?.effect === 'DENY' ? 'DENY' : 'ALLOW' }));
+  const capabilities = parsed.map((c) => c.capability);
   const invalid = capabilities.filter((c) => !VALID_CAPABILITIES.has(c));
   if (invalid.length > 0) {
     res.status(400).json({ error: `Invalid capabilities: ${invalid.join(', ')}` }); return;
@@ -367,16 +375,20 @@ router.put('/users/:id/capability-overrides', requireSuperAdmin, async (req: Req
         `DELETE FROM user_capability_overrides WHERE user_id = $1`,
         [req.params.id],
       );
-      if (capabilities.length > 0) {
-        const placeholders = capabilities.map((_, i) => `($1, $${i + 2}, $${capabilities.length + 2})`).join(', ');
+      if (parsed.length > 0) {
+        // ($1 = user, $2 = granted_by, then (capability, effect) pairs)
+        const placeholders = parsed
+          .map((_, i) => `($1, $${i * 2 + 3}, $2, $${i * 2 + 4})`)
+          .join(', ');
         await client.query(
-          `INSERT INTO user_capability_overrides (user_id, capability, granted_by) VALUES ${placeholders}`,
-          [req.params.id, ...capabilities, req.user!.id],
+          `INSERT INTO user_capability_overrides (user_id, capability, granted_by, effect)
+           VALUES ${placeholders}`,
+          [req.params.id, req.user!.id, ...parsed.flatMap((c) => [c.capability, c.effect])],
         );
       }
     });
     await invalidateUserStateCache(String(req.params.id));
-    res.json({ capabilities });
+    res.json({ capabilities: parsed });
   } catch (err) {
     // 23514 = CHECK violation. The only way to hit it here is a capability the app
     // knows about but the DB constraint doesn't — i.e. migration 088 has not been

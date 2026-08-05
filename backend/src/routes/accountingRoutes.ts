@@ -449,9 +449,9 @@ router.post('/settlements/:id/close', async (req: Request, res: Response): Promi
         [id, req.user!.id],
       );
       await client.query(
-        `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-         VALUES ('ACCOUNTING_CLOSE', 'application', $1, $2::jsonb)`,
-        [row.application_id, JSON.stringify({ actor: req.user!.id })],
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($2, 'ACCOUNTING_CLOSE', 'application', $1, '{}'::jsonb)`,
+        [row.application_id, req.user!.id],
       );
 
       const recipients = await computeApplicationRecipients(client, row.application_id, { includeAccounting: true });

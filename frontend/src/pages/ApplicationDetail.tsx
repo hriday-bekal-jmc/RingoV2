@@ -16,6 +16,7 @@ import { flattenFieldGroups } from '../components/forms/fieldLayout';
 import PatternBadge from '../components/common/PatternBadge';
 import CustomSelect from '../components/forms/CustomSelect';
 import RouteTimeline from '../components/common/RouteTimeline';
+import { ActedForBox } from '../components/common/ActedAs';
 import DetailFieldGrid from '../components/forms/DetailFieldGrid';
 import CollapsibleComment from '../components/common/CollapsibleComment';
 import UserAvatar from '../components/common/UserAvatar';
@@ -25,11 +26,19 @@ import UserAvatar from '../components/common/UserAvatar';
 interface Step {
   step_order: number;
   stage: string;
+  /** Which slot the step came from: RINGI | SETTLEMENT | SETTLE_MGR | CONFIRM */
+  slot_type?: string | null;
   label: string;
   status: string;
+  action_type?: string | null;
   approver_id: string | null;
   approver_name: string | null;
   approver_avatar?: string | null;
+  /** Who actually acted, and under what authority — see components/common/ActedAs.tsx */
+  acted_by?: string | null;
+  acted_as?: string | null;
+  actor_name?: string | null;
+  actor_avatar?: string | null;
   comment: string | null;
   acted_at: string | null;
 }
@@ -505,6 +514,14 @@ export default function ApplicationDetail() {
   // Approval actions (visible when current user is a pending approver)
   const [approvalComment, setApprovalComment] = useState('');
   const [approvalAction, setApprovalAction] = useState<'approve' | 'return' | 'reject' | null>(null);
+  // 精算管理 / 確認必須 steps ask for 確認 only — the API refuses 差し戻し/却下 on them, so
+  // the panel must not offer buttons that can only error. Read it off the step the panel
+  // is already gated on (can_approve = this user owns the PENDING step).
+  const { user: currentUser } = useAuth();
+  const myPendingStep = app?.steps?.find(
+    (s) => s.status === 'PENDING' && s.approver_id === currentUser?.id,
+  );
+  const isConfirmStep = myPendingStep?.action_type === 'CONFIRM';
   const { toast: approvalToast, show: showToast, dismiss: dismissApprovalToast } = useToast();
 
   const invalidateApp = () => queryClient.invalidateQueries({ queryKey: ['application', id] });
@@ -512,7 +529,11 @@ export default function ApplicationDetail() {
   const approveMutation = useMutation({
     mutationFn: async (comment: string) => (await apiClient.post(`/approvals/${id}/approve`, { comment })).data,
     onSuccess: (data) => {
-      showToast(data.completed ? `🎉 ${t('status_completed')}` : data.final ? `✅ ${t('approvals_final_btn')}` : `✅ ${t('toast_approved')}`);
+      showToast(
+        data.completed ? `🎉 ${t('status_completed')}`
+        : data.final   ? `✅ ${t('approvals_final_btn')}`
+        : isConfirmStep ? `✅ ${lang === 'en' ? 'Confirmed' : '確認しました'}`
+        : `✅ ${t('toast_approved')}`);
       setApprovalAction(null); setApprovalComment(''); invalidateApp();
     },
     onError: (err: any) => showToast(`${t('toast_approve_fail')}: ${err.message}`, 'error'),
@@ -577,8 +598,23 @@ export default function ApplicationDetail() {
   // ── Shared helpers ────────────────────────────────────────────────────────────
 
   // Filter out CANCELLED steps — dead branches from return+resubmit, no display value
-  const ringiSteps  = app.steps.filter((s) => (s.stage === 'RINGI' || !s.stage) && s.status !== 'CANCELLED');
-  const settleSteps = app.steps.filter((s) => s.stage === 'SETTLEMENT' && s.status !== 'CANCELLED');
+  const live = app.steps.filter((s) => s.status !== 'CANCELLED');
+  // One card per ROUTE PHASE, not per stage: 精算管理 is its own phase (migration 090) and
+  // must not sit inside 精算 or share a box with 確認必須. slot_type (migration 091) is the
+  // source; `stage` is the pre-091 fallback, which keeps acks folded into 精算 as before.
+  const phaseOfStep = (s: Step): 'RINGI' | 'SETTLEMENT' | 'SETTLE_MGR' | 'CONFIRM' => {
+    const st = s.slot_type ?? s.stage;
+    if (st === 'SETTLE_MGR') return 'SETTLE_MGR';
+    if (st === 'CONFIRM' || s.action_type === 'CONFIRM') return 'CONFIRM';
+    return st === 'SETTLEMENT' ? 'SETTLEMENT' : 'RINGI';
+  };
+  const ringiSteps   = live.filter((s) => phaseOfStep(s) === 'RINGI');
+  const settleSteps  = live.filter((s) => phaseOfStep(s) === 'SETTLEMENT');
+  const mgrSteps     = live.filter((s) => phaseOfStep(s) === 'SETTLE_MGR');
+  const ackSteps     = live.filter((s) => phaseOfStep(s) === 'CONFIRM');
+  // Whole settlement stage — used for "was the settlement phase returned?", which must look
+  // at every settlement-stage step regardless of which phase card it renders in.
+  const settleStageSteps = live.filter((s) => s.stage === 'SETTLEMENT');
   const hasSettlementData = app.settlement_data && Object.keys(app.settlement_data).length > 0;
 
   const stepDot = (step: Step) =>
@@ -593,8 +629,9 @@ export default function ApplicationDetail() {
       <div className={stepDot(step)} />
       <div className="-mt-1">
         <div className="font-bold text-sm text-warmgray-800">{step.label}</div>
+        {/* Who was on the route. When someone else actually acted (代理/管理者代行/全社承認)
+            the box below names both — never silently credit one for the other. */}
         <div className="flex items-center gap-1.5 mt-1">
-          {/* Approver avatar — dims once the step is done (approved). Status stays on the dot. */}
           <UserAvatar
             name={step.approver_name || '?'}
             avatarUrl={step.approver_avatar ?? undefined}
@@ -605,6 +642,14 @@ export default function ApplicationDetail() {
             {step.approver_name || t('detail_unassigned')}
           </span>
         </div>
+        <ActedForBox
+          actedAs={step.acted_as}
+          actorName={step.actor_name}
+          actorAvatar={step.actor_avatar}
+          assignedName={step.approver_name}
+          assignedAvatar={step.approver_avatar}
+          lang={lang}
+        />
         {step.acted_at && (
           <div className="text-[10px] text-warmgray-400 mt-1">
             {new Date(step.acted_at).toLocaleString(dateLocale)}
@@ -699,13 +744,28 @@ export default function ApplicationDetail() {
     return nodes;
   };
 
+  // Acknowledgment phase cards. 精算管理 = mustard (money desk), 確認必須 = amber
+  // (circulation). Never collapsible: these phases are at most 3 steps.
+  const ACK_CARD = {
+    SETTLE_MGR: { label: t('phase_settle_mgr'), text: 'text-mustard-700', border: 'border-mustard-300' },
+    CONFIRM:    { label: t('phase_confirm'),    text: 'text-amber-600',   border: 'border-amber-300' },
+  } as const;
+  const ackCard = (phase: keyof typeof ACK_CARD, list: Step[]) => list.length === 0 ? null : (
+    <div className="card pt-6 pb-2">
+      <p className={`text-[10px] font-bold uppercase tracking-widest ${ACK_CARD[phase].text} mb-4 ml-4`}>{ACK_CARD[phase].label}</p>
+      <div className={`relative border-l-2 ${ACK_CARD[phase].border} ml-4 space-y-8 pb-4`}>
+        {list.map(renderStep)}
+      </div>
+    </div>
+  );
+
   // ── RETURNED: detect which phase was returned ────────────────────────────────
   if (app.status === 'RETURNED') {
-    // Settlement return: there are SETTLEMENT steps with status = RETURNED
-    const isSettlementReturned = settleSteps.some((s) => s.status === 'RETURNED');
+    // Settlement return: there are SETTLEMENT-stage steps with status = RETURNED
+    const isSettlementReturned = settleStageSteps.some((s) => s.status === 'RETURNED');
 
     // Find the specific returned step (most recent) for the return-reason banner
-    const allSteps = isSettlementReturned ? settleSteps : ringiSteps;
+    const allSteps = isSettlementReturned ? settleStageSteps : ringiSteps;
     const returnedStep = [...allSteps]
       .sort((a, b) => b.step_order - a.step_order)
       .find((s) => s.status === 'RETURNED');
@@ -795,6 +855,8 @@ export default function ApplicationDetail() {
                 </div>
               </div>
             )}
+            {ackCard('SETTLE_MGR', mgrSteps)}
+            {ackCard('CONFIRM', ackSteps)}
           </div>
 
         </div>
@@ -906,7 +968,11 @@ export default function ApplicationDetail() {
             <div className="card border border-amber-200/70 bg-amber-50/40 space-y-4 animate-fade-up">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-amber-500 text-white flex items-center justify-center text-xs font-bold shrink-0">✓</span>
-                <p className="font-bold text-amber-900 text-sm">{lang === 'en' ? 'Your approval is required' : 'あなたの承認が必要です'}</p>
+                <p className="font-bold text-amber-900 text-sm">
+                  {isConfirmStep
+                    ? (lang === 'en' ? 'Your confirmation is required' : 'あなたの確認が必要です')
+                    : (lang === 'en' ? 'Your approval is required' : 'あなたの承認が必要です')}
+                </p>
               </div>
               {approvalAction ? (
                 <div className="space-y-3">
@@ -928,16 +994,27 @@ export default function ApplicationDetail() {
                       disabled={isMutating || ((approvalAction === 'return' || approvalAction === 'reject') && !approvalComment.trim())}
                       className={`btn text-white text-sm ${approvalAction === 'approve' ? 'bg-emerald-600 hover:bg-emerald-700' : approvalAction === 'return' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-red-600 hover:bg-red-700'} disabled:opacity-50`}
                     >
-                      {isMutating ? '…' : approvalAction === 'approve' ? (lang === 'en' ? '✓ Approve' : '✓ 承認') : approvalAction === 'return' ? (lang === 'en' ? '↩ Return' : '↩ 差し戻し') : (lang === 'en' ? '✕ Reject' : '✕ 却下')}
+                      {isMutating ? '…'
+                        : approvalAction === 'approve' ? (isConfirmStep ? (lang === 'en' ? '✓ Confirm' : '✓ 確認する') : (lang === 'en' ? '✓ Approve' : '✓ 承認'))
+                        : approvalAction === 'return'  ? (lang === 'en' ? '↩ Return' : '↩ 差し戻し')
+                        : (lang === 'en' ? '✕ Reject' : '✕ 却下')}
                     </button>
                     <button onClick={() => { setApprovalAction(null); setApprovalComment(''); }} className="btn btn-ghost text-sm">{lang === 'en' ? 'Cancel' : 'キャンセル'}</button>
                   </div>
                 </div>
               ) : (
+                /* 確認 steps are acknowledge-only — the API refuses 差し戻し/却下 on them,
+                   so offer 確認する alone instead of buttons that always error. */
                 <div className="flex flex-wrap gap-2">
-                  <button onClick={() => setApprovalAction('approve')} className="btn bg-emerald-600 text-white hover:bg-emerald-700 text-sm">✓ {lang === 'en' ? 'Approve' : '承認'}</button>
-                  <button onClick={() => setApprovalAction('return')}  className="btn bg-amber-500  text-white hover:bg-amber-600  text-sm">↩ {lang === 'en' ? 'Return' : '差し戻し'}</button>
-                  <button onClick={() => setApprovalAction('reject')}  className="btn bg-red-600    text-white hover:bg-red-700    text-sm">✕ {lang === 'en' ? 'Reject' : '却下'}</button>
+                  {isConfirmStep ? (
+                    <button onClick={() => setApprovalAction('approve')} className="btn bg-amber-500 text-white hover:bg-amber-600 text-sm">✓ {lang === 'en' ? 'Confirm' : '確認する'}</button>
+                  ) : (
+                    <>
+                      <button onClick={() => setApprovalAction('approve')} className="btn bg-emerald-600 text-white hover:bg-emerald-700 text-sm">✓ {lang === 'en' ? 'Approve' : '承認'}</button>
+                      <button onClick={() => setApprovalAction('return')}  className="btn bg-amber-500  text-white hover:bg-amber-600  text-sm">↩ {lang === 'en' ? 'Return' : '差し戻し'}</button>
+                      <button onClick={() => setApprovalAction('reject')}  className="btn bg-red-600    text-white hover:bg-red-700    text-sm">✕ {lang === 'en' ? 'Reject' : '却下'}</button>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -981,8 +1058,11 @@ export default function ApplicationDetail() {
             </div>
           )}
 
+          {ackCard('SETTLE_MGR', mgrSteps)}
+          {ackCard('CONFIRM', ackSteps)}
+
           {/* Fallback: transportation apps with no steps yet (auto-approved edge case) */}
-          {ringiSteps.length === 0 && settleSteps.length === 0 && (
+          {live.length === 0 && (
             <div className="card pt-6 pb-2">
               <div className="relative border-l-2 border-warmgray-200 ml-4 pb-4 text-sm text-warmgray-400">
                 {lang === 'ja' ? 'ステップなし（自動承認）' : 'No steps (auto-approved)'}

@@ -12,6 +12,7 @@ import CustomSelect from '../components/forms/CustomSelect';
 import RingoLoader from '../components/common/RingoLoader';
 import { Sk } from '../components/common/Skeleton';
 import UserAvatar from '../components/common/UserAvatar';
+import { ActedAsPill, isOverride } from '../components/common/ActedAs';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -29,7 +30,11 @@ interface HistoryItem {
   acted_at: string;
   applicant_name: string | null;
   applicant_avatar: string | null;
+  /** The ACTOR (kept under the old name for compatibility). */
   approver_name: string | null;
+  /** Provenance: authority used + who the route actually asked for. */
+  acted_as: string | null;
+  assigned_name: string | null;
   app_status: string;
 }
 
@@ -462,6 +467,7 @@ export default function ApprovalHistory() {
                         {systemView && item.approver_name && (
                           <span className="text-[10px] text-ringo-500 font-semibold truncate">← {item.approver_name}</span>
                         )}
+                        <ActedAsPill actedAs={item.acted_as} lang={lang} />
                         <span className="text-[10px] text-warmgray-400 ml-auto shrink-0">{item.step_label}</span>
                       </div>
 
@@ -539,6 +545,15 @@ export default function ApprovalHistory() {
                               <span className="block text-sm text-warmgray-700 max-w-[140px] truncate">{item.approver_name ?? '—'}</span>
                               {item.step_label && (
                                 <span className="block text-[11px] text-warmgray-400 max-w-[140px] truncate">{item.step_label}</span>
+                              )}
+                              {/* Acted on someone else's step — name them, or the row lies by omission. */}
+                              {isOverride(item.acted_as) && (
+                                <span className="mt-1 flex flex-col items-start gap-0.5">
+                                  <ActedAsPill actedAs={item.acted_as} lang={lang} />
+                                  <span className="text-[10px] text-warmgray-400 max-w-[140px] truncate">
+                                    {lang === 'en' ? 'for ' : '本来: '}{item.assigned_name ?? '—'}
+                                  </span>
+                                </span>
                               )}
                             </td>
                           )}

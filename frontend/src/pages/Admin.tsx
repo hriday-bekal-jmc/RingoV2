@@ -10,14 +10,15 @@ import UsersTab                   from '../components/admin/UsersTab';
 import ApplicationsTab            from '../components/admin/ApplicationsTab';
 import PermissionsTab             from '../components/admin/PermissionsTab';
 import AllowanceTab               from '../components/admin/AllowanceTab';
+import AuditLogsTab               from '../components/admin/AuditLogsTab';
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
-type Tab = 'users' | 'patterns' | 'applications' | 'forms' | 'allowance' | 'notifications' | 'permissions';
+type Tab = 'users' | 'patterns' | 'applications' | 'forms' | 'allowance' | 'notifications' | 'permissions' | 'audit';
 
 export default function Admin() {
   const [searchParams] = useSearchParams();
-  const VALID_TABS: Tab[] = ['users', 'patterns', 'applications', 'forms', 'allowance', 'notifications', 'permissions'];
+  const VALID_TABS: Tab[] = ['users', 'patterns', 'applications', 'forms', 'allowance', 'notifications', 'permissions', 'audit'];
   const initialTab = (searchParams.get('tab') ?? 'users') as Tab;
   const [tab, setTab] = useState<Tab>(VALID_TABS.includes(initialTab) ? initialTab : 'users');
   const { t, lang } = useLang();
@@ -31,6 +32,7 @@ export default function Admin() {
     { key: 'allowance',    label: '日当レート',             icon: '💴' },
     { key: 'notifications', label: lang === 'ja' ? '通知テンプレート' : 'Notifications', icon: '🔔' },
     { key: 'permissions',  label: t('admin_perms_tab'),   icon: '🛡️' },
+    { key: 'audit',        label: lang === 'ja' ? '監査ログ' : 'Audit Log', icon: '🧾' },
   ];
 
   return (
@@ -66,6 +68,7 @@ export default function Admin() {
           {tab === 'permissions'  && <PermissionsTab showToast={showToast} />}
           {tab === 'allowance'     && <AllowanceTab showToast={showToast} />}
           {tab === 'notifications' && <NotificationTemplatesTab showToast={showToast} />}
+          {tab === 'audit'         && <AuditLogsTab showToast={showToast} />}
         </div>
       </div>
     </Layout>

@@ -17,6 +17,8 @@ export interface JwtPayload {
    * and stops overrides from being silently dropped at a call site.
    */
   cap_overrides: string[];
+  /** Capabilities explicitly revoked for this user — beats the role (migration 089). */
+  cap_denies:    string[];
   tv?:           number;
   iat?:          number;
   exp?:          number;
@@ -27,7 +29,7 @@ export interface JwtPayload {
  * capabilities are resolved per request (Redis/DB) so a revoked grant takes effect
  * immediately instead of living in an un-revocable token until it expires.
  */
-export type TokenPayload = Omit<JwtPayload, 'cap_overrides'>;
+export type TokenPayload = Omit<JwtPayload, 'cap_overrides' | 'cap_denies'>;
 
 export interface UserState {
   is_active:      boolean;
@@ -36,6 +38,8 @@ export interface UserState {
   is_admin:       boolean;
   /** Capabilities granted to this specific user beyond their role */
   cap_overrides?: string[];
+  /** Capabilities revoked for this specific user despite their role */
+  cap_denies?:    string[];
 }
 
 const USER_STATE_TTL_SEC = 60;
@@ -68,7 +72,7 @@ export async function loadUserState(userId: string): Promise<UserState | null> {
   const loadPromise = (async (): Promise<UserState | null> => {
     const [userRes, overridesRes] = await Promise.all([
       query(`SELECT is_active, token_version, role, is_admin, email FROM users WHERE id = $1`, [userId]),
-      query(`SELECT capability FROM user_capability_overrides WHERE user_id = $1`, [userId]),
+      query(`SELECT capability, effect FROM user_capability_overrides WHERE user_id = $1`, [userId]),
     ]);
     if (userRes.rows.length === 0) return null;
 
@@ -77,7 +81,8 @@ export async function loadUserState(userId: string): Promise<UserState | null> {
       token_version: userRes.rows[0].token_version ?? 0,
       role:          userRes.rows[0].role,
       is_admin:      Boolean(userRes.rows[0].is_admin) || SUPER_ADMIN_EMAILS.has(String(userRes.rows[0].email).toLowerCase()),
-      cap_overrides: overridesRes.rows.map((r: any) => r.capability as string),
+      cap_overrides: overridesRes.rows.filter((r: any) => r.effect !== 'DENY').map((r: any) => r.capability as string),
+      cap_denies:    overridesRes.rows.filter((r: any) => r.effect === 'DENY').map((r: any) => r.capability as string),
     };
     await cacheUserState(userId, state);
     return state;
@@ -122,6 +127,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   decoded.role         = state.role;
   decoded.is_admin     = state.is_admin || SUPER_ADMIN_EMAILS.has(decoded.email.toLowerCase());
   decoded.cap_overrides = state.cap_overrides ?? [];
+  decoded.cap_denies    = state.cap_denies ?? [];
   req.user = decoded;
   next();
 }

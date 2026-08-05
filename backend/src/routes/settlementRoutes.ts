@@ -23,9 +23,11 @@ async function insertSettlementApprovalSteps(
   for (let i = 0; i < steps.length; i++) {
     const s = steps[i];
     await client.query(
-      `INSERT INTO approval_steps (application_id, step_order, stage, approver_id, label, action_type, status)
-       VALUES ($1, $2, 'SETTLEMENT', $3, $4, $5, $6)`,
-      [applicationId, s.step_order, s.approver_id, s.label, s.action_type, i === 0 ? 'PENDING' : 'WAITING'],
+      // slot_type keeps the originating slot (SETTLEMENT | SETTLE_MGR | CONFIRM) for display;
+      // stage stays 'SETTLEMENT' because every stage-scoped query relies on it.
+      `INSERT INTO approval_steps (application_id, step_order, stage, slot_type, approver_id, label, action_type, status)
+       VALUES ($1, $2, 'SETTLEMENT', $3, $4, $5, $6, $7)`,
+      [applicationId, s.step_order, s.stage, s.approver_id, s.label, s.action_type, i === 0 ? 'PENDING' : 'WAITING'],
     );
   }
 }
@@ -111,15 +113,15 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
       }
 
       await client.query(
-        `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-         VALUES ('SETTLEMENT_SUBMIT', 'application', $1, $2::jsonb)`,
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($3, 'SETTLEMENT_SUBMIT', 'application', $1, $2::jsonb)`,
         [application_id, JSON.stringify({
           pattern_id: resolvedPatternId,
           steps: resolvedSteps.length,
           skipped_steps: routePolicy.skipped_steps,
           skipped_through_step_order: routePolicy.skipped_through_step_order,
           auto_approved: resolvedSteps.length === 0,
-        })],
+        }), req.user!.id],
       );
 
       const recipients = await computeApplicationRecipients(client, application_id, { includeAccounting: true });

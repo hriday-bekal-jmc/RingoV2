@@ -120,10 +120,10 @@ router.get('/applications/:id', async (req: Request, res: Response): Promise<voi
       ),
       query(
         `SELECT
-           s.id, s.step_order, s.stage, s.label, s.action_type, s.status,
-           s.comment, s.acted_at, s.acted_by, s.created_at,
+           s.id, s.step_order, s.stage, s.slot_type, s.label, s.action_type, s.status,
+           s.comment, s.acted_at, s.acted_by, s.acted_as, s.approver_id, s.created_at,
            u.full_name AS approver_name, u.email AS approver_email, u.avatar_url AS approver_avatar,
-           act.full_name AS acted_by_name
+           act.full_name AS acted_by_name, act.avatar_url AS actor_avatar
          FROM approval_steps s
          LEFT JOIN users u   ON u.id   = s.approver_id
          LEFT JOIN users act ON act.id = s.acted_by

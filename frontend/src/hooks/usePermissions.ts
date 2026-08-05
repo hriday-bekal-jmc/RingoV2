@@ -35,7 +35,10 @@ export function usePermissions(roleOverride?: string, isAdminOverride?: boolean)
   const { data } = useQuery<Record<string, RolePermRow>>({
     queryKey: ['permissions'],
     queryFn: async () => (await apiClient.get('/permissions')).data,
-    staleTime: 30_000,
+    // ETag-backed (304 when unchanged) + invalidated by SSE PERMISSIONS_UPDATED and
+    // by any capability save, so a long window costs nothing and stays correct.
+    // The server re-checks every capability per request regardless of this cache.
+    staleTime: 5 * 60_000,
     gcTime: 5 * 60_000,
   });
 
@@ -49,17 +52,23 @@ export function usePermissions(roleOverride?: string, isAdminOverride?: boolean)
 
   // Per-user capability overrides — additive only (can grant, never revoke)
   const overrides   = user?.cap_overrides ?? [];
+  const denies      = user?.cap_denies ?? [];
+  // Mirrors services/capabilities.ts precedence: explicit DENY beats a role grant,
+  // is_admin beats everything. Display only — the server re-checks every request.
   const hasOverride = (cap: string) => overrides.includes(cap);
+  const isDenied    = (cap: string) => denies.includes(cap);
+  const resolve = (roleFlag: boolean, cap: string) =>
+    isAdmin || (!isDenied(cap) && (roleFlag || hasOverride(cap)));
 
   // Mirrors services/capabilities.ts on the server: additive only — an override or
   // the admin flag GRANTS, never revokes. This is display/nav only; the server
   // re-checks every request, so a stale client can't widen access.
-  const canViewAll    = Boolean(dbRow.canViewAll)    || isAdmin || hasOverride('can_view_all');
-  const canApproveAll = Boolean(dbRow.canApproveAll) || isAdmin || hasOverride('can_approve_all');
+  const canViewAll    = resolve(Boolean(dbRow.canViewAll),    'can_view_all');
+  const canApproveAll = resolve(Boolean(dbRow.canApproveAll), 'can_approve_all');
   // 全社承認 implies ordinary approval rights (it is a superset).
-  const canApprove = dbRow.canApprove || isAdmin || hasOverride('can_approve') || canApproveAll;
-  const canSettle  = dbRow.canSettle  || isAdmin || hasOverride('can_settle');
-  const canAdmin   = dbRow.canAdmin   || isAdmin || hasOverride('can_admin');
+  const canApprove = resolve(dbRow.canApprove, 'can_approve') || canApproveAll;
+  const canSettle  = resolve(dbRow.canSettle,  'can_settle');
+  const canAdmin   = resolve(dbRow.canAdmin,   'can_admin');
 
   // Nav: admins see all. Overrides add the matching page if not already present.
   let finalNavItems = isAdmin ? ALL_NAV_ITEMS : navItems;

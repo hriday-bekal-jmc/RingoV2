@@ -32,6 +32,7 @@ interface SlotUsage { label_ja: string; is_system: boolean; user_assignments: nu
 const SLOT_TYPE_COLOR: Record<string, string> = {
   RINGI:      'bg-ringo-50 text-ringo-700 border-ringo-200/60',
   SETTLEMENT: 'bg-teal-50 text-teal-700 border-teal-200/60',
+  SETTLE_MGR: 'bg-amber-50 text-amber-700 border-amber-200/60',
   CONFIRM:    'bg-violet-50 text-violet-700 border-violet-200/60',
 };
 
@@ -122,9 +123,12 @@ function PatternEditor({ pattern, slots: initialSlots, onClose, showToast }: {
     });
   };
 
-  const ringiSlots   = localSlots.filter(s => s.slot_type === 'RINGI');
-  const settleSlots  = localSlots.filter(s => s.slot_type === 'SETTLEMENT');
-  const confirmSlots = localSlots.filter(s => s.slot_type === 'CONFIRM');
+  const ringiSlots     = localSlots.filter(s => s.slot_type === 'RINGI');
+  const settleSlots    = localSlots.filter(s => s.slot_type === 'SETTLEMENT');
+  // 精算管理 is its own phase: acknowledge-only (確認), never approve, and it does
+  // not hold up 精算承認済 / the accounting page.
+  const settleMgrSlots = localSlots.filter(s => s.slot_type === 'SETTLE_MGR');
+  const confirmSlots   = localSlots.filter(s => s.slot_type === 'CONFIRM');
 
   return (
     <>
@@ -195,7 +199,8 @@ function PatternEditor({ pattern, slots: initialSlots, onClose, showToast }: {
               </div>
               <SlotToggleGroup title="稟議フェーズ"  slotType="RINGI"      slots={ringiSlots}   active={activeSlotIds} onToggle={toggleSlot} onNewSlot={handleNewSlot} onDeleteSlot={handleDeleteSlot} />
               <SlotToggleGroup title="精算フェーズ"  slotType="SETTLEMENT" slots={settleSlots}  active={activeSlotIds} onToggle={toggleSlot} onNewSlot={handleNewSlot} onDeleteSlot={handleDeleteSlot} />
-              <SlotToggleGroup title="確認フェーズ"  slotType="CONFIRM"    slots={confirmSlots} active={activeSlotIds} onToggle={toggleSlot} onNewSlot={handleNewSlot} onDeleteSlot={handleDeleteSlot} />
+              <SlotToggleGroup title="精算管理フェーズ（確認のみ）" slotType="SETTLE_MGR" slots={settleMgrSlots} active={activeSlotIds} onToggle={toggleSlot} onNewSlot={handleNewSlot} onDeleteSlot={handleDeleteSlot} />
+              <SlotToggleGroup title="確認フェーズ（確認のみ）"     slotType="CONFIRM"    slots={confirmSlots}   active={activeSlotIds} onToggle={toggleSlot} onNewSlot={handleNewSlot} onDeleteSlot={handleDeleteSlot} />
             </div>
           </div>
 
@@ -390,7 +395,13 @@ export default function PatternsTab({ showToast }: {
   const { data: slots = [] } = useQuery<ApprovalSlot[]>({
     queryKey: ['admin', 'approval-slots'],
     queryFn: async () => (await apiClient.get('/admin/approval-slots')).data,
-    staleTime: 30 * 60_000,
+    // 60s, not 30min: this list changes when an admin adds/deletes a slot or a
+    // migration re-phases one, and a 30-minute window (persisted to localStorage)
+    // meant the UI kept showing the OLD phase layout long after the data changed.
+    // 5 min: this endpoint is ETag-backed, so a revalidation costs a ~100-byte
+    // 304, and SSE (ROUTE_CHANGED / PERMISSIONS_UPDATED) refreshes it instantly on
+    // real changes. The window only exists for what SSE cannot see (migrations).
+    staleTime: 5 * 60_000,
   });
 
   const { data: departments = [] } = useQuery<Department[]>({

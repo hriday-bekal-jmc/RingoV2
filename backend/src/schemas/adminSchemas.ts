@@ -103,7 +103,7 @@ export type UpsertDeptSlotsBody = z.infer<typeof upsertDeptSlotsSchema>;
 
 export const createSlotSchema = z.object({
   label_ja:  z.string().min(1).max(100),
-  slot_type: z.enum(['RINGI', 'SETTLEMENT', 'CONFIRM']),
+  slot_type: z.enum(['RINGI', 'SETTLEMENT', 'SETTLE_MGR', 'CONFIRM']),
 });
 export type CreateSlotBody = z.infer<typeof createSlotSchema>;
 

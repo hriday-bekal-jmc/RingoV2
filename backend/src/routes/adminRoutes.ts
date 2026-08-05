@@ -11,6 +11,7 @@ import notificationsRouter from './admin/notificationsRouter';
 import slotsRouter from './admin/slotsRouter';
 import patternsRouter from './admin/patternsRouter';
 import templatesRouter from './admin/templatesRouter';
+import auditRouter from './admin/auditRouter';
 
 const router = Router();
 
@@ -29,5 +30,6 @@ router.use('/', notificationsRouter);
 router.use('/', slotsRouter);
 router.use('/', patternsRouter);
 router.use('/', templatesRouter);
+router.use('/', auditRouter);
 
 export default router;

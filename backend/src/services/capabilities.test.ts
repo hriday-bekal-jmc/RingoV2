@@ -45,7 +45,8 @@ async function main(): Promise<void> {
   assert.equal(await can(settleUser, 'can_settle'),  true,  'override must grant');
   assert.equal(await can(settleUser, 'can_admin'),   false, 'override must not leak to others');
 
-  // 4. Overrides are additive only — never revoke what the role grants.
+  // 4. An ALLOW override adds without disturbing what the role already grants.
+  //    (Revoking is a separate, explicit DENY — see checks 9-12.)
   const oddManager = { role: 'MANAGER', is_admin: false, cap_overrides: ['can_settle'] };
   assert.equal(await can(oddManager, 'can_approve'), true, 'role grant survives');
   assert.equal(await can(oddManager, 'can_settle'),  true, 'override adds');
@@ -71,7 +72,28 @@ async function main(): Promise<void> {
   const adminCaps = await capsOf(admin, ['can_settle', 'can_view_all']);
   assert.deepEqual(adminCaps, { can_settle: true, can_view_all: true });
 
-  console.log('capabilities: all 8 checks passed');
+  // 9. DENY beats a ROLE grant — the "everyone in this role except her" case.
+  const deniedManager = { role: 'MANAGER', is_admin: false, cap_overrides: [], cap_denies: ['can_approve'] };
+  assert.equal(await can(deniedManager, 'can_approve'), false, 'DENY must beat the role grant');
+
+  // 10. DENY is per-capability, not a blanket switch.
+  assert.equal(await can({ role: 'MANAGER', is_admin: false, cap_overrides: [], cap_denies: ['can_settle'] },
+                         'can_approve'), true, 'denying one cap must not affect others');
+
+  // 11. DENY beats an explicit ALLOW on the same capability (deny always wins).
+  assert.equal(await can({ role: 'MEMBER', is_admin: false, cap_overrides: ['can_settle'], cap_denies: ['can_settle'] },
+                         'can_settle'), false, 'DENY must beat ALLOW');
+
+  // 12. is_admin stays absolute — a DENY cannot create a half-admin. Remove the
+  //     admin flag itself to restrict someone.
+  assert.equal(await can({ role: 'ADMIN', is_admin: true, cap_overrides: [], cap_denies: ['can_settle'] },
+                         'can_settle'), true, 'is_admin must remain a superset');
+
+  // 13. capsOf applies DENY identically to can().
+  const denyCaps = await capsOf(deniedManager, ['can_approve', 'can_submit']);
+  assert.deepEqual(denyCaps, { can_approve: false, can_submit: true });
+
+  console.log('capabilities: all 13 checks passed');
 }
 
 main().catch((err) => { console.error('FAILED:', err.message); process.exit(1); })

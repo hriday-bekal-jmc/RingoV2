@@ -83,13 +83,15 @@ async function loadAuthProfile(userId: string): Promise<Record<string, unknown> 
         [userId],
       ),
       query(
-        `SELECT capability FROM user_capability_overrides WHERE user_id = $1`,
+        `SELECT capability, effect FROM user_capability_overrides WHERE user_id = $1`,
         [userId],
       ),
     ]);
     const user = profileRes.rows[0] as Record<string, unknown> | undefined;
     if (!user) return null;
-    user.cap_overrides = overridesRes.rows.map((r: any) => r.capability as string);
+    // Split by effect so the client mirrors the server's precedence (deny wins).
+    user.cap_overrides = overridesRes.rows.filter((r: any) => r.effect !== 'DENY').map((r: any) => r.capability as string);
+    user.cap_denies    = overridesRes.rows.filter((r: any) => r.effect === 'DENY').map((r: any) => r.capability as string);
     await setJsonCache(key, user, AUTH_PROFILE_TTL_SEC);
     return user;
   })();

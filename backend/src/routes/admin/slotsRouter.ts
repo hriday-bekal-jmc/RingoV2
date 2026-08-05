@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { query, withTransaction } from '../../config/db';
 import { validateBody } from '../../middlewares/validate';
 import { invalidateUserChainPreviews, emitRouteChangedOutbox } from '../applicationRoutes';
+import { emitAll } from '../sseRoutes';
 import {
   createSlotSchema, type CreateSlotBody,
   bulkUpdateSlotSchema, type BulkUpdateSlotBody,
@@ -34,7 +35,16 @@ router.get('/approval-slots', async (_req: Request, res: Response): Promise<void
 
 router.post('/approval-slots', validateBody(createSlotSchema), async (req: Request, res: Response): Promise<void> => {
   const { label_ja, slot_type } = req.body as CreateSlotBody;
-  const prefix = slot_type === 'RINGI' ? 'ringi' : slot_type === 'SETTLEMENT' ? 'settle' : 'confirm';
+  // slot_code prefix + sort_order band per phase. Bands keep the phases ordered
+  // 稟議 → 精算 → 精算管理 → 確認 no matter what order slots are created in.
+  const PHASE = {
+    RINGI:      { prefix: 'ringi',      offset: 0   },
+    SETTLEMENT: { prefix: 'settle',     offset: 100 },
+    SETTLE_MGR: { prefix: 'settle_mgr', offset: 200 },
+    CONFIRM:    { prefix: 'confirm',    offset: 300 },
+  } as const;
+  const phase = PHASE[slot_type as keyof typeof PHASE] ?? PHASE.CONFIRM;
+  const prefix = phase.prefix;
   try {
     const r = await withTransaction(async (client) => {
       const countRes = await client.query(
@@ -45,7 +55,7 @@ router.post('/approval-slots', validateBody(createSlotSchema), async (req: Reque
       const n         = Number((countRes.rows[0] as any).cnt) + 1;
       const maxOrder  = Number((countRes.rows[0] as any).max_order);
       const slotCode  = `${prefix}_${n}`;
-      const typeOffset = slot_type === 'RINGI' ? 0 : slot_type === 'SETTLEMENT' ? 100 : 200;
+      const typeOffset = phase.offset;
       const sortOrder = maxOrder > 0 ? maxOrder + 1 : typeOffset + n;
       const ins = await client.query(
         `INSERT INTO approval_slots (slot_code, label_ja, slot_type, sort_order)
@@ -54,6 +64,9 @@ router.post('/approval-slots', validateBody(createSlotSchema), async (req: Reque
       );
       return ins.rows[0];
     });
+    // The slot catalog is global: every admin's open editor needs the new phase/slot,
+    // not just the browser that created it. Broadcast rather than target users.
+    emitAll('ROUTE_CHANGED');
     res.status(201).json(r);
   } catch (err) {
     console.error('[admin] create slot failed:', err);
@@ -119,6 +132,7 @@ router.delete('/approval-slots/:id', async (req: Request, res: Response): Promis
     });
 
     for (const uid of affectedUserIds) void invalidateUserChainPreviews(uid); // clear server cache post-commit
+    emitAll('ROUTE_CHANGED'); // catalog shrank — refresh every admin's editor too
 
     res.json({
       message: 'スロットを削除しました',

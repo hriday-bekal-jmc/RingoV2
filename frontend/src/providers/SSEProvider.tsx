@@ -128,11 +128,17 @@ function keysForTemplateUpdated(): KeyList {
 }
 
 function keysForRouteChanged(): KeyList {
-  // Admin changed a user's slot assignments (route approvers) or a pattern.
-  // Refetch the applicant's route preview (new application + detail settlement)
-  // so the new approvers show live, no reload. Server Redis cache is already
-  // cleared by invalidateChainPreviews, so the refetch recomputes fresh.
-  return [['route-preview'], ['route-preview-settle']];
+  // Admin changed a user's slot assignments, a pattern, or the slot catalog itself.
+  // Refetch the applicant's route preview (new application + detail settlement) so
+  // new approvers show live, and the ADMIN-side catalogs so another admin's open
+  // editor doesn't keep rendering the old phase layout. The server Redis cache is
+  // already cleared by invalidateChainPreviews, so these refetches recompute fresh.
+  return [
+    ['route-preview'],
+    ['route-preview-settle'],
+    ['admin', 'approval-slots'],     // slot catalog (phases, labels, types)
+    ['admin', 'approval-patterns'],  // which slots each pattern activates
+  ];
 }
 
 // ─── Batched invalidation ────────────────────────────────────────────────────

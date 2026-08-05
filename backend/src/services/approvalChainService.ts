@@ -5,12 +5,14 @@
 // Chain = applicant's assigned approvers × pattern's active slots, filtered by stage.
 //
 // NULL approver_id in a slot = admin left it empty = silently skip.
-// stageFilter = 'RINGI' | 'SETTLEMENT' | null (null returns all slot types).
+// stageFilter = one or more SlotTypes (null returns all).
+// SETTLE_MGR (精算管理) and CONFIRM (確認必須) are ACKNOWLEDGMENT phases: they get
+// action_type='CONFIRM' and never block a stage from finalizing.
 
 import type pg from 'pg';
 import type { ResolvedStep } from './approvalStepService';
 
-export type SlotType = 'RINGI' | 'SETTLEMENT' | 'CONFIRM';
+export type SlotType = 'RINGI' | 'SETTLEMENT' | 'SETTLE_MGR' | 'CONFIRM';
 
 export interface ChainContext {
   applicantId:    string;
@@ -48,8 +50,8 @@ interface ConditionRule {
 //   1 = ringi only, 2 = settlement only, 3 = ringi → settlement.
 export function allowedStagesForWorkflow(workflowType: number): SlotType[] {
   if (workflowType === 1) return ['RINGI', 'CONFIRM'];
-  if (workflowType === 2) return ['SETTLEMENT', 'CONFIRM'];
-  return ['RINGI', 'SETTLEMENT', 'CONFIRM'];
+  if (workflowType === 2) return ['SETTLEMENT', 'SETTLE_MGR', 'CONFIRM'];
+  return ['RINGI', 'SETTLEMENT', 'SETTLE_MGR', 'CONFIRM'];
 }
 
 // ── Main resolver ─────────────────────────────────────────────────────────────
@@ -282,7 +284,9 @@ function buildChain(
     // NULL approver_id = admin left this slot empty for this user → silently skip
     if (!slot.approver_id) continue;
 
-    const actionType = slot.slot_type === 'CONFIRM' ? 'CONFIRM' : 'APPROVE';
+    // 精算管理 + 確認必須 are acknowledge-only — never approve/return/reject.
+    const actionType = (slot.slot_type === 'CONFIRM' || slot.slot_type === 'SETTLE_MGR')
+      ? 'CONFIRM' : 'APPROVE';
     steps.push({
       step_order:  order++,
       approver_id: slot.approver_id,

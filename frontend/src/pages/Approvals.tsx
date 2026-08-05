@@ -11,6 +11,7 @@ import ConfirmDialog from '../components/common/ConfirmDialog';
 import { useLang } from '../context/LanguageContext';
 import PatternBadge from '../components/common/PatternBadge';
 import { useAuth } from '../context/AuthContext';
+import { usePermissions } from '../hooks/usePermissions';
 import RingoLoader from '../components/common/RingoLoader';
 import AmountPreview, { amountLegend } from '../components/common/AmountPreview';
 import { Sk } from '../components/common/Skeleton';
@@ -86,6 +87,12 @@ interface AppDetailData {
   steps: Array<{
     step_order: number;
     stage: string;
+    /** RINGI | SETTLEMENT | SETTLE_MGR | CONFIRM — drives the timeline's phase bands. */
+    slot_type?: string | null;
+    action_type?: string | null;
+    /** Provenance — see components/common/ActedAs.tsx */
+    acted_as?: string | null;
+    actor_name?: string | null;
     status: string;
     label: string;
     comment: string | null;
@@ -286,6 +293,7 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
                         currentStep={currentStepOrder}
                         accent={app.current_stage === 'SETTLEMENT' ? 'teal' : 'ringo'}
                         autoCenter
+                        lang={lang}
                       />
                     </div>
                   </motion.div>
@@ -442,6 +450,9 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
               </button>
               {/* Action buttons — right */}
               <div className="flex items-center gap-1.5 shrink-0">
+                {/* Acknowledgment steps (精算管理 / 確認必須, action_type='CONFIRM')
+                    get 確認 only — no 差し戻し / 却下. This guard already covers them
+                    because buildChain stamps both phases as CONFIRM. */}
                 {!proxyMode && app.current_step_action !== 'CONFIRM' && (
                   <>
                     <button className="btn-outline text-xs sm:text-sm" onClick={() => { setActiveAction('return'); setComment(''); }} disabled={isMutating}>
@@ -494,7 +505,12 @@ export default function Approvals() {
   const [bulkComment, setBulkComment] = useState('');
   const [showBulkConfirm, setShowBulkConfirm] = useState(false);
   const { t, lang } = useLang();
-  const { isAdmin } = useAuth();
+  const { user } = useAuth();
+  // Company-wide view is granted by 全社閲覧 or 全社承認 (admin includes both), so
+  // it is no longer admin-only. The server re-checks the same capability on
+  // ?all=true, so flipping this in devtools grants nothing.
+  const perms = usePermissions(user?.role, user?.is_admin);
+  const canSeeAll = perms.canViewAll || perms.canApproveAll;
   const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
 
   const PAGE = 25;
@@ -507,11 +523,11 @@ export default function Approvals() {
     isFetching,
     isError,
   } = useInfiniteQuery<{ items: Application[]; hasMore: boolean; total: number; offset: number; nextCursor?: string | null }>({
-    queryKey: ['pendingApprovals', systemView],
+    queryKey: ['pendingApprovals', systemView, confirmFilter],
     queryFn: async ({ pageParam = null }) => {
       const cursor = pageParam ? `&cursor=${encodeURIComponent(String(pageParam))}` : '';
       return (await apiClient.get(
-        `/approvals/pending?limit=${PAGE}${systemView ? '&all=true' : ''}${cursor}`
+        `/approvals/pending?limit=${PAGE}${systemView ? '&all=true' : ''}${confirmFilter ? '&action_type=CONFIRM' : ''}${cursor}`
       )).data;
     },
     initialPageParam: null,
@@ -522,11 +538,10 @@ export default function Approvals() {
 
   const showLoader = useDelayedLoading(isLoading);
 
-  const allApplications = data?.pages.flatMap(p => p.items) ?? [];
-  const applications = confirmFilter
-    ? allApplications.filter(a => a.current_step_action === 'CONFIRM')
-    : allApplications;
-  const totalCount = data?.pages[0]?.total ?? allApplications.length;
+  // 確認 filtering is server-side (&action_type) — a client filter would only see
+  // the pages already fetched and report a total for the unfiltered set.
+  const applications = data?.pages.flatMap(p => p.items) ?? [];
+  const totalCount = data?.pages[0]?.total ?? applications.length;
 
   // ── Proxy approval queue ───────────────────────────────────────────────────
   const {
@@ -683,8 +698,8 @@ export default function Approvals() {
           </div>
           {/* Right: Mine | Select | Approval | Proxy */}
           <div className="flex items-center gap-1.5 flex-wrap shrink-0 mt-1 justify-end">
-            {/* Admin system-wide toggle */}
-            {isAdmin && (
+            {/* Company-wide toggle — granted by 全社閲覧 / 全社承認 (admin includes both) */}
+            {canSeeAll && (
               <button
                 onClick={toggleSystemView}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all duration-150 ${
@@ -767,13 +782,15 @@ export default function Approvals() {
         </div>
 
         {/* System-view banner */}
-        {isAdmin && systemView && (
+        {canSeeAll && systemView && (
           <div className="animate-fade-up flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-warmgray-800/90 text-white text-xs font-semibold">
             <svg className="w-4 h-4 shrink-0 text-mustard-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.964-7.178z" />
               <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
-            {lang === 'en' ? 'Admin overview — showing all pending approvals system-wide' : '管理者ビュー — システム全体の承認待ちを表示中'}
+            {lang === 'en'
+              ? 'Company-wide view — showing all pending approvals'
+              : '全社ビュー — 全ての承認待ちを表示中'}
             <button onClick={toggleSystemView} className="ml-auto text-white/60 hover:text-white transition-colors">
               {lang === 'en' ? '✕ Back to mine' : '✕ 自分に戻す'}
             </button>

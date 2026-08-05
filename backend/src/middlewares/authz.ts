@@ -4,6 +4,7 @@
 import type pg from 'pg';
 import { query } from '../config/db';
 import { can, capsOf } from '../services/capabilities';
+export type { Actor };
 
 /**
  * Verify a chosen route_id is legal for {template, department, stage}.
@@ -80,7 +81,7 @@ export async function assertCanReadApp(
   if (actorIsAdmin(actor)) return;
 
   const caps = await capsOf(actor, ['can_view_all', 'can_approve_all', 'can_settle']);
-  if (caps.can_view_all || caps.can_approve_all) return; // company-wide readers
+  if (caps.can_view_all || caps.can_approve_all) return; // company-wide readers (see canSeeAllApplications)
 
   const q = client ? client.query.bind(client) : query;
   const r = await q(
@@ -102,23 +103,91 @@ export async function assertCanReadApp(
   if (r.rows.length === 0) throw httpErr(403, 'この申請を閲覧する権限がありません');
 }
 
+/** Under what authority an actor acted on a step. Persisted on approval_steps.acted_as. */
+export type ActedAs = 'SELF' | 'PROXY' | 'ADMIN' | 'APPROVE_ALL';
+
+interface ActableStep {
+  id: string;
+  step_order: number;
+  approver_id: string | null;
+  stage: string;
+}
+
+/**
+ * THE authority gate for acting on an approval step. Every action path — approve, proxy,
+ * return, reject, bulk — must resolve through this one function, so an override can never
+ * be granted on one path and left unrecorded on another (it was: approve had its own
+ * inline check and audited nothing, while return/reject audited 全社承認 only).
+ *
+ * Returns the authority to persist in approval_steps.acted_as, and writes the audit row
+ * for the overrides. Throws 403 when the actor has no authority at all.
+ *
+ * Order matters: SELF is checked before the overrides, so an admin acting on their OWN
+ * step is recorded as SELF, not as 管理者代行.
+ */
+export async function resolveActingAuthority(
+  client: pg.PoolClient,
+  actor: Actor,
+  appId: string,
+  step: ActableStep,
+  opts: { proxy?: boolean } = {},
+): Promise<ActedAs> {
+  // Proxy is an explicit, separately-authorized route (the caller has already verified the
+  // actor holds a downstream WAITING step), so it names itself.
+  if (opts.proxy) return 'PROXY';
+
+  if (step.approver_id === actor.id) return 'SELF';
+
+  // Unassigned step — legacy routes only; the slot system always sets approver_id. Nobody
+  // in particular was expected, so there is no discrepancy to surface: SELF.
+  if (!step.approver_id) {
+    if (!(await can(actor, 'can_approve')) && !(await can(actor, 'can_approve_all'))) {
+      throw httpErr(403, 'この承認ステップを操作する権限がありません');
+    }
+    return 'SELF';
+  }
+
+  // Someone else's step. Overrides exist for covering an absence or unblocking a stuck
+  // route, but they bypass the segregation of duties the route exists to enforce — so each
+  // one is written to audit_logs together with the approver who was supposed to act.
+  // Without that trail the approval history becomes unexplainable, which is the whole
+  // point of this app.
+  const via: ActedAs | null = actorIsAdmin(actor)
+    ? 'ADMIN'
+    : (await can(actor, 'can_approve_all')) ? 'APPROVE_ALL' : null;
+
+  if (!via) throw httpErr(403, 'この承認ステップはあなたに割り当てられていません');
+
+  await client.query(
+    `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+     VALUES ($1, 'OUT_OF_ROUTE_APPROVAL', 'approval_step', $2, $3::jsonb)`,
+    [actor.id, step.id, JSON.stringify({
+      application_id:       appId,
+      assigned_approver_id: step.approver_id,
+      stage:                step.stage,
+      step_order:           step.step_order,
+      via:                  via === 'ADMIN' ? 'is_admin' : 'can_approve_all',
+    })],
+  );
+  return via;
+}
+
 /**
  * Can the actor ACT (approve/return/reject) on the current pending step of this app?
- * Returns the locked current step row.
+ * Returns the locked current step row plus the resolved authority (acted_as), which the
+ * caller MUST persist on the step it updates.
  *
  * Rules:
  *   - app must be in actionable status (caller passes allowedStatuses)
  *   - exactly one PENDING step must exist
- *   - if step has explicit approver_id → must match actor (ADMIN bypass)
- *   - if step has no approver_id → role-based (MANAGER/GM/ADMIN/SOUMU for SETTLEMENT)
- *   - prevent same-user consecutive approvals on unassigned steps (caller can opt-in)
+ *   - authority via resolveActingAuthority (assignee, admin, or 全社承認 — audited)
  */
 export async function assertCanActOnStep(
   client: pg.PoolClient,
   actor: Actor,
   appId: string,
   allowedStatuses: string[],
-): Promise<{ id: string; step_order: number; approver_id: string | null; stage: string; action_type: string }> {
+): Promise<{ id: string; step_order: number; approver_id: string | null; stage: string; action_type: string; acted_as: ActedAs }> {
   // Lock app row
   const appRow = await client.query(
     `SELECT id, status FROM applications WHERE id = $1 FOR UPDATE`,
@@ -145,39 +214,6 @@ export async function assertCanActOnStep(
     id: string; step_order: number; approver_id: string | null; stage: string; action_type: string;
   };
 
-  if (actorIsAdmin(actor)) return step;
-
-  // Explicit approver assigned → normally must BE that actor. 全社承認
-  // (can_approve_all) may act on anyone's step — for covering an absence or
-  // unblocking a stuck route — but that bypasses the segregation of duties the
-  // route exists to enforce, so it is written to audit_logs with the approver who
-  // was actually supposed to act. Without that trail the approval history becomes
-  // unexplainable, which is the whole point of this app.
-  if (step.approver_id) {
-    if (step.approver_id === actor.id) return step;
-
-    if (await can(actor, 'can_approve_all')) {
-      await client.query(
-        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
-         VALUES ($1, 'OUT_OF_ROUTE_APPROVAL', 'approval_step', $2, $3::jsonb)`,
-        [actor.id, step.id, JSON.stringify({
-          application_id:      appId,
-          assigned_approver_id: step.approver_id,
-          stage:               step.stage,
-          step_order:          step.step_order,
-          via:                 'can_approve_all',
-        })],
-      );
-      return step;
-    }
-    throw httpErr(403, 'この承認ステップはあなたに割り当てられていません');
-  }
-
-  // Unassigned step (legacy routes only — the slot system always sets approver_id)
-  // → capability gate. Uses the shared resolver so per-user grants are honoured;
-  // previously this passed loose fields and silently ignored overrides.
-  if (!(await can(actor, 'can_approve')) && !(await can(actor, 'can_approve_all'))) {
-    throw httpErr(403, 'この承認ステップを操作する権限がありません');
-  }
-  return step;
+  const acted_as = await resolveActingAuthority(client, actor, appId, step);
+  return { ...step, acted_as };
 }

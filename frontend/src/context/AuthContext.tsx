@@ -18,6 +18,8 @@ export interface User {
   gchat_webhook_url: string | null;
   /** Per-user capability grants beyond role (e.g. ["can_settle"]) */
   cap_overrides?:    string[];
+  /** Capabilities explicitly revoked for this user - beats the role grant. */
+  cap_denies?:       string[];
 }
 
 interface AuthContextType {

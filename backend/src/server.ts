@@ -39,6 +39,7 @@ import userSearchRoutes from './routes/userSearchRoutes';
 import devRoutes from './routes/devRoutes';
 // TEMP diagnostic — remove with src/middlewares/requestTiming.ts
 import { requestTiming, instrumentRedis } from './middlewares/requestTiming';
+import { referenceRevalidation } from './middlewares/referenceRevalidation';
 
 const app: Application = express();
 const PORT = env.PORT;
@@ -64,9 +65,11 @@ const accessLogFormat = env.NODE_ENV === 'production'
   ? ':remote-addr - :remote-user [:date[clf]] ":method :safe-url HTTP/:http-version" :status :res[content-length] ":referrer" ":user-agent"'
   : ':method :safe-url :status :response-time ms - :res[content-length]';
 
-// Authenticated JSON APIs are kept fresh by React Query + SSE, not by browser
-// conditional caching. Disabling Express ETags prevents misleading 304s where
-// the route and DB work already happened before the response was marked fresh.
+// No blanket ETags: for user-specific data the route + DB work happens regardless,
+// so a global 304 would save little and risks serving a stale-looking body. Instead
+// a narrow whitelist of read-only ORG METADATA opts in explicitly via
+// referenceRevalidation below, where the win is real (skips shipping + parsing a
+// multi-KB unchanged payload). Freshness itself comes from SSE + React Query.
 app.set('etag', false);
 
 // ── Trust proxy ───────────────────────────────────────────────────────────────
@@ -107,6 +110,12 @@ app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   next();
 });
+
+// Read-only org metadata opts INTO browser revalidation (ETag → 304) so that
+// "nothing changed" costs ~100 bytes instead of a full JSON body. Must come after
+// the blanket no-store above (it overrides the header at response time) and before
+// the route mounts. Everything not whitelisted keeps no-store.
+app.use(referenceRevalidation);
 
 // ── Health check ──────────────────────────────────────────────────────────────
 const healthHandler: express.RequestHandler = async (_req, res) => {

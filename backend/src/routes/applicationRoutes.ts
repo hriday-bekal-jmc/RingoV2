@@ -81,7 +81,7 @@ type ApprovalStage = 'RINGI' | 'SETTLEMENT';
 //   pattern 2/3 (has settlement)  → confirm runs after settlement, before accounting
 // So attach CONFIRM to the SETTLEMENT chain always; to RINGI only for pattern 1.
 function stageFilterFor(routeStage: ApprovalStage, patternId: number): SlotType[] {
-  if (routeStage === 'SETTLEMENT') return ['SETTLEMENT', 'CONFIRM'];
+  if (routeStage === 'SETTLEMENT') return ['SETTLEMENT', 'SETTLE_MGR', 'CONFIRM'];
   return patternId === 1 ? ['RINGI', 'CONFIRM'] : ['RINGI'];
 }
 
@@ -220,12 +220,15 @@ async function insertApprovalSteps(
   // Single bulk INSERT — one round-trip regardless of step count
   const values: unknown[] = [];
   const placeholders = steps.map((s, i) => {
-    const base = i * 7;
-    values.push(appId, offset + s.step_order, stage, s.approver_id, s.label, s.action_type, i === 0 ? 'PENDING' : 'WAITING');
-    return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7})`;
+    const base = i * 8;
+    // `stage` = the phase group this chain was inserted under (RINGI | SETTLEMENT) — every
+    // stage-scoped query depends on it. `slot_type` = the slot the step actually came from
+    // (…| SETTLE_MGR | CONFIRM), display-only, so 精算管理 ≠ 確認必須 in the timeline.
+    values.push(appId, offset + s.step_order, stage, s.stage, s.approver_id, s.label, s.action_type, i === 0 ? 'PENDING' : 'WAITING');
+    return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8})`;
   });
   await client.query(
-    `INSERT INTO approval_steps (application_id, step_order, stage, approver_id, label, action_type, status)
+    `INSERT INTO approval_steps (application_id, step_order, stage, slot_type, approver_id, label, action_type, status)
      VALUES ${placeholders.join(', ')}`,
     values,
   );
@@ -475,8 +478,8 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
       }
 
       await client.query(
-        `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-         VALUES ('RESUBMIT', 'application', $1, $2::jsonb)`,
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($3, 'RESUBMIT', 'application', $1, $2::jsonb)`,
         [req.params.id, JSON.stringify({
           pattern_id: resolvedPatternId,
           offset,
@@ -484,7 +487,7 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
           skipped_steps: routePolicy.skipped_steps,
           skipped_through_step_order: routePolicy.skipped_through_step_order,
           auto_approved: resolvedSteps.length === 0,
-        })],
+        }), req.user!.id],
       );
 
       const appId = String(req.params.id);
@@ -599,15 +602,15 @@ router.post('/:id/submit', async (req: Request, res: Response): Promise<void> =>
       }
 
       await client.query(
-        `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-         VALUES ('DRAFT_SUBMIT', 'application', $1, $2::jsonb)`,
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($3, 'DRAFT_SUBMIT', 'application', $1, $2::jsonb)`,
         [req.params.id, JSON.stringify({
           pattern_id: resolvedPatternId,
           steps: resolvedSubmitSteps.length,
           skipped_steps: submitRoutePolicy.skipped_steps,
           skipped_through_step_order: submitRoutePolicy.skipped_through_step_order,
           auto_approved: resolvedSubmitSteps.length === 0,
-        })],
+        }), req.user!.id],
       );
 
       const appId = String(req.params.id);
@@ -711,7 +714,7 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
         templateId:    template_id,
         formData:      settlement_data ?? {},
         patternId:     chosen_pattern_id ?? undefined,
-        stageFilter:   ['SETTLEMENT', 'CONFIRM'], // CONFIRM is the final phase after settlement
+        stageFilter:   ['SETTLEMENT', 'SETTLE_MGR', 'CONFIRM'], // 精算管理 + 確認 are acknowledgment phases
       });
       const settleRoutePolicy = skipStepsThroughApplicant(rawSettleSteps, applicant_id);
       const resolvedSteps = settleRoutePolicy.steps;
@@ -756,15 +759,15 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
       }
 
       await client.query(
-        `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-         VALUES ('SETTLEMENT_START', 'application', $1, $2::jsonb)`,
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($3, 'SETTLEMENT_START', 'application', $1, $2::jsonb)`,
         [req.params.id, JSON.stringify({
           pattern_id: resolvedPatternId,
           steps: resolvedSteps.length,
           skipped_steps: settleRoutePolicy.skipped_steps,
           skipped_through_step_order: settleRoutePolicy.skipped_through_step_order,
           auto_approved: resolvedSteps.length === 0,
-        })],
+        }), req.user!.id],
       );
 
       const appId = String(req.params.id);
@@ -891,7 +894,7 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
         templateId:    template_id,
         formData:      settlement_data ?? {},
         patternId:     chosen_pattern_id ?? undefined,
-        stageFilter:   ['SETTLEMENT', 'CONFIRM'], // CONFIRM is the final phase after settlement
+        stageFilter:   ['SETTLEMENT', 'SETTLE_MGR', 'CONFIRM'], // 精算管理 + 確認 are acknowledgment phases
       });
       const settleRoutePolicy = skipStepsThroughApplicant(rawResubmitSettleSteps, applicant_id);
       const resolvedSteps = settleRoutePolicy.steps;
@@ -962,8 +965,8 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
       }
 
       await client.query(
-        `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-         VALUES ('SETTLEMENT_RESUBMIT', 'application', $1, $2::jsonb)`,
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($3, 'SETTLEMENT_RESUBMIT', 'application', $1, $2::jsonb)`,
         [req.params.id, JSON.stringify({
           pattern_id: resolvedPatternId,
           offset: settleOffset,
@@ -971,7 +974,7 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
           skipped_steps: settleRoutePolicy.skipped_steps,
           skipped_through_step_order: settleRoutePolicy.skipped_through_step_order,
           auto_approved: resolvedSteps.length === 0,
-        })],
+        }), req.user!.id],
       );
 
       const appId = String(req.params.id);
@@ -1110,8 +1113,8 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
       }
 
       await client.query(
-        `INSERT INTO audit_logs (action, entity_type, entity_id, metadata)
-         VALUES ('APPLICATION_SUBMIT', 'application', $1, $2::jsonb)`,
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($3, 'APPLICATION_SUBMIT', 'application', $1, $2::jsonb)`,
         [app.id, JSON.stringify({
           template_id,
           stage: isDirectSettlement ? 'SETTLEMENT' : (stage ?? 'RINGI'),
@@ -1121,7 +1124,7 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
           skipped_steps: routePolicy.skipped_steps,
           skipped_through_step_order: routePolicy.skipped_through_step_order,
           auto_approved: resolvedSteps.length === 0,
-        })],
+        }), applicant_id],
       );
 
       const recipients = await computeApplicationRecipients(client, app.id);
@@ -1385,11 +1388,17 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     if (appRes.rows.length === 0) { res.status(404).json({ error: 'Application not found' }); return; }
 
     const stepsRes = await query(
-      `SELECT s.step_order, s.stage, s.status, s.label, s.action_type,
+      // approver_* = who the route REQUIRED. actor_* = who actually acted, with acted_as
+      // naming the authority (SELF / PROXY / ADMIN / APPROVE_ALL). Both are returned so the
+      // timeline can show "藤原志帆 acted for 内木敦" instead of silently crediting either one.
+      `SELECT s.step_order, s.stage, s.slot_type, s.status, s.label, s.action_type,
               s.comment, s.acted_at, s.approver_id, u.full_name AS approver_name,
-              u.avatar_url AS approver_avatar
+              u.avatar_url AS approver_avatar,
+              s.acted_by, s.acted_as,
+              act.full_name AS actor_name, act.avatar_url AS actor_avatar
        FROM approval_steps s
-       LEFT JOIN users u ON s.approver_id = u.id
+       LEFT JOIN users u   ON s.approver_id = u.id
+       LEFT JOIN users act ON s.acted_by    = act.id
        WHERE s.application_id = $1
        ORDER BY s.stage, s.step_order`,
       [req.params.id],
