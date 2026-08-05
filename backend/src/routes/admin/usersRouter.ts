@@ -378,6 +378,17 @@ router.put('/users/:id/capability-overrides', requireSuperAdmin, async (req: Req
     await invalidateUserStateCache(String(req.params.id));
     res.json({ capabilities });
   } catch (err) {
+    // 23514 = CHECK violation. The only way to hit it here is a capability the app
+    // knows about but the DB constraint doesn't — i.e. migration 088 has not been
+    // applied to this environment. Say so instead of a bare 500, which looked like
+    // "the toggle just won't save".
+    if ((err as { code?: string }).code === '23514') {
+      console.error('[admin] set overrides rejected by CHECK — migration 088 not applied?', err);
+      res.status(409).json({
+        error: 'この権限はデータベースに未登録です。マイグレーション 088 を適用してください。',
+      });
+      return;
+    }
     console.error('[admin] set overrides failed:', err);
     res.status(500).json({ error: '権限オーバーライドの更新に失敗しました' });
   }

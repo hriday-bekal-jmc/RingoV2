@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDelayedLoading } from '../../hooks/useDelayedLoading';
@@ -62,7 +62,7 @@ function DepartmentsPanel({ departments, onClose, showToast }: {
   const createMutation = useMutation({
     mutationFn: async () => (await apiClient.post('/admin/departments', { name: newName.trim() })).data,
     onSuccess: () => { invalidate(); setNewName(''); showToast('部署を作成しました'); },
-    onError: (err: any) => showToast(`作成失敗: ${err.message}`, 'error'),
+    onError: (err: any) => showToast(`作成失敗: ${err.response?.data?.error ?? err.message}`, 'error'),
   });
 
   const reorderMutation = useMutation({
@@ -438,9 +438,20 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
     enabled: !isNew && !!user?.id,
     staleTime: 60_000,
   });
+  // Seed the local edit state ONCE per user, not on every query result.
+  //
+  // This effect used to run on every `existingOverrides` change, so any refetch
+  // (mount, window focus, or our own post-save invalidation) overwrote the toggles
+  // the admin had just flipped — the switch visibly snapped back and the save sent
+  // the server's old set. Local edit state must not be clobbered by background
+  // revalidation while a form is open.
+  const seededForUserRef = useRef<string | null>(null);
   useEffect(() => {
-    if (existingOverrides) setCapOverrides(existingOverrides.map((o) => o.capability));
-  }, [existingOverrides]);
+    if (!existingOverrides) return;
+    if (seededForUserRef.current === (user?.id ?? null)) return; // already seeded
+    seededForUserRef.current = user?.id ?? null;
+    setCapOverrides(existingOverrides.map((o) => o.capability));
+  }, [existingOverrides, user?.id]);
   const toggleCap = (cap: string) =>
     setCapOverrides((prev) => prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap]);
 
@@ -477,7 +488,16 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
       }
       setFlushing(false);
     }
-    const payload: Record<string, any> = { ...form, department_id: form.department_id || null, cap_overrides: capOverrides };
+    // Only send cap_overrides when they actually changed. Sending them on every
+    // save would (a) make a delegated admin's ordinary user edit fail, because
+    // granting capabilities is restricted to true admins, and (b) rewrite the rows
+    // for no reason.
+    const originalCaps = (existingOverrides ?? []).map((o) => o.capability);
+    const capsChanged =
+      originalCaps.length !== capOverrides.length ||
+      [...originalCaps].sort().join(',') !== [...capOverrides].sort().join(',');
+    const payload: Record<string, any> = { ...form, department_id: form.department_id || null };
+    if (capsChanged) payload.cap_overrides = capOverrides;
     if (!payload.password) delete payload.password;
     onSave(payload);
   };
@@ -838,15 +858,29 @@ export default function UsersTab({ showToast }: {
       await Promise.all([
         apiClient.patch(`/admin/users/${id}`, patch),
         apiClient.patch(`/admin/users/${id}/notifications`, { notify_email, notify_gchat, gchat_webhook_url: gchat_webhook_url || null }),
-        apiClient.put(`/admin/users/${id}/capability-overrides`, { capabilities: cap_overrides ?? [] }),
+        // Undefined = untouched → don't call the admin-only endpoint at all.
+        ...(cap_overrides === undefined
+          ? []
+          : [apiClient.put(`/admin/users/${id}/capability-overrides`, { capabilities: cap_overrides })]),
       ]);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      // The per-user capability list is its own query (['admin','user-overrides', id])
+      // with a 60s staleTime AND localStorage persistence. Without invalidating it the
+      // modal re-opened showing the OLD toggles even though the save succeeded, which
+      // looked exactly like "it never saved".
+      queryClient.invalidateQueries({ queryKey: ['admin', 'user-overrides'] });
+      queryClient.invalidateQueries({ queryKey: ['permissions'] });
       setEditUser(null);
       showToast('ユーザーを更新しました');
     },
-    onError: (err: any) => showToast(`更新失敗: ${err.message}`, 'error'),
+    // Surface the SERVER's message. err.message is only "Request failed with status
+    // code 500", which hid the real cause (e.g. a capability the DB rejects because
+    // migration 088 has not been run yet).
+    onError: (err: any) => showToast(
+      `更新失敗: ${err.response?.data?.error ?? err.message}`, 'error',
+    ),
   });
 
   const deleteUser = useMutation({
