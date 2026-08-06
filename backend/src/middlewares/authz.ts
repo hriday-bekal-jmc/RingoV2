@@ -122,8 +122,8 @@ interface ActableStep {
  * Returns the authority to persist in approval_steps.acted_as, and writes the audit row
  * for the overrides. Throws 403 when the actor has no authority at all.
  *
- * Order matters: SELF is checked before the overrides, so an admin acting on their OWN
- * step is recorded as SELF, not as 管理者代行.
+ * Order matters: SELF is checked before EVERYTHING (proxy included), so acting on your own
+ * step is recorded as SELF — never as 管理者代行 or 代理承認 for yourself.
  */
 export async function resolveActingAuthority(
   client: pg.PoolClient,
@@ -132,11 +132,15 @@ export async function resolveActingAuthority(
   step: ActableStep,
   opts: { proxy?: boolean } = {},
 ): Promise<ActedAs> {
+  // SELF first, ALWAYS — including on the proxy route. Bulk-approving from the 代理承認
+  // list walks a whole chain, and some of those steps can be the actor's OWN. Stamping
+  // those PROXY produced "代理承認 · Acted for <themselves>", which is nonsense and makes
+  // the audit trail claim a delegation that never happened.
+  if (step.approver_id === actor.id) return 'SELF';
+
   // Proxy is an explicit, separately-authorized route (the caller has already verified the
   // actor holds a downstream WAITING step), so it names itself.
   if (opts.proxy) return 'PROXY';
-
-  if (step.approver_id === actor.id) return 'SELF';
 
   // Unassigned step — legacy routes only; the slot system always sets approver_id. Nobody
   // in particular was expected, so there is no discrepancy to surface: SELF.

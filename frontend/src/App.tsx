@@ -21,7 +21,7 @@ import Profile from './pages/Profile';
 // ─── Lazy pages (heavy, code-split) ──────────────────────────────────────────
 // Importers live in routes/lazyPages.ts so Sidebar can preload chunks on hover
 // and we can idle-preload them all after first paint (see effect below).
-const { Admin, Accounting, ApprovalHistory, Settlement, DevI18n } = LazyPages;
+const { Admin, Accounting, ApprovalHistory, Settlement, DevI18n, DevDiagnostics } = LazyPages;
 
 // Per-route Suspense wrapper. Renders Layout shell so Sidebar stays mounted
 // while the lazy chunk downloads — no sidebar blink on first nav to a lazy page.
@@ -159,6 +159,14 @@ export default function App() {
         <Route path="/dev/i18n" element={
           <RequireAuth>
             <LazyRoute><DevI18n /></LazyRoute>
+          </RequireAuth>
+        } />
+
+        {/* DEV-ONLY: SSE-coverage + perf diagnostics (email-gated inside page).
+            Collects passively; open it after using the app and copy the report. */}
+        <Route path="/dev/diagnostics" element={
+          <RequireAuth>
+            <LazyRoute><DevDiagnostics /></LazyRoute>
           </RequireAuth>
         } />
 

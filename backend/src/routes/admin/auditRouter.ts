@@ -11,6 +11,7 @@
 import { Router, Request, Response } from 'express';
 import { query } from '../../config/db';
 import { parsePageLimit } from '../../services/pagination';
+import { auditActorFilter, auditEntityFilter } from '../../services/adminSearch';
 
 const router = Router();
 
@@ -56,8 +57,23 @@ router.get('/audit-logs', async (req: Request, res: Response): Promise<void> => 
     let idx = 1;
 
     if (action)   { conditions.push(`l.action = $${idx++}`);                params.push(action); }
-    if (actor)    { conditions.push(`actor.full_name ILIKE $${idx++}`);     params.push(`%${actor}%`); }
-    if (entityId) { conditions.push(`l.entity_id = $${idx++}::uuid`);       params.push(entityId); }
+
+    // 実行者 takes a name or a user id; 申請 takes an app id, an id prefix, or a 申請番号.
+    // Both shapes live in services/adminSearch so the branch is unit-tested — 申請 used to be
+    // `= $n::uuid` unconditionally, so any non-uuid term aborted the query with a 500 rather
+    // than returning an empty list.
+    // Built lazily one at a time: each filter's placeholders depend on how many slots the
+    // previous one consumed, so they must not both be constructed with the same `idx`.
+    for (const build of [
+      () => auditActorFilter(actor, idx, ACTOR_EXPR),
+      () => auditEntityFilter(entityId, idx),
+    ]) {
+      const f = build();
+      if (!f) continue;
+      conditions.push(f.sql);
+      params.push(...f.params);
+      idx += f.params.length;
+    }
     if (from)     { conditions.push(`l.created_at >= $${idx++}::date`);     params.push(from); }
     // `to` is inclusive of the whole day, hence < to + 1 day.
     if (to)       { conditions.push(`l.created_at < ($${idx++}::date + 1)`); params.push(to); }

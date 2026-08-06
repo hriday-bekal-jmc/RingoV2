@@ -17,6 +17,7 @@
 import { useEffect, useRef } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useAuth } from '../context/AuthContext';
+import { recordSse, registerCoveredKeys, startTimingCapture } from '../dev/devDiagnostics';
 
 // In dev: use relative path so Vite proxy handles auth cookies correctly.
 // In prod: VITE_API_BASE_URL must be set to the backend origin (e.g. https://api.ringo.jp/api).
@@ -54,6 +55,7 @@ function keysForApprovalAction(d: ApprovalPayload): KeyList {
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
+    keys.push(['appDetail', d.applicationId]);            // approval modal's own detail query
     keys.push(['admin', 'application', d.applicationId]); // admin detail modal
     keys.push(['route-preview']);
   }
@@ -75,6 +77,7 @@ function keysForApplicationSubmitted(d: SubmitPayload): KeyList {
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
+    keys.push(['appDetail', d.applicationId]);            // approval modal's own detail query
     keys.push(['admin', 'application', d.applicationId]);
   }
   // Settlement-stage submits affect accounting list. Includes pattern_id=2
@@ -92,6 +95,7 @@ function keysForApplicationChanged(d: ChangePayload): KeyList {
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
+    keys.push(['appDetail', d.applicationId]);            // approval modal's own detail query
     keys.push(['admin', 'application', d.applicationId]);
   }
   return keys;
@@ -107,6 +111,7 @@ function keysForSettlementAction(d: SettlementPayload): KeyList {
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
+    keys.push(['appDetail', d.applicationId]);            // approval modal's own detail query
     keys.push(['admin', 'application', d.applicationId]);
   }
   return keys;
@@ -140,6 +145,22 @@ function keysForRouteChanged(): KeyList {
     ['admin', 'approval-patterns'],  // which slots each pattern activates
   ];
 }
+
+// ── Dev diagnostics: what this map is able to invalidate ─────────────────────
+// Derived by calling every handler with a dummy id, so it cannot drift from the
+// handlers above. /dev/diagnostics diffs this against the live query cache to surface
+// keys NOTHING invalidates — the silent "why is it stale" class of bug.
+const DUMMY = { applicationId: '00000000-0000-0000-0000-000000000000' };
+export const ALL_INVALIDATED_KEYS: string[] = [
+  ...keysForApprovalAction(DUMMY),
+  ...keysForApplicationSubmitted(DUMMY),
+  ...keysForApplicationChanged(DUMMY),
+  ...keysForSettlementAction(DUMMY),
+  ...keysForCsvReady({}),
+  ...keysForPermissionsUpdated(),
+  ...keysForTemplateUpdated(),
+  ...keysForRouteChanged(),
+].map((k) => JSON.stringify(k));
 
 // ─── Batched invalidation ────────────────────────────────────────────────────
 //
@@ -191,36 +212,43 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     esRef.current = es;
 
     const debounced = createDebouncedInvalidator(queryClient);
+    // Dev diagnostics (no-ops unless /dev/diagnostics is opened).
+    registerCoveredKeys(ALL_INVALIDATED_KEYS);
+    startTimingCapture();
+    const enqueue = (event: string, keys: ReturnType<typeof keysForRouteChanged>): void => {
+      recordSse(event, keys);
+      debounced.enqueue(keys);
+    };
 
     // ── Event handlers ───────────────────────────────────────────────────
     const onApprovalAction = (e: MessageEvent): void => {
       const data = JSON.parse(e.data ?? '{}') as ApprovalPayload;
-      debounced.enqueue(keysForApprovalAction(data));
+      enqueue('APPROVAL_ACTION', keysForApprovalAction(data));
     };
     const onAppSubmitted = (e: MessageEvent): void => {
       const data = JSON.parse(e.data ?? '{}') as SubmitPayload;
-      debounced.enqueue(keysForApplicationSubmitted(data));
+      enqueue('APPLICATION_SUBMITTED', keysForApplicationSubmitted(data));
     };
     const onAppChanged = (e: MessageEvent): void => {
       const data = JSON.parse(e.data ?? '{}') as ChangePayload;
-      debounced.enqueue(keysForApplicationChanged(data));
+      enqueue('APPLICATION_CHANGED', keysForApplicationChanged(data));
     };
     const onSettlementAction = (e: MessageEvent): void => {
       const data = JSON.parse(e.data ?? '{}') as SettlementPayload;
-      debounced.enqueue(keysForSettlementAction(data));
+      enqueue('SETTLEMENT_ACTION', keysForSettlementAction(data));
     };
     const onCsvReady = (e: MessageEvent): void => {
       const data = JSON.parse(e.data ?? '{}') as CsvPayload;
-      debounced.enqueue(keysForCsvReady(data));
+      enqueue('CSV_EXPORT_READY', keysForCsvReady(data));
     };
     const onPermissionsUpdated = (): void => {
-      debounced.enqueue(keysForPermissionsUpdated());
+      enqueue('PERMISSIONS_UPDATED', keysForPermissionsUpdated());
     };
     const onTemplateUpdated = (): void => {
-      debounced.enqueue(keysForTemplateUpdated());
+      enqueue('TEMPLATE_UPDATED', keysForTemplateUpdated());
     };
     const onRouteChanged = (): void => {
-      debounced.enqueue(keysForRouteChanged());
+      enqueue('ROUTE_CHANGED', keysForRouteChanged());
     };
 
     es.addEventListener('APPROVAL_ACTION',       onApprovalAction);

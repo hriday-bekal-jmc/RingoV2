@@ -4,6 +4,7 @@ import { insertOutboxEvent } from '../../services/eventOutbox';
 import { computeApplicationRecipients } from '../../services/eventRecipients';
 import { redis } from '../../config/redis';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../../services/pagination';
+import { applicationSearchFilter } from '../../services/adminSearch';
 import { deleteFilesForApplication } from '../../services/fileCleanup';
 import type pg from 'pg';
 
@@ -27,14 +28,13 @@ router.get('/applications', async (req: Request, res: Response): Promise<void> =
     const params: unknown[] = [];
     let idx = 1;
 
-    if (search) {
-      conditions.push(`(
-        u.full_name ILIKE $${idx} OR
-        t.title_ja ILIKE $${idx} OR
-        a.application_number ILIKE $${idx}
-      )`);
-      params.push(`%${search}%`);
-      idx++;
+    // Search accepts a name, an email, or any id an admin has copied off a screen.
+    const searchFilter = applicationSearchFilter(search, idx);
+    const isUuidSearch = searchFilter?.idLookup === true;
+    if (searchFilter) {
+      conditions.push(searchFilter.sql);
+      params.push(...searchFilter.params);
+      idx += searchFilter.params.length;
     }
     if (dept) {
       conditions.push(`d.name = $${idx++}`);
@@ -44,9 +44,12 @@ router.get('/applications', async (req: Request, res: Response): Promise<void> =
       conditions.push(`a.status = $${idx++}`);
       params.push(status);
     }
+    // An exact id lookup must always find its record. `archive` defaults to 'active' without
+    // the admin choosing it, so a pasted id for an archived application would come back
+    // empty and look broken. dept/status are left alone — those the admin picked on purpose.
     if (archive === 'archived') {
       conditions.push('a.archived_at IS NOT NULL');
-    } else if (archive !== 'all') {
+    } else if (archive !== 'all' && !isUuidSearch) {
       conditions.push('a.archived_at IS NULL');
     }
     if (cursor) {

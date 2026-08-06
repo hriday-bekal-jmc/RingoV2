@@ -98,6 +98,13 @@ async function main(): Promise<void> {
   assert.equal(await resolveActingAuthority(c as any, stranger, APPID, STEP, { proxy: true }), 'PROXY');
   assert.equal(c.audits.length, 0, 'proxy is a sanctioned route, not an override');
 
+  // 7b. The assignee reaching their OWN step through the proxy route: still SELF.
+  //     Bulk 代理承認 walks the chain and hits the actor's own step; labelling that PROXY
+  //     rendered "Acted for <themselves>".
+  c.audits.length = 0;
+  assert.equal(await resolveActingAuthority(c as any, assignee, APPID, STEP, { proxy: true }), 'SELF');
+  assert.equal(c.audits.length, 0, 'own step via proxy route is not an override');
+
   // 8. Legacy unassigned step: capability-gated, recorded as SELF (nobody specific was owed).
   const unassigned = { ...STEP, approver_id: null };
   c = fakeClient();

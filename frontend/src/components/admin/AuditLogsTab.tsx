@@ -6,7 +6,7 @@
  */
 import { useState } from 'react';
 import { useQuery, useInfiniteQuery, keepPreviousData } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import apiClient from '../../services/apiClient';
 import { useLang } from '../../context/LanguageContext';
 import UserAvatar from '../common/UserAvatar';
@@ -74,6 +74,11 @@ export default function AuditLogsTab({ showToast }: { showToast: (m: string, t?:
   const [actor,  setActor]  = useState('');
   const [from,   setFrom]   = useState('');
   const [to,     setTo]     = useState('');
+  // Seeded from the URL so 「監査ログ」 on an application lands here already filtered to it.
+  // Read once as the initial value — re-seeding on every searchParams change would fight the
+  // admin the moment they edit or clear the box.
+  const [searchParams] = useSearchParams();
+  const [entity, setEntity] = useState(() => searchParams.get('entity_id') ?? '');
 
   const { data: actionData } = useQuery<{ items: { action: string; n: number }[] }>({
     queryKey: ['auditActions'],
@@ -82,11 +87,12 @@ export default function AuditLogsTab({ showToast }: { showToast: (m: string, t?:
   });
 
   const q = useInfiniteQuery<{ items: AuditRow[]; hasMore: boolean; nextBeforeId: string | null }>({
-    queryKey: ['auditLogs', action, actor, from, to],
+    queryKey: ['auditLogs', action, actor, entity, from, to],
     queryFn: async ({ pageParam }) => {
       const p = new URLSearchParams({ limit: String(PAGE) });
       if (action) p.set('action', action);
       if (actor)  p.set('actor', actor);
+      if (entity) p.set('entity_id', entity);
       if (from)   p.set('from', from);
       if (to)     p.set('to', to);
       if (pageParam) p.set('before_id', String(pageParam));
@@ -107,8 +113,8 @@ export default function AuditLogsTab({ showToast }: { showToast: (m: string, t?:
     })),
   ];
 
-  const clearFilters = () => { setAction(''); setActor(''); setFrom(''); setTo(''); };
-  const hasFilters = Boolean(action || actor || from || to);
+  const clearFilters = () => { setAction(''); setActor(''); setEntity(''); setFrom(''); setTo(''); };
+  const hasFilters = Boolean(action || actor || entity || from || to);
 
   const copyId = (id: string | null) => {
     if (!id) return;
@@ -133,8 +139,19 @@ export default function AuditLogsTab({ showToast }: { showToast: (m: string, t?:
           <input
             value={actor}
             onChange={(e) => setActor(e.target.value)}
-            placeholder={lang === 'en' ? 'Name…' : '氏名…'}
+            placeholder={lang === 'en' ? 'Name or user ID…' : '氏名 / ユーザーID…'}
             className="input w-full text-sm"
+          />
+        </div>
+        <div className="min-w-[210px]">
+          <label className="block text-[11px] font-bold text-warmgray-500 mb-1">
+            {lang === 'en' ? 'Application' : '申請'}
+          </label>
+          <input
+            value={entity}
+            onChange={(e) => setEntity(e.target.value)}
+            placeholder={lang === 'en' ? 'App ID or number…' : '申請ID / 申請番号…'}
+            className="input w-full text-sm font-mono"
           />
         </div>
         <div>
@@ -215,9 +232,19 @@ export default function AuditLogsTab({ showToast }: { showToast: (m: string, t?:
                     </td>
                     <td className="align-top">
                       {r.entity_id && r.entity_type === 'application' ? (
-                        <Link to={`/applications/${r.entity_id}`} className="text-sm font-semibold text-ringo-600 hover:underline">
-                          {r.application_number ?? (lang === 'en' ? '(no number)' : '(番号なし)')}
-                        </Link>
+                        <span className="flex items-center gap-1.5">
+                          <Link to={`/applications/${r.entity_id}`} className="text-sm font-semibold text-ringo-600 hover:underline">
+                            {r.application_number ?? (lang === 'en' ? '(no number)' : '(番号なし)')}
+                          </Link>
+                          {/* Isolate this record's whole trail without copy-pasting its id. */}
+                          <button
+                            onClick={() => setEntity(r.entity_id!)}
+                            title={lang === 'en' ? 'Only this application' : 'この申請のみ表示'}
+                            className="text-[11px] text-warmgray-300 hover:text-ringo-500"
+                          >
+                            ⌕
+                          </button>
+                        </span>
                       ) : (
                         <button onClick={() => copyId(r.entity_id)} className="text-xs text-warmgray-400 hover:text-warmgray-700">
                           {r.entity_type}

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import Layout from '../components/common/Layout';
 import Toast, { useToast } from '../components/common/Toast';
@@ -16,11 +16,21 @@ import AuditLogsTab               from '../components/admin/AuditLogsTab';
 
 type Tab = 'users' | 'patterns' | 'applications' | 'forms' | 'allowance' | 'notifications' | 'permissions' | 'audit';
 
+const VALID_TABS: Tab[] = ['users', 'patterns', 'applications', 'forms', 'allowance', 'notifications', 'permissions', 'audit'];
+
 export default function Admin() {
   const [searchParams] = useSearchParams();
-  const VALID_TABS: Tab[] = ['users', 'patterns', 'applications', 'forms', 'allowance', 'notifications', 'permissions', 'audit'];
   const initialTab = (searchParams.get('tab') ?? 'users') as Tab;
   const [tab, setTab] = useState<Tab>(VALID_TABS.includes(initialTab) ? initialTab : 'users');
+
+  // Follow ?tab= on every change, not only at mount: links BETWEEN admin tabs (申請 detail
+  // → 監査ログ) never remount this page, so a mount-only read would leave the tab put and
+  // the link would look broken. Clicking a tab header does not touch the URL, so this
+  // cannot fight a manual selection.
+  useEffect(() => {
+    const next = searchParams.get('tab') as Tab | null;
+    if (next && VALID_TABS.includes(next)) setTab(next);
+  }, [searchParams]);
   const { t, lang } = useLang();
   const { toast, show: showToast, dismiss } = useToast();
 

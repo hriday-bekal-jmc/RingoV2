@@ -11,7 +11,9 @@
 //
 // Portaled to document.body so .glass parents don't trap fixed positioning.
 
+import { useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
 import { templateLabel } from '../../config/templateLabels';
@@ -373,28 +375,62 @@ function MetaCard({ d, lang, dateLocale }: { d: AdminAppDetailResponse; lang: 'j
         </div>
       </div>
 
-      {/* Internal IDs + timestamps grid */}
+      {/* Internal IDs + timestamps grid. Every id is click-to-copy: paste it into the 申請
+          search box to pivot (template id → every application on that form, version id →
+          everything locked to that version, applicant id → that person's history). */}
       <dl className="grid grid-cols-2 md:grid-cols-4 gap-x-4 gap-y-3 text-xs">
-        <KVField label={lang === 'en' ? 'App ID'        : '申請ID'}   value={a.id}            mono />
-        <KVField label={lang === 'en' ? 'Template ID'   : 'テンプレ'} value={a.template_id}   mono />
-        <KVField label={lang === 'en' ? 'Route ID'      : 'ルートID'} value={a.route_id ?? '—'} mono />
-        <KVField label={lang === 'en' ? 'Applicant ID'  : '申請者ID'} value={a.applicant_id}  mono />
+        <KVField label={lang === 'en' ? 'App ID'        : '申請ID'}   value={a.id}            mono copy />
+        <KVField label={lang === 'en' ? 'Template ID'   : 'テンプレ'} value={a.template_id}   mono copy />
+        <KVField label={lang === 'en' ? 'Version ID'    : 'バージョンID'} value={a.template_version_id ?? '—'} mono copy />
+        <KVField label={lang === 'en' ? 'Applicant ID'  : '申請者ID'} value={a.applicant_id}  mono copy />
+        <KVField label={lang === 'en' ? 'Route ID'      : 'ルートID'} value={a.route_id ?? '—'} mono copy />
         <KVField label={lang === 'en' ? 'Submitted'     : '提出日時'} value={fmtDate(a.submitted_at, dateLocale)} />
         <KVField label={lang === 'en' ? 'Settle subm.'  : '精算提出'} value={fmtDate(a.settlement_submitted_at, dateLocale)} />
         <KVField label={lang === 'en' ? 'Completed'     : '完了日時'} value={fmtDate(a.completed_at, dateLocale)} />
         <KVField label={lang === 'en' ? 'Last updated'  : '最終更新'} value={fmtDate(a.updated_at, dateLocale)} />
       </dl>
+
+      <Link
+        to={`/admin?tab=audit&entity_id=${a.id}`}
+        className="inline-flex items-center gap-1.5 text-xs font-bold text-ringo-600 hover:text-ringo-700 hover:underline"
+      >
+        🧾 {lang === 'en' ? "This application's audit trail" : 'この申請の監査ログを見る'}
+      </Link>
     </div>
   );
 }
 
-function KVField({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
+/**
+ * `copy` turns the value into a click-to-copy button. Ids are truncated to fit the grid, so
+ * without this they can only be read, not used — and the whole point of showing an id is
+ * pasting it into a search box.
+ */
+function KVField({ label, value, mono, copy }: { label: string; value: string; mono?: boolean; copy?: boolean }) {
+  const [copied, setCopied] = useState(false);
+  const cls = `text-warmgray-700 truncate ${mono ? 'font-mono text-[11px]' : 'text-xs'}`;
+
+  const onCopy = () => {
+    void navigator.clipboard?.writeText(value);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
   return (
     <div className="min-w-0">
       <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-0.5">{label}</dt>
-      <dd className={`text-warmgray-700 truncate ${mono ? 'font-mono text-[11px]' : 'text-xs'}`} title={value}>
-        {value}
-      </dd>
+      {copy && value !== '—' ? (
+        <dd className="min-w-0">
+          <button
+            onClick={onCopy}
+            title={value}
+            className={`${cls} w-full text-left hover:text-ringo-600 transition-colors`}
+          >
+            {copied ? '✓ コピーしました' : value}
+          </button>
+        </dd>
+      ) : (
+        <dd className={cls} title={value}>{value}</dd>
+      )}
     </div>
   );
 }

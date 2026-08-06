@@ -207,9 +207,15 @@ org metadata. Application/settlement data must never sit in a browser disk cache
 
 ## Known open items
 
-1. `backend/src/middlewares/requestTiming.ts` is a **TEMP diagnostic** (Server-Timing +
-   slow-request log). Remove it and its 4 wiring sites when perf work ends:
-   `grep -rn "TEMP diagnostic" backend/src`.
+1. **Testing instrumentation — remove when testing ends** (both self-documenting):
+   - `backend/src/middlewares/requestTiming.ts` — Server-Timing header + slow-request log.
+     Remove it and its 4 wiring sites: `grep -rn "TEMP diagnostic" backend/src`.
+   - `frontend/src/dev/` + `frontend/src/pages/DevDiagnostics.tsx` — the `/dev/diagnostics`
+     panel: SSE-coverage gaps (which live query keys **no** handler invalidates), slow
+     requests, chattiest endpoints, and per-day downloadable files in localStorage
+     (`ringo_diag_*`, 5-day retention). Exact removal steps are in the header comment of
+     `devDiagnostics.ts` — it also has to be unwired from `SSEProvider`, `lazyPages.ts`
+     and `App.tsx`.
 2. Thumbnails are only cached after first view — warming them at upload would fix the
    first-view cost.
 3. `frontend/src/pages/DevI18n.tsx` + `/api/dev` are dev-only; remove for production.

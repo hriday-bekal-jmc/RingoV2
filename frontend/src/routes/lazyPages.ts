@@ -18,6 +18,7 @@ const importers = {
   '/accounting':       () => import('../pages/Accounting'),
   '/approval-history': () => import('../pages/ApprovalHistory'),
   '/dev/i18n':         () => import('../pages/DevI18n'),
+  '/dev/diagnostics':  () => import('../pages/DevDiagnostics'),
   // Settlement uses a dynamic path (/applications/:id/settlement); preloaded
   // on demand from the application detail flow rather than a nav link.
   settlement:          () => import('../pages/Settlement'),
@@ -29,6 +30,7 @@ export const LazyPages = {
   ApprovalHistory: lazy(importers['/approval-history']),
   Settlement:      lazy(importers.settlement),
   DevI18n:         lazy(importers['/dev/i18n']),
+  DevDiagnostics:  lazy(importers['/dev/diagnostics']),
 };
 
 /**
