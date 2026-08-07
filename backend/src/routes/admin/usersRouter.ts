@@ -275,6 +275,9 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
       );
     }
     await invalidateUserStateCache(String(req.params.id));
+    // Also refresh the ADMIN side: invalidateUserStateCache only reaches the affected user,
+    // so another admin's open 権限 tab kept showing the pre-change toggles.
+    void invalidateAdminReferenceCache('users');
     await withTransaction(async (client) => {
       await insertOutboxEvent(client, {
         event_type:         'user-state-changed',

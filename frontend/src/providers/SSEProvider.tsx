@@ -48,10 +48,12 @@ function keysForApprovalAction(d: ApprovalPayload): KeyList {
     ['dashboard', 'admin-overview'],
     ['pendingApprovals'],
     ['pendingApprovalsFull'],           // dashboard "pending approvals" drawer
+    ['proxyApprovals'],                 // 代理承認 list — same actions move it
     ['unsettledApps'],                  // dashboard "awaiting settlement" drawer
     ['approvalHistory'],
     ['admin', 'applications'],          // admin list view
     ['auditLogs'], ['auditActions'],    // 監査ログ + its action filter list
+    ['search'],                         // global search rows carry a status
     ['accountingSettlements'],          // accounting inbox flips when SETTLEMENT step closes / final approval
   ];
   if (d.applicationId) {
@@ -74,8 +76,10 @@ function keysForApplicationSubmitted(d: SubmitPayload): KeyList {
     ['myApplications'],
     ['pendingApprovals'],         // approver's inbox flips
     ['pendingApprovalsFull'],     // dashboard "pending approvals" drawer
+    ['proxyApprovals'],
     ['admin', 'applications'],    // admin list view
     ['auditLogs'], ['auditActions'],    // 監査ログ + its action filter list
+    ['search'],                         // global search rows carry a status
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
@@ -95,6 +99,7 @@ function keysForApplicationChanged(d: ChangePayload): KeyList {
     ['myApplications'],
     ['admin', 'applications'],
     ['auditLogs'], ['auditActions'],    // 監査ログ + its action filter list
+    ['search'],                         // global search rows carry a status
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
@@ -112,6 +117,7 @@ function keysForSettlementAction(d: SettlementPayload): KeyList {
     ['unsettledApps'],                  // dashboard "awaiting settlement" drawer
     ['admin', 'applications'],
     ['auditLogs'], ['auditActions'],
+    ['search'],
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
@@ -144,15 +150,24 @@ function keysForPermissionsUpdated(): KeyList {
  * this build has never heard of, and a stale tab beats a dead SSE handler.
  */
 const ADMIN_REF_KEYS: Record<string, KeyList> = {
-  users:         [['admin', 'users']],
-  departments:   [['admin', 'departments'], ['admin', 'users']],   // users show dept names
+  // ['admin','user-overrides'] = per-user capability grants, edited in the same tab as the
+  // user itself, so a change to either must refresh both.
+  users:         [['admin', 'users'], ['admin', 'user-overrides']],
+  // Two separate department queries exist (the editor and a lighter picker list). Missing the
+  // second is what left ["admin","departments-list"] uncovered in the diagnostics report —
+  // a reminder that "I mapped departments" is not the same as "I mapped every department key".
+  departments:   [['admin', 'departments'], ['admin', 'departments-list'],
+                  ['admin', 'users']],                              // users show dept names
   roles:         [['admin', 'roles'], ['admin-role-permissions'], ['allowance-rates']],
   permissions:   [['admin-role-permissions'], ['permissions'], ['admin', 'users']],
   notifications: [['admin', 'notification-templates'], ['admin', 'notify-var-defs']],
   allowance:     [['allowance-rates']],
   templates:     [['admin', 'templates'], ['form-templates'], ['templates'], ['template']],
   routes:        [['admin', 'approval-patterns'], ['admin', 'approval-slots'],
-                  ['admin', 'template-patterns'], ['route-preview'], ['route-preview-settle']],
+                  ['admin', 'template-patterns'], ['admin', 'template-conditions'],
+                  ['admin', 'routes'],             // legacy routes tab
+                  ['admin', 'user-slots'],         // admin viewing that user's slot assignment
+                  ['route-preview'], ['route-preview-settle']],
 };
 
 function keysForAdminRefUpdated(d: { scopes?: string[] }): KeyList {
@@ -191,6 +206,10 @@ function keysForRouteChanged(): KeyList {
     // Without these an open editor keeps offering deleted slots and shows stale rules.
     ['admin', 'template-patterns'],
     ['admin', 'template-conditions'],
+    // A user's slot assignment emits ROUTE_CHANGED to that user; the admin looking at that
+    // user's slots needs the same nudge, and the legacy routes tab reads its own key.
+    ['admin', 'user-slots'],
+    ['admin', 'routes'],
   ];
 }
 
