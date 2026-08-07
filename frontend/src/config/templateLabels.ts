@@ -4,8 +4,9 @@
 // English, applications would show Japanese template names everywhere — bad UX.
 // This client-side map covers that gap until we add `title_en` to the DB.
 //
-// Pattern: lookup by template_code with fallback to the server-supplied
-// Japanese name. New templates added in admin will fall back gracefully.
+// Precedence: the DATABASE title always wins — a form is data, and renaming it in the form
+// builder must change its name everywhere. This map only fills in for a row with no title
+// (and supplies icon/gradient/desc, which the DB does not carry).
 
 export type Lang = 'ja' | 'en';
 
@@ -41,8 +42,16 @@ export function templateLabel(
     if (!code) return fallbackTitle;
     return TEMPLATE_LABELS[code]?.en ?? fallbackTitle;
   }
-  if (!code) return fallbackTitle;
-  return TEMPLATE_LABELS[code]?.ja ?? fallbackTitle;
+  // The DB title wins; this map is only a fallback for rows that have no title.
+  //
+  // It used to be the other way round for Japanese (map first), so renaming a form in the
+  // builder changed form_templates.title_ja — which the builder itself displays — while every
+  // other screen kept rendering the hardcoded name. The form's name looked different
+  // depending on where you were standing, and no amount of cache clearing helped because it
+  // was never data. English already preferred the DB title; Japanese now matches.
+  if (fallbackTitle) return fallbackTitle;
+  if (!code) return '';
+  return TEMPLATE_LABELS[code]?.ja ?? '';
 }
 
 export function templateDesc(code: string | undefined, lang: Lang): string {

@@ -14,6 +14,7 @@ import { getJsonCache, setJsonCache, invalidateCachePattern } from '../services/
 import { notifyApplicationEvent }   from '../services/notificationService';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../services/pagination';
 import { extractRowPreview } from '../services/rowPreview';
+import { ensureApplicationNumber, nextApplicationNumber } from '../services/applicationNumber';
 import { validateBody } from '../middlewares/validate';
 
 const ROUTE_PREVIEW_HARD_TTL = 7200; // 2 h — routes almost never change
@@ -126,55 +127,6 @@ function detectSettlementAmount(
   // 6. First number field
   if (fields.length > 0) return num(formData[fields[0].name]);
   return 0;
-}
-
-async function nextApplicationNumber(client: pg.PoolClient, appId: string): Promise<string> {
-  const year = new Date().getFullYear();
-  // Look up template's prefix and digit padding
-  const tmplRes = await client.query(
-    `SELECT ft.app_number_prefix, ft.app_number_digits
-     FROM applications a
-     JOIN form_templates ft ON ft.id = a.template_id
-     WHERE a.id = $1`,
-    [appId],
-  );
-  const prefix: string  = tmplRes.rows[0]?.app_number_prefix ?? 'RNG';
-  const digits: number  = tmplRes.rows[0]?.app_number_digits  ?? 6;
-
-  // Atomic upsert keyed on (template_id, year, prefix).
-  // Prefix change → new PK row → counter starts at 1. Old apps unaffected via COALESCE.
-  const seqRes = await client.query(
-    `INSERT INTO application_number_sequences (template_id, year, prefix, last_seq)
-     SELECT a.template_id, $2, $3, 1
-     FROM applications a WHERE a.id = $1
-     ON CONFLICT (template_id, year, prefix) DO UPDATE
-       SET last_seq = application_number_sequences.last_seq + 1
-     RETURNING last_seq`,
-    [appId, year, prefix],
-  );
-  const seq: number = seqRes.rows[0].last_seq;
-  return `${prefix}-${year}-${String(seq).padStart(digits, '0')}`;
-}
-
-// Assign application_number on DRAFT exit if not already set.
-// Caller must hold a row lock (FOR UPDATE) on the application row to prevent
-// concurrent assignment races. Returns the resulting number (existing or new).
-async function ensureApplicationNumber(client: pg.PoolClient, appId: string): Promise<string> {
-  const existing = await client.query(
-    `SELECT application_number FROM applications WHERE id = $1`,
-    [appId],
-  );
-  const current = existing.rows[0]?.application_number as string | null | undefined;
-  if (current) return current;
-
-  const appNumber = await nextApplicationNumber(client, appId);
-  await client.query(
-    `UPDATE applications
-     SET application_number = $1, updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2 AND application_number IS NULL`,
-    [appNumber, appId],
-  );
-  return appNumber;
 }
 
 async function finalizeStageWithoutApprovalSteps(
@@ -533,7 +485,7 @@ router.post('/:id/submit', async (req: Request, res: Response): Promise<void> =>
     const result = await withTransaction(async (client: pg.PoolClient) => {
       // Load and lock the draft (join template to know pattern_id + component_type)
       const draftRes = await client.query(
-        `SELECT a.id, a.status, a.template_id, t.pattern_id, t.component_type
+        `SELECT a.id, a.status, a.template_id, a.form_data, t.pattern_id, t.component_type
          FROM applications a JOIN form_templates t ON t.id = a.template_id
          WHERE a.id = $1 AND a.applicant_id = $2 AND a.status = 'DRAFT' FOR UPDATE`,
         [req.params.id, applicant_id],
@@ -543,6 +495,7 @@ router.post('/:id/submit', async (req: Request, res: Response): Promise<void> =>
       }
       const draftRow = draftRes.rows[0] as {
         template_id: string; pattern_id: number; component_type: string | null;
+        form_data: Record<string, unknown> | null;
       };
       const template_id        = draftRow.template_id;
       const isDirectSettlement = draftRow.pattern_id === 2;
@@ -554,7 +507,12 @@ router.post('/:id/submit', async (req: Request, res: Response): Promise<void> =>
         departmentId:  department_id,
         applicantRole: req.user!.role,
         templateId:    template_id,
-        formData:      {},
+        // The draft's real answers, NOT {} — an AMOUNT condition compares against the form
+        // data, so passing an empty object made every amount rule silently fail to match and
+        // the route ran full length. The same application submitted directly (not via a
+        // draft) DID apply the rule, so one form produced two different routes depending on
+        // how it was submitted.
+        formData:      draftRow.form_data ?? {},
         patternId:     chosen_pattern_id ?? undefined,
         stageFilter:   stageFilterFor(routeStage, draftRow.pattern_id),
       });

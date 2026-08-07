@@ -129,7 +129,12 @@ function keysForPermissionsUpdated(): KeyList {
 function keysForTemplateUpdated(): KeyList {
   // Invalidate all cached template schemas + the list on dashboard/new-app.
   // ['template'] prefix matches ['template', code] for any code.
-  return [['template'], ['templates'], ['dashboard', 'summary']];
+  return [
+    ['template'], ['templates'], ['dashboard', 'summary'],
+    // A schema edit changes which number fields exist, so the condition editor's
+    // "compare against" list must not keep offering fields that were renamed or removed.
+    ['admin', 'template-amount-fields'],
+  ];
 }
 
 function keysForRouteChanged(): KeyList {
@@ -143,6 +148,11 @@ function keysForRouteChanged(): KeyList {
     ['route-preview-settle'],
     ['admin', 'approval-slots'],     // slot catalog (phases, labels, types)
     ['admin', 'approval-patterns'],  // which slots each pattern activates
+    // The condition editor reads all three: which routes a form uses (drives whether the
+    // route select appears at all), the rules themselves, and the slots they may point at.
+    // Without these an open editor keeps offering deleted slots and shows stale rules.
+    ['admin', 'template-patterns'],
+    ['admin', 'template-conditions'],
   ];
 }
 

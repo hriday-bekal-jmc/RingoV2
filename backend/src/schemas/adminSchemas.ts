@@ -146,11 +146,24 @@ export type UpsertTemplatePatternsBody = z.infer<typeof upsertTemplatePatternsSc
 
 export const upsertConditionsSchema = z.object({
   conditions: z.array(z.object({
-    pattern_id:      z.string().uuid(),
+    // NULL = applies to every approval pattern this template uses. Required before
+    // migration 098; admins had to re-pick a route the template already implies.
+    pattern_id:      z.string().uuid().nullable().optional(),
     user_id:         z.string().uuid().nullable().optional(),
-    condition_type:  z.enum(['AMOUNT_LT', 'AMOUNT_GTE', 'DEPT_IN', 'DEPT_NOT_IN']),
+    // ROLE_IN / ROLE_NOT_IN were added by migration 074 and offered by the UI, but were
+    // missing here — saving a role condition failed validation with a 400.
+    condition_type:  z.enum([
+      'AMOUNT_LT', 'AMOUNT_GTE', 'DEPT_IN', 'DEPT_NOT_IN', 'ROLE_IN', 'ROLE_NOT_IN',
+    ]),
     condition_value: z.string().min(1),
-    stop_at_slot_id: z.string().uuid(),
-  })),
+    // Exactly one of these: stop AFTER a slot, or skip the whole phase (migration 098).
+    stop_at_slot_id: z.string().uuid().nullable().optional(),
+    skip_phase:      z.enum(['RINGI', 'SETTLEMENT', 'SETTLE_MGR', 'CONFIRM']).nullable().optional(),
+    // NULL = compare against the schema's amount_field (the normal case).
+    amount_field_name: z.string().max(100).nullable().optional(),
+  }).refine(
+    (c) => (c.stop_at_slot_id == null) !== (c.skip_phase == null),
+    { message: '打ち切るスロットか、スキップする段階のいずれか一方を指定してください' },
+  )),
 });
 export type UpsertConditionsBody = z.infer<typeof upsertConditionsSchema>;

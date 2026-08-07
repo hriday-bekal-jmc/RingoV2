@@ -219,7 +219,10 @@ export default function Settlement() {
 
   // Fetch SETTLEMENT routes for this template
   const { data: routePreview, isLoading: routeLoading } = useQuery<RoutePreview>({
-    queryKey: ['settle-route-preview', app?.template_id],
+    // Must stay 'route-preview-settle' — that is the exact string keysForRouteChanged
+    // invalidates. It was 'settle-route-preview', which no handler matched, so a route change
+    // never reached this preview. Same shape as the accountingApps/accountingSettlements bug.
+    queryKey: ['route-preview-settle', app?.template_id],
     queryFn: async (): Promise<RoutePreview> => {
       const res = await apiClient.get(
         `/applications/route-preview?template_id=${app!.template_id}&stage=SETTLEMENT`,

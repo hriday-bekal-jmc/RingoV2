@@ -14,6 +14,7 @@ import type pg from 'pg';
 import { canSeeAllApplications } from '../services/capabilities';
 import { ROUTE_ACTIVE_STATUSES, canActOnStatus, stepActionable } from '../services/stepGate';
 import { resolveActingAuthority } from '../middlewares/authz';
+import { nextApplicationNumber } from '../services/applicationNumber';
 
 const router = Router();
 router.use(requireAuth);
@@ -421,27 +422,17 @@ async function processSingleApprove(
         ? { ...appRes.rows[0], advanced_to_step: advancedTo }
         : appRes.rows[0];
     } else {
-      const year = new Date().getFullYear();
       const tmplRes = await client.query(
-        `SELECT ft.app_number_prefix, ft.app_number_digits, ft.pattern_id
+        `SELECT ft.pattern_id
          FROM applications a
          JOIN form_templates ft ON ft.id = a.template_id
          WHERE a.id = $1`,
         [appId],
       );
-      const prefix: string    = tmplRes.rows[0]?.app_number_prefix ?? 'RNG';
-      const digits: number    = tmplRes.rows[0]?.app_number_digits  ?? 6;
-      const patternId: number = tmplRes.rows[0]?.pattern_id         ?? 1;
-      const seqRes = await client.query(
-        `INSERT INTO application_number_sequences (template_id, year, prefix, last_seq)
-         SELECT a.template_id, $2, $3, 1
-         FROM applications a WHERE a.id = $1
-         ON CONFLICT (template_id, year, prefix) DO UPDATE
-           SET last_seq = application_number_sequences.last_seq + 1
-         RETURNING last_seq`,
-        [appId, year, prefix],
-      );
-      const appNumber = `${prefix}-${year}-${String(seqRes.rows[0].last_seq).padStart(digits, '0')}`;
+      const patternId: number = tmplRes.rows[0]?.pattern_id ?? 1;
+      // Shared allocator — this used to be a third hand-rolled copy with a `?? 'RNG'`
+      // fallback, which is what let two templates mint the same number.
+      const appNumber = await nextApplicationNumber(client, appId);
       // Pattern 1 = ringi-only: RINGI approval done → COMPLETED immediately (no settlement phase)
       // Pattern 3 = ringi+settlement: RINGI approval done → APPROVED (applicant starts settlement next)
       const newStatus = currentStep.stage === 'SETTLEMENT'

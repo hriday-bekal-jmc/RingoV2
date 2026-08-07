@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
-import CustomSelect from '../forms/CustomSelect';
+import CustomSelect, { type OptionTone } from '../forms/CustomSelect';
+import { MoneyInput } from '../forms/StandardInput';
 import { ROLE_MAP, type Role } from '../../config/permissions';
 import type { Department, User } from './adminTypes';
 
@@ -17,7 +18,11 @@ interface Condition {
   user_id?: string | null;
   condition_type: 'AMOUNT_LT' | 'AMOUNT_GTE' | 'DEPT_IN' | 'DEPT_NOT_IN' | 'ROLE_IN' | 'ROLE_NOT_IN';
   condition_value: string;
-  stop_at_slot_id: string;
+  /** Exactly one of these is set: stop after a slot, or skip a whole phase. */
+  stop_at_slot_id: string | null;
+  skip_phase?: string | null;
+  /** AMOUNT rules only. null = the schema's amount_field. */
+  amount_field_name?: string | null;
 }
 
 // System slot codes that cannot be deleted (mirrors backend SYSTEM_SLOT_CODES).
@@ -430,6 +435,14 @@ export default function PatternsTab({ showToast }: {
     staleTime: 60_000,
   });
 
+  // Number fields an AMOUNT rule can read, so the editor can say WHAT it compares against.
+  const { data: amountFields = [] } = useQuery<AmountField[]>({
+    queryKey: ['admin', 'template-amount-fields', selectedTemplateId],
+    queryFn: async () => (await apiClient.get(`/admin/templates/${selectedTemplateId}/amount-fields`)).data,
+    enabled: !!selectedTemplateId,
+    staleTime: 60_000,
+  });
+
   const effectiveAssignments = pendingAssignments ?? templatePatterns;
   const effectiveConditions  = pendingConditions  ?? conditions;
 
@@ -452,8 +465,17 @@ export default function PatternsTab({ showToast }: {
   const saveConditionsMutation = useMutation({
     mutationFn: async () => {
       await apiClient.put(`/admin/templates/${selectedTemplateId}/conditions`, {
-        conditions: effectiveConditions.map(({ pattern_id, user_id, condition_type, condition_value, stop_at_slot_id }) => ({
-          pattern_id, user_id: user_id ?? null, condition_type, condition_value, stop_at_slot_id,
+        conditions: effectiveConditions.map((c) => ({
+          // '' from the "all routes" option must go over the wire as null.
+          pattern_id:        c.pattern_id || null,
+          user_id:           c.user_id ?? null,
+          condition_type:    c.condition_type,
+          condition_value:   c.condition_value,
+          // The single dropdown encodes either a slot uuid or `skip:<PHASE>`; split it here so
+          // the server always receives exactly one of the two (its CHECK enforces that).
+          stop_at_slot_id:   c.skip_phase ? null : c.stop_at_slot_id,
+          skip_phase:        c.skip_phase ?? null,
+          amount_field_name: c.condition_type.startsWith('AMOUNT') ? (c.amount_field_name ?? null) : null,
         })),
       });
     },
@@ -582,6 +604,8 @@ export default function PatternsTab({ showToast }: {
               <ConditionsSection
                 conditions={effectiveConditions}
                 patterns={patterns}
+                templatePatterns={effectiveAssignments}
+                amountFields={amountFields}
                 slots={slots}
                 departments={departments}
                 onChange={setPendingConditions}
@@ -898,9 +922,52 @@ function DeptMultiSelect({ value, onChange, departments }: {
   );
 }
 
-function ConditionsSection({ conditions, patterns, slots, departments, onChange, loading, dirty, onSave, saving }: {
+/** Phase → colour + heading. The cut-off applies per phase, so the phase is what matters most
+ *  when picking a stop slot: 承認5 and 精算5 read almost identically in a flat 18-item list. */
+const PHASE_META: Record<string, { tone: OptionTone; label: string }> = {
+  RINGI:      { tone: 'ringo',   label: '承認（稟議）' },
+  SETTLEMENT: { tone: 'mustard', label: '精算' },
+  SETTLE_MGR: { tone: 'indigo',  label: '精算管理（確認のみ）' },
+  CONFIRM:    { tone: 'emerald', label: '確認必須（確認のみ）' },
+};
+const PHASE_ORDER = ['RINGI', 'SETTLEMENT', 'SETTLE_MGR', 'CONFIRM'];
+
+/** One dropdown holds both "stop at this slot" (a uuid) and "skip this phase" (this prefix). */
+const SKIP_PREFIX = 'skip:';
+
+/** AMOUNT / DEPT / ROLE — condition_value means something completely different in each. */
+const conditionFamily = (t: string): string => t.split('_')[0];
+
+/**
+ * Switching condition type must CLEAR condition_value when the family changes, because the
+ * three families store incompatible things in it: a number, department ids, role codes.
+ *
+ * Without this the old value survives and the multi-selects, which build their next value from
+ * the current CSV, carry it forever — a 10000 threshold became a phantom "role" sitting
+ * alongside the real ones. Going the other way is worse: role codes left in the value make
+ * parseFloat return NaN, so an amount comparison is false for every applicant and the rule
+ * silently never fires.
+ *
+ * Switching WITHIN a family (含まれる ↔ 含まれない, < ↔ ≥) keeps the value — that is a normal
+ * edit, not a change of meaning.
+ */
+function changeConditionType(c: Condition, next: Condition['condition_type']): Partial<Condition> {
+  if (conditionFamily(c.condition_type) === conditionFamily(next)) return { condition_type: next };
+  return {
+    condition_type: next,
+    condition_value: '',
+    // Only meaningful for AMOUNT rules; leaving it set on a dept/role rule is dead data.
+    amount_field_name: null,
+  };
+}
+
+interface AmountField { phase: string; name: string; label: string | null; is_amount_field: boolean }
+
+function ConditionsSection({ conditions, patterns, templatePatterns, amountFields, slots, departments, onChange, loading, dirty, onSave, saving }: {
   conditions: Condition[];
   patterns: Pattern[];
+  templatePatterns: TemplatePattern[];
+  amountFields: AmountField[];
   slots: ApprovalSlot[];
   departments: Department[];
   onChange: (c: Condition[]) => void;
@@ -911,17 +978,55 @@ function ConditionsSection({ conditions, patterns, slots, departments, onChange,
 }) {
   if (loading) return <div className="text-center text-warmgray-400 text-sm py-6">読み込み中...</div>;
 
-  const patternOptions = patterns.filter(p => p.is_active).map(p => ({ value: p.id, label: p.name }));
-  const slotOptions    = slots.map(s => ({ value: s.id, label: `${s.label_ja} (${s.slot_code})` }));
-  const typeOptions    = Object.entries(CONDITION_TYPE_LABELS).map(([value, label]) => ({ value, label }));
+  // The form already declares its routes, so asking again is re-entering known information —
+  // and a rule pinned to the wrong pattern silently did nothing. Only worth asking when the
+  // form actually runs more than one route; otherwise every rule applies to all of them.
+  const multiRoute = templatePatterns.length > 1;
+  const patternOptions = [
+    { value: '', label: 'すべてのルート', tone: 'warm' as OptionTone },
+    ...templatePatterns.map(tp => ({ value: tp.pattern_id, label: tp.pattern_name, tone: 'ringo' as OptionTone })),
+  ];
+
+  // Grouped + colour-coded by phase, in route order. Each phase leads with a
+  // "skip the whole phase" entry — stopping AT a slot always keeps that approver, so
+  // 「この段階は不要」 was previously impossible to express.
+  const slotOptions = PHASE_ORDER.flatMap(phase => {
+    const inPhase = slots
+      .filter(s => s.slot_type === phase)
+      .sort((a, b) => a.sort_order - b.sort_order);
+    if (inPhase.length === 0) return [];
+    const group = PHASE_META[phase]?.label ?? phase;
+    const tone  = PHASE_META[phase]?.tone;
+    return [
+      { value: `${SKIP_PREFIX}${phase}`, label: 'この段階をすべてスキップ（承認なし）', tone, group },
+      ...inPhase.map(s => ({ value: s.id, label: s.label_ja, tone, group })),
+    ];
+  });
+
+  const typeOptions = Object.entries(CONDITION_TYPE_LABELS).map(([value, label]) => ({
+    value,
+    label,
+    group: value.startsWith('AMOUNT') ? '金額' : value.startsWith('DEPT') ? '部署' : '役職',
+    tone: (value.startsWith('AMOUNT') ? 'mustard' : value.startsWith('DEPT') ? 'indigo' : 'emerald') as OptionTone,
+  }));
+
+  // A rule's target is one dropdown value: a slot uuid, or `skip:<PHASE>`.
+  const targetValue = (c: Condition): string =>
+    c.skip_phase ? `${SKIP_PREFIX}${c.skip_phase}` : (c.stop_at_slot_id ?? '');
+  const setTarget = (idx: number, v: string) =>
+    update(idx, v.startsWith(SKIP_PREFIX)
+      ? { skip_phase: v.slice(SKIP_PREFIX.length), stop_at_slot_id: null }
+      : { skip_phase: null, stop_at_slot_id: v });
 
   const add = () => {
     onChange([...conditions, {
-      pattern_id:      patterns.find(p => p.is_active)?.id ?? '',
+      pattern_id:      '',          // '' → null server-side = every route this form uses
       user_id:         null,
       condition_type:  'AMOUNT_LT',
       condition_value: '',
-      stop_at_slot_id: slots[0]?.id ?? '',
+      stop_at_slot_id: slots.find(s => s.slot_type === 'RINGI')?.id ?? null,
+      skip_phase:      null,
+      amount_field_name: null,
     }]);
   };
 
@@ -929,10 +1034,30 @@ function ConditionsSection({ conditions, patterns, slots, departments, onChange,
     onChange(conditions.map((c, i) => i === idx ? { ...c, ...patch } : c));
   };
 
+  // The declared amount_field per phase — the default an AMOUNT rule reads.
+  const defaultAmountField = (phase: string) =>
+    amountFields.find(f => f.phase === phase && f.is_amount_field);
+
+  /** Which phase a rule targets, for choosing the right schema's amount field. */
+  const targetPhase = (c: Condition): string =>
+    c.skip_phase ?? slots.find(s => s.id === c.stop_at_slot_id)?.slot_type ?? 'RINGI';
+
+  const deptName = (id: string) => departments.find(d => d.id === id)?.name ?? id;
+
+  // Slots actually activated by the routes THIS form uses. A rule pointing anywhere else can
+  // never fire, which is invisible unless the editor says so.
+  const activeSlotIds = new Set(
+    templatePatterns.flatMap(tp =>
+      (patterns.find(p => p.id === tp.pattern_id)?.slots ?? []).map(s => s.slot_id)),
+  );
+  const slotInAnyPattern = (id: string) => activeSlotIds.size === 0 || activeSlotIds.has(id);
+
   return (
     <div className="space-y-3">
       <p className="text-xs text-warmgray-500">
-        条件に一致した場合、指定スロットで承認チェーンを打ち切ります（そのスロットまで承認、以降スキップ）。
+        条件に一致した場合、指定スロットで<strong>その段階だけ</strong>を打ち切ります（そのスロットまで承認し、
+        同じ段階の以降をスキップ）。段階ごとに別々の条件を設定できます（例：稟議は承認5まで、精算は精算5まで）。
+        精算管理・確認必須は他の段階の条件では省略されません。
       </p>
       {conditions.length === 0 && (
         <div className="text-center text-warmgray-400 text-sm py-6">条件が設定されていません</div>
@@ -944,13 +1069,20 @@ function ConditionsSection({ conditions, patterns, slots, departments, onChange,
             <button onClick={() => onChange(conditions.filter((_, i) => i !== idx))} className="text-warmgray-400 hover:text-ringo-500 text-xs">削除</button>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="label">対象パターン</label>
-              <CustomSelect options={patternOptions} value={c.pattern_id} onChange={v => update(idx, { pattern_id: v })} />
-            </div>
+            {/* Only asked when the form runs more than one route — otherwise inferred. */}
+            {multiRoute && (
+              <div className="col-span-2">
+                <label className="label">対象ルート</label>
+                <CustomSelect options={patternOptions} value={c.pattern_id ?? ''} onChange={v => update(idx, { pattern_id: v })} />
+              </div>
+            )}
             <div>
               <label className="label">条件タイプ</label>
-              <CustomSelect options={typeOptions} value={c.condition_type} onChange={v => update(idx, { condition_type: v as Condition['condition_type'] })} />
+              <CustomSelect
+                options={typeOptions}
+                value={c.condition_type}
+                onChange={v => update(idx, changeConditionType(c, v as Condition['condition_type']))}
+              />
             </div>
             <div className={c.condition_type.startsWith('ROLE') || c.condition_type.startsWith('DEPT') ? 'col-span-2' : ''}>
               <label className="label">値</label>
@@ -959,18 +1091,111 @@ function ConditionsSection({ conditions, patterns, slots, departments, onChange,
               ) : c.condition_type.startsWith('DEPT') ? (
                 <DeptMultiSelect value={c.condition_value} onChange={v => update(idx, { condition_value: v })} departments={departments} />
               ) : (
-                <input
-                  type="text"
+                /* Same comma-formatted ¥ input as the forms themselves — a threshold typed as
+                   10000 is easy to misread as 1,000 or 100,000. */
+                <MoneyInput
                   value={c.condition_value}
-                  onChange={e => update(idx, { condition_value: e.target.value })}
-                  placeholder="例: 10000"
-                  className="input"
+                  onChange={v => update(idx, { condition_value: v === '' ? '' : String(v) })}
+                  placeholder="10,000"
                 />
               )}
             </div>
-            <div>
-              <label className="label">このスロットで停止</label>
-              <CustomSelect options={slotOptions} value={c.stop_at_slot_id} onChange={v => update(idx, { stop_at_slot_id: v })} />
+
+            {/* WHAT the amount is compared against. An AMOUNT rule silently reads one field,
+                and a threshold cannot be checked without knowing which. */}
+            {c.condition_type.startsWith('AMOUNT') && (() => {
+              const phase = targetPhase(c);
+              const auto  = defaultAmountField(phase);
+              const opts  = [
+                {
+                  value: '',
+                  label: auto
+                    ? `自動：${auto.label ?? auto.name}（金額項目）`
+                    : '自動（このフォームに金額項目が未設定）',
+                  tone: 'warm' as OptionTone,
+                },
+                ...amountFields
+                  .filter(f => f.phase === phase)
+                  .map(f => ({ value: f.name, label: f.label ?? f.name, tone: 'mustard' as OptionTone })),
+              ];
+              return (
+                <div className="col-span-2">
+                  <label className="label">比較する項目</label>
+                  <CustomSelect
+                    options={opts}
+                    value={c.amount_field_name ?? ''}
+                    onChange={v => update(idx, { amount_field_name: v || null })}
+                  />
+                  {!auto && !c.amount_field_name && (
+                    <p className="text-[11px] text-amber-700 mt-1.5">
+                      このフォームには金額項目（amount_field）が設定されていないため、金額条件は一致しません。
+                      フォームビルダーで金額項目を指定するか、上で比較する項目を選んでください。
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
+            {/* DEPT / ROLE: name what was selected and what it does to the route. */}
+            {(c.condition_type.startsWith('DEPT') || c.condition_type.startsWith('ROLE')) && (() => {
+              const picked = c.condition_value.split(',').map(v => v.trim()).filter(Boolean);
+              const names  = c.condition_type.startsWith('DEPT')
+                ? picked.map(deptName)
+                : picked.map(r => ROLE_MAP[r as Role]?.label ?? r);
+              const negated = c.condition_type.endsWith('NOT_IN');
+              if (picked.length === 0) {
+                return (
+                  <p className="col-span-2 text-[11px] text-amber-700">
+                    まだ選択されていません。1つ以上選ぶまでこの条件は一致しません。
+                  </p>
+                );
+              }
+              return (
+                <p className="col-span-2 text-[11px] text-warmgray-500">
+                  {c.condition_type.startsWith('DEPT') ? '申請者の部署が ' : '申請者の役職が '}
+                  <span className="font-semibold text-warmgray-700">{names.join('・')}</span>
+                  {negated ? ' 以外' : ' のいずれか'}
+                  {' のとき、下の指定どおりに短縮されます。それ以外の申請者はルート全体を通ります。'}
+                </p>
+              );
+            })()}
+
+            <div className="col-span-2">
+              <label className="label">打ち切り方</label>
+              <CustomSelect options={slotOptions} value={targetValue(c)} onChange={v => setTarget(idx, v)} />
+              {/* Says in words which phase gets cut, since that is the whole effect. */}
+              {(() => {
+                if (c.skip_phase) {
+                  const meta = PHASE_META[c.skip_phase];
+                  return (
+                    <p className="text-[11px] text-warmgray-500 mt-1.5">
+                      <span className="font-semibold text-warmgray-700">{meta?.label ?? c.skip_phase}</span>
+                      {' は承認者なしで通過します（この段階のステップは作成されません）。他の段階はそのまま実行されます。'}
+                    </p>
+                  );
+                }
+                const s = slots.find(x => x.id === c.stop_at_slot_id);
+                const meta = s ? PHASE_META[s.slot_type] : undefined;
+                if (!s || !meta) return null;
+                const orphan = !templatePatterns.length ? false : !slotInAnyPattern(s.id);
+                return (
+                  <>
+                    <p className="text-[11px] text-warmgray-500 mt-1.5">
+                      <span className="font-semibold text-warmgray-700">{meta.label}</span>
+                      {' の '}
+                      <span className="font-semibold text-warmgray-700">{s.label_ja}</span>
+                      {' まで承認し、この段階の以降を省略します。他の段階はそのまま実行されます。'}
+                    </p>
+                    {/* A slot the form's route no longer activates can never be reached, so the
+                        rule silently does nothing — the failure mode is invisible otherwise. */}
+                    {orphan && (
+                      <p className="text-[11px] text-amber-700 mt-1">
+                        このスロットは現在のルートに含まれていないため、この条件は作動しません。
+                      </p>
+                    )}
+                  </>
+                );
+              })()}
             </div>
           </div>
         </div>

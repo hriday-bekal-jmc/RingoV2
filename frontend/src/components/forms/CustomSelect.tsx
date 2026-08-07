@@ -1,9 +1,23 @@
 import { useState, useRef, useEffect } from 'react';
 import { useLang } from '../../context/LanguageContext';
 
+/**
+ * `tone` + `group` are optional and additive — every existing call site keeps working.
+ *
+ * They exist for lists where the labels alone are ambiguous: the approval-slot picker holds
+ * 18 entries where 承認5 and 精算5 read almost identically, and picking the wrong phase
+ * silently truncates the wrong part of the route. A colour per phase plus a group header
+ * makes the phase the first thing you see rather than something you infer.
+ */
+export type OptionTone = 'ringo' | 'mustard' | 'indigo' | 'emerald' | 'warm';
+
 interface SelectOption {
   value: string;
   label: string;
+  /** Colour dot + tinted selection. */
+  tone?: OptionTone;
+  /** Consecutive options sharing a group get one sticky header above them. */
+  group?: string;
 }
 
 interface CustomSelectProps {
@@ -14,6 +28,22 @@ interface CustomSelectProps {
   disabled?: boolean;
   className?: string;
 }
+
+// Static class literals — never build these dynamically or Tailwind's JIT drops them.
+const TONE_DOT: Record<OptionTone, string> = {
+  ringo:   'bg-ringo-400',
+  mustard: 'bg-mustard-400',
+  indigo:  'bg-indigo-400',
+  emerald: 'bg-emerald-400',
+  warm:    'bg-warmgray-300',
+};
+const TONE_SELECTED: Record<OptionTone, string> = {
+  ringo:   'bg-ringo-50/80 text-ringo-700',
+  mustard: 'bg-mustard-50/80 text-mustard-800',
+  indigo:  'bg-indigo-50/80 text-indigo-700',
+  emerald: 'bg-emerald-50/80 text-emerald-700',
+  warm:    'bg-warmgray-100/80 text-warmgray-800',
+};
 
 export default function CustomSelect({
   options,
@@ -28,7 +58,8 @@ export default function CustomSelect({
   const containerRef = useRef<HTMLDivElement>(null);
 
   const effectivePlaceholder = placeholder ?? t('select_placeholder');
-  const selectedLabel = options.find(o => o.value === value)?.label;
+  const selected      = options.find(o => o.value === value);
+  const selectedLabel = selected?.label;
 
   // Close on outside click
   useEffect(() => {
@@ -60,6 +91,10 @@ export default function CustomSelect({
           open ? 'ring-2 ring-ringo-400/40 border-ringo-300 bg-white shadow-[0_0_0_3px_rgba(154,46,34,0.12)]' : 'hover:border-warmgray-300 hover:bg-white/90'
         } ${disabled ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'}`}
       >
+        {/* Same dot as in the list, so the trigger tells you which group you picked. */}
+        {selected?.tone && (
+          <span className={`w-2 h-2 rounded-full shrink-0 ${TONE_DOT[selected.tone]}`} />
+        )}
         <span className={`flex-1 text-sm truncate ${value ? 'text-warmgray-800 font-medium' : 'text-warmgray-400'}`}>
           {selectedLabel ?? effectivePlaceholder}
         </span>
@@ -85,31 +120,44 @@ export default function CustomSelect({
               </div>
             )}
 
-            {options.map((opt) => {
+            {options.map((opt, i) => {
               const isSelected = opt.value === value;
+              // Header whenever the group changes — options must already be grouped in order.
+              const newGroup = opt.group && opt.group !== options[i - 1]?.group;
               return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => select(opt.value)}
-                  className={`
-                    w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-left
-                    transition-colors duration-100
-                    ${isSelected
-                      ? 'bg-ringo-50/80 text-ringo-700 font-semibold'
-                      : 'text-warmgray-800 hover:bg-white/60 hover:text-warmgray-900'
-                    }
-                  `}
-                >
-                  {/* Check mark for selected */}
-                  <span className={`w-4 h-4 shrink-0 flex items-center justify-center transition-opacity ${isSelected ? 'opacity-100' : 'opacity-0'}`}>
-                    <svg className="w-3.5 h-3.5 text-ringo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
-                    </svg>
-                  </span>
+                <div key={opt.value}>
+                  {newGroup && (
+                    <div className="sticky top-0 z-10 bg-white/95 backdrop-blur px-3.5 pt-2 pb-1
+                      text-[10px] font-bold uppercase tracking-widest text-warmgray-400
+                      border-b border-warmgray-100/80">
+                      {opt.group}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => select(opt.value)}
+                    className={`
+                      w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-left
+                      transition-colors duration-100
+                      ${isSelected
+                        ? `font-semibold ${opt.tone ? TONE_SELECTED[opt.tone] : 'bg-ringo-50/80 text-ringo-700'}`
+                        : 'text-warmgray-800 hover:bg-white/60 hover:text-warmgray-900'
+                      }
+                    `}
+                  >
+                    {/* Check mark for selected */}
+                    <span className={`w-4 h-4 shrink-0 flex items-center justify-center transition-opacity ${isSelected ? 'opacity-100' : 'opacity-0'}`}>
+                      <svg className="w-3.5 h-3.5 text-ringo-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
+                      </svg>
+                    </span>
 
-                  <span className="flex-1 whitespace-nowrap">{opt.label}</span>
-                </button>
+                    {opt.tone && (
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${TONE_DOT[opt.tone]}`} />
+                    )}
+                    <span className="flex-1 whitespace-nowrap">{opt.label}</span>
+                  </button>
+                </div>
               );
             })}
           </div>

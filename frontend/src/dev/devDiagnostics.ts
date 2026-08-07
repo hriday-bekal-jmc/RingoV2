@@ -44,6 +44,14 @@ export interface TimingEntry {
   at: number;
   url: string;
   browserMs: number;
+  /**
+   * True when the browser served this from its own cache. PerformanceObserver reports a
+   * resource entry for cache hits too, REPLAYING the original Server-Timing header — so a
+   * cached avatar looked like 12 identical server round-trips and read as a chattiness bug
+   * that was not there. transferSize 0 with a non-empty response is the standard cache-hit
+   * signal, so counts can now separate "asked the server 14 times" from "reused 14 times".
+   */
+  cached?: boolean;
   total?: number;
   db?: number;
   redis?: number;
@@ -173,6 +181,16 @@ export function registerCoveredKeys(prefixes: string[]): void {
   coveredPrefixes = prefixes;
 }
 
+/**
+ * The dummy id SSEProvider feeds its handlers to enumerate their keys. Any segment equal to it
+ * is a placeholder for "whatever id the event carries", so it must match ANY value here —
+ * otherwise every id-scoped key (['application', <real id>]) looks uncovered and the report
+ * cries wolf on the handlers that are working perfectly. That false positive cost real
+ * debugging time: ["appDetail"] and ["application"] were both reported as gaps while
+ * keysForApprovalAction invalidates both.
+ */
+const DUMMY_ID = '00000000-0000-0000-0000-000000000000';
+
 /** A key is covered when some handler invalidates it or one of its prefixes. */
 function isCovered(key: readonly unknown[]): boolean {
   const first = String(key[0]);
@@ -180,8 +198,14 @@ function isCovered(key: readonly unknown[]): boolean {
     const parts = JSON.parse(p) as unknown[];
     if (String(parts[0]) !== first) return false;
     // TanStack matches by prefix: ['admin','applications'] covers ['admin','applications',…]
-    return parts.every((seg, i) => String(seg) === String(key[i]));
+    return parts.every((seg, i) =>
+      String(seg) === DUMMY_ID ? key.length > i : String(seg) === String(key[i]));
   });
+}
+
+/** transferSize 0 on a non-empty body = served from cache (304s report a small transferSize). */
+function isCacheHit(e: PerformanceResourceTiming): boolean {
+  return e.transferSize === 0 && (e.decodedBodySize ?? 0) > 0;
 }
 
 // ── Server-Timing capture ─────────────────────────────────────────────────────
@@ -202,6 +226,7 @@ export function startTimingCapture(): void {
           at: Date.now(),
           url: e.name.split('/api/')[1]?.slice(0, 90) ?? e.name,
           browserMs: Math.round(e.duration),
+          cached: isCacheHit(e as PerformanceResourceTiming),
           total: st.total, db: st.db, redis: st.redis, app: st.app,
         });
         if (timings.length > MAX_TIMINGS) timings.shift();
@@ -246,11 +271,16 @@ export function buildReport(qc: QueryClient, forDay?: string): string {
     .sort((a, b) => (b.total ?? b.browserMs) - (a.total ?? a.browserMs))
     .slice(0, 15);
 
-  const byUrl = new Map<string, { n: number; totalSum: number; worst: number }>();
+  const byUrl = new Map<string, { n: number; cached: number; totalSum: number; worst: number }>();
   for (const t of allTimings) {
-    const cur = byUrl.get(t.url) ?? { n: 0, totalSum: 0, worst: 0 };
+    const cur = byUrl.get(t.url) ?? { n: 0, cached: 0, totalSum: 0, worst: 0 };
     const v = t.total ?? t.browserMs;
-    byUrl.set(t.url, { n: cur.n + 1, totalSum: cur.totalSum + v, worst: Math.max(cur.worst, v) });
+    byUrl.set(t.url, {
+      n: cur.n + 1,
+      cached: cur.cached + (t.cached ? 1 : 0),
+      totalSum: cur.totalSum + v,
+      worst: Math.max(cur.worst, v),
+    });
   }
   const chatty = [...byUrl.entries()].sort((a, b) => b[1].n - a[1].n).slice(0, 12);
 

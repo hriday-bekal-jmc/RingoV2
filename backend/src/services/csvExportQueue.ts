@@ -60,7 +60,7 @@ export interface CsvExportPayload {
 //   - Easy ownership check w/o loading full BullMQ job.
 //
 // Key: csv-export-meta:<jobId>
-// TTL: 1 hour (matches BullMQ removeOnComplete.age)
+// TTL: CSV_RETENTION_HOURS — see the constant below.
 
 export type CsvExportStatus = 'queued' | 'processing' | 'ready' | 'failed';
 
@@ -74,8 +74,19 @@ export interface CsvExportMeta {
   finishedAt?: number;
 }
 
+/**
+ * How long a finished export stays downloadable — and the file-retention window the CSV
+ * worker sweeps with. ONE constant on purpose: these are two halves of the same promise, and
+ * if they drift you get one of two silent failures —
+ *   meta shorter than the file  -> orphaned .csv nobody can reach, disk grows forever
+ *   file shorter than the meta  -> a live download link that 404s
+ * Was 1 hour, which was too short for the case that makes an async export worth having: a
+ * large report, tab closed, come back later.
+ */
+export const CSV_RETENTION_HOURS = 24;
+
 const META_KEY = (jobId: string) => `csv-export-meta:${jobId}`;
-const META_TTL = 3600; // 1 hour
+const META_TTL = CSV_RETENTION_HOURS * 3600;
 
 export async function setCsvExportMeta(jobId: string, meta: Partial<CsvExportMeta>): Promise<void> {
   const flat: Record<string, string> = {};

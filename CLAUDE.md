@@ -219,3 +219,13 @@ org metadata. Application/settlement data must never sit in a browser disk cache
 2. Thumbnails are only cached after first view — warming them at upload would fix the
    first-view cost.
 3. `frontend/src/pages/DevI18n.tsx` + `/api/dev` are dev-only; remove for production.
+4. **AI extraction into repeat groups — deferred, decided not urgent.** `ai_file_reader`
+   fills only *flat* targets (`target_date_field`, `target_amount_field`,
+   `extract_fields[{target,hint}]`) via one `setValue` per hint, so it cannot turn one
+   uploaded sheet into *N* repeat-group rows. 走行計算 (MILEAGE) is entered manually for
+   now. When it's wanted, build it as an **extension of the existing reader** rather than a
+   second mechanism: `geminiService` gains a tabular prompt returning an array of row
+   objects, and `AiFileReaderInput` appends rows to the target group (a `target_group`
+   prop + per-column hints). Generalise it — any form with a 明細 group should be able to
+   declare which columns AI fills. Do **not** point AI at a `computed` total: `SumWatcher`
+   recomputes from the rows and would overwrite it.

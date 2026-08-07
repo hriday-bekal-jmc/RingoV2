@@ -177,7 +177,7 @@ function normalizeOptions(
 // LIVE while typing (1234567 → 1,234,567), while storing the raw number in the form.
 // Yen is integer-only, so non-digits are stripped. Resyncs when the external value
 // changes (copy-from-ringi / reset). Reused by top-level + repeat-group number cells.
-function MoneyInput({
+export function MoneyInput({
   value, onChange, placeholder, disabled,
 }: {
   value: unknown;

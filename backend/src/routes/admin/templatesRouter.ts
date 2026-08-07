@@ -94,6 +94,41 @@ router.put('/templates/:id/patterns', validateBody(upsertTemplatePatternsSchema)
   }
 });
 
+/**
+ * Number fields a condition can compare against, per phase, with the schema's declared
+ * amount_field flagged. Powers the 「何と比較するか」 line in the condition editor: an AMOUNT
+ * rule silently reads ONE field, and an admin cannot verify a threshold without being told
+ * which. Deliberately tiny — the form-builder detail payload would be far heavier.
+ */
+router.get('/templates/:id/amount-fields', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const r = await query(
+      `SELECT phase, f->>'name' AS name, f->>'label' AS label,
+              COALESCE(f->>'amount_field','false') = 'true' AS is_amount_field
+         FROM (
+           SELECT 'RINGI' AS phase,
+                  COALESCE(v.schema_definition, ft.schema_definition) AS s
+             FROM form_templates ft
+             LEFT JOIN form_template_versions v ON v.template_id = ft.id AND v.is_active = TRUE
+            WHERE ft.id = $1
+           UNION ALL
+           SELECT 'SETTLEMENT',
+                  COALESCE(v.settlement_schema, ft.settlement_schema)
+             FROM form_templates ft
+             LEFT JOIN form_template_versions v ON v.template_id = ft.id AND v.is_active = TRUE
+            WHERE ft.id = $1
+         ) src, jsonb_array_elements(src.s->'fields') f
+        WHERE jsonb_typeof(src.s->'fields') = 'array'
+          AND f->>'type' = 'number'`,
+      [req.params.id],
+    );
+    res.json(r.rows);
+  } catch (err) {
+    console.error('[admin] template amount fields get failed:', err);
+    res.status(500).json({ error: '金額項目の取得に失敗しました' });
+  }
+});
+
 // ─── Template conditions ──────────────────────────────────────────────────────
 
 router.get('/templates/:id/conditions', async (req: Request, res: Response): Promise<void> => {
@@ -102,13 +137,16 @@ router.get('/templates/:id/conditions', async (req: Request, res: Response): Pro
       `SELECT ac.id, ac.pattern_id, ap.name AS pattern_name,
               ac.user_id, u.full_name AS user_name,
               ac.condition_type, ac.condition_value,
-              ac.stop_at_slot_id, s.label_ja AS stop_at_label
+              ac.stop_at_slot_id, s.label_ja AS stop_at_label,
+              s.slot_type AS stop_at_slot_type,
+              ac.skip_phase, ac.amount_field_name
        FROM approval_conditions ac
-       JOIN approval_patterns ap ON ap.id = ac.pattern_id
-       JOIN approval_slots s ON s.id = ac.stop_at_slot_id
+       LEFT JOIN approval_patterns ap ON ap.id = ac.pattern_id
+       /* LEFT: a skip-phase rule has no stop slot, and an INNER JOIN would hide it. */
+       LEFT JOIN approval_slots s ON s.id = ac.stop_at_slot_id
        LEFT JOIN users u ON u.id = ac.user_id
        WHERE ac.template_id = $1
-       ORDER BY ap.name, ac.user_id NULLS LAST`,
+       ORDER BY s.sort_order NULLS FIRST, ac.user_id NULLS LAST`,
       [req.params.id],
     );
     res.json(r.rows);
@@ -123,15 +161,34 @@ router.put('/templates/:id/conditions', validateBody(upsertConditionsSchema), as
   try {
     await withTransaction(async (client) => {
       await client.query(`DELETE FROM approval_conditions WHERE template_id = $1`, [req.params.id]);
-      for (const { pattern_id, user_id, condition_type, condition_value, stop_at_slot_id } of conditions) {
+      for (const c of conditions) {
         await client.query(
           `INSERT INTO approval_conditions
-             (template_id, pattern_id, user_id, condition_type, condition_value, stop_at_slot_id)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [req.params.id, pattern_id, user_id ?? null, condition_type, condition_value, stop_at_slot_id],
+             (template_id, pattern_id, user_id, condition_type, condition_value,
+              stop_at_slot_id, skip_phase, amount_field_name)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [
+            req.params.id,
+            // NULL = applies to every pattern this template uses (migration 098).
+            c.pattern_id ?? null,
+            c.user_id ?? null,
+            c.condition_type,
+            c.condition_value,
+            // Exactly one of these is set; the DB CHECK enforces it too.
+            c.stop_at_slot_id ?? null,
+            c.skip_phase ?? null,
+            // Only meaningful for AMOUNT rules; NULL = the schema's amount_field.
+            c.condition_type.startsWith('AMOUNT') ? (c.amount_field_name ?? null) : null,
+          ],
         );
       }
     });
+    // Conditions change which approvers actually run, so the cached chain previews and every
+    // open editor must be refreshed — otherwise a saved rule appears to do nothing until a
+    // reload, which is indistinguishable from the rule being broken.
+    void invalidateRoutePreviews(String(req.params.id));
+    void invalidateTemplateChainPreviews(String(req.params.id));
+    emitAll('ROUTE_CHANGED');
     res.json({ message: '条件を更新しました' });
   } catch (err) {
     console.error('[admin] template conditions upsert failed:', err);

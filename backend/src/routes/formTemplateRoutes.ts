@@ -22,6 +22,31 @@ router.use(requireAuth);
 router.use(requireAdmin);
 router.use(mutationLimiter);
 
+/**
+ * 申請番号 prefix rules. There is deliberately NO default: `applications.application_number`
+ * is globally unique while the counter is per template, so a shared default prefix made two
+ * forms mint the same number and permanently broke submission for the second one. A prefix
+ * must be given, and must be unique — enforced here and by a unique index (migration 091).
+ */
+function sanitizePrefix(raw: string | undefined | null): string {
+  return (raw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+}
+
+/** The other template already using this prefix, if any. `exceptId` skips the row being edited. */
+async function prefixOwner(prefix: string, exceptId: string | null): Promise<{ code: string; title_ja: string } | null> {
+  const r = await query(
+    `SELECT code, title_ja FROM form_templates
+      WHERE app_number_prefix = $1 AND ($2::uuid IS NULL OR id <> $2::uuid) LIMIT 1`,
+    [prefix, exceptId],
+  );
+  return r.rows[0] ?? null;
+}
+
+function prefixTakenMessage(prefix: string, owner: { code: string; title_ja: string }): string {
+  return `プレフィックス「${prefix}」は既に「${owner.title_ja}」(${owner.code}) が使用しています。`
+       + '申請番号は全フォーム共通で重複できないため、別の値を指定してください。';
+}
+
 // ── GET /admin/form-templates ── list all w/ active version summary ──────────
 router.get('/form-templates', async (_req: Request, res: Response): Promise<void> => {
   try {
@@ -122,11 +147,22 @@ router.post('/form-templates', async (req: Request, res: Response): Promise<void
     app_number_digits?: number;
   };
 
-  const cleanPrefix = (app_number_prefix ?? 'RNG').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'RNG';
+  // No default prefix. A shared fallback ('RNG') is what let two forms mint the same
+  // 申請番号 and wedged submission permanently — see services/applicationNumber.ts.
+  const cleanPrefix = sanitizePrefix(app_number_prefix);
   const cleanDigits = Math.max(4, Math.min(10, Number(app_number_digits ?? 6)));
 
   if (!code || !title_ja || !pattern_id || !schema_definition) {
     res.status(400).json({ error: 'code / title_ja / pattern_id / schema_definition は必須です' });
+    return;
+  }
+  if (!cleanPrefix) {
+    res.status(400).json({ error: '申請番号プレフィックスは必須です（英数字1〜10文字）' });
+    return;
+  }
+  const taken = await prefixOwner(cleanPrefix, null);
+  if (taken) {
+    res.status(409).json({ error: prefixTakenMessage(cleanPrefix, taken) });
     return;
   }
 
@@ -198,7 +234,18 @@ router.patch('/form-templates/:id', async (req: Request, res: Response): Promise
   if (description_ja !== undefined) { sets.push(`description_ja = $${idx++}`); vals.push(description_ja); }
   if (description_en !== undefined) { sets.push(`description_en = $${idx++}`); vals.push(description_en); }
   if (app_number_prefix !== undefined) {
-    const clean = app_number_prefix.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10);
+    const clean = sanitizePrefix(app_number_prefix);
+    if (!clean) {
+      res.status(400).json({ error: '申請番号プレフィックスは必須です（英数字1〜10文字）' });
+      return;
+    }
+    // Two forms sharing a prefix used to collide on the globally-unique application_number
+    // and permanently break submission for the second one. Refuse it here instead.
+    const taken = await prefixOwner(clean, String(req.params.id));
+    if (taken) {
+      res.status(409).json({ error: prefixTakenMessage(clean, taken) });
+      return;
+    }
     sets.push(`app_number_prefix = $${idx++}`); vals.push(clean);
   }
   if (app_number_digits !== undefined) {

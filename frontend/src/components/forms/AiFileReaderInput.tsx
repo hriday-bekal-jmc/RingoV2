@@ -10,6 +10,14 @@
 //   extract_fields      — [{target, hint}] custom semantic fields
 //   file_category       — Drive folder category
 //   multiple            — allow multiple files
+//
+// FUTURE (deliberately not built yet — see CLAUDE.md open item 4):
+//   Every target here is a FLAT field name, one value per hint, so this cannot fill a
+//   repeat_group's rows from one document. 走行計算 (MILEAGE) has an optional 走行明細 group
+//   entered by hand for exactly that reason. The extension goes HERE rather than in a second
+//   component: add a `target_group` + per-column hints, have geminiService return an array of
+//   row objects, and append rows instead of setValue-ing single fields. Never target a
+//   `computed` total — SumWatcher recomputes it from the rows and would overwrite the AI value.
 
 import { useRef, useState } from 'react';
 import { useLang } from '../../context/LanguageContext';

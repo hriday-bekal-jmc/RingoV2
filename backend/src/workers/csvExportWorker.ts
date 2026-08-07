@@ -28,6 +28,7 @@ import {
   CSV_EXPORT_QUEUE_NAME,
   CsvExportPayload,
   setCsvExportMeta,
+  CSV_RETENTION_HOURS,
 } from '../services/csvExportQueue';
 import { withTransaction } from '../config/db';
 import { insertOutboxEvent } from '../services/eventOutbox';
@@ -244,9 +245,58 @@ worker.on('error', (err) => {
 
 console.log('[csv-worker] running');
 
+// ── Export file retention ────────────────────────────────────────────────────
+// Nothing else deletes finished exports: the Redis metadata expires but the .csv stayed on
+// disk forever, unreachable through the API and invisible until the volume filled. Sweeping
+// here (rather than by cron) keeps the file's lifetime owned by the process that created it,
+// and uses the SAME constant as the metadata TTL so a link never outlives its file.
+//
+// Safe by construction:
+//   • age is taken from mtime, and the window (24h) is orders of magnitude longer than any
+//     export takes, so a file still being written can never be selected;
+//   • only names this worker could have produced are considered, so pointing EXPORTS_DIR at a
+//     shared directory could never delete someone else's data;
+//   • every failure is swallowed per-file — a sweep must never take down the worker that does
+//     the actual exports.
+const RETENTION_MS   = CSV_RETENTION_HOURS * 60 * 60 * 1000;
+const SWEEP_EVERY_MS = 6 * 60 * 60 * 1000;
+const EXPORT_NAME_RE = /^[A-Za-z0-9_-]+\.csv$/;
+
+async function sweepOldExports(): Promise<void> {
+  let removed = 0;
+  let names: string[];
+  try {
+    names = await fs.promises.readdir(EXPORTS_DIR);
+  } catch (err) {
+    console.error('[csv-worker] sweep: cannot read exports dir', err);
+    return;
+  }
+
+  const cutoff = Date.now() - RETENTION_MS;
+  for (const name of names) {
+    if (!EXPORT_NAME_RE.test(name)) continue;
+    const full = path.join(EXPORTS_DIR, name);
+    try {
+      const st = await fs.promises.stat(full);
+      if (!st.isFile() || st.mtimeMs >= cutoff) continue;
+      await fs.promises.unlink(full);
+      removed++;
+    } catch { /* vanished or locked — next sweep will catch it */ }
+  }
+  if (removed > 0) {
+    console.log(`[csv-worker] swept ${removed} export(s) older than ${CSV_RETENTION_HOURS}h`);
+  }
+}
+
+// On boot as well as on a timer: a worker that has been down for a while comes back to a
+// backlog, and a long-lived process would otherwise wait a full interval before its first tidy.
+void sweepOldExports();
+const sweepTimer = setInterval(() => void sweepOldExports(), SWEEP_EVERY_MS);
+
 // ── Graceful shutdown ────────────────────────────────────────────────────────
 const shutdown = async (signal: string): Promise<void> => {
   console.log(`[csv-worker] ${signal} received, draining`);
+  clearInterval(sweepTimer);
   await worker.close();
   await pool.end();
   process.exit(0);

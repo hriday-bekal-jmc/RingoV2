@@ -11,6 +11,7 @@
 
 import type pg from 'pg';
 import type { ResolvedStep } from './approvalStepService';
+import { pickAmount, type FormSchema } from './settlementAmount';
 
 export type SlotType = 'RINGI' | 'SETTLEMENT' | 'SETTLE_MGR' | 'CONFIRM';
 
@@ -37,11 +38,34 @@ interface SlotAssignment extends SlotRow {
   approver_id: string | null;
 }
 
-interface ConditionRule {
+export interface ConditionRule {
   condition_type:  'AMOUNT_LT' | 'AMOUNT_GTE' | 'DEPT_IN' | 'DEPT_NOT_IN' | 'ROLE_IN' | 'ROLE_NOT_IN';
   condition_value: string;
-  stop_at_slot_id: string;
+  /** Set = stop after this slot. NULL = skip the whole phase named by skip_phase. */
+  stop_at_slot_id: string | null;
+  /** Phase the stop slot belongs to — a cut-off only truncates its OWN phase. */
+  stop_slot_type:  SlotType | null;
+  stop_sort_order: number | null;
+  /** Set = run none of this phase (migration 099). Mutually exclusive with the slot. */
+  skip_phase:      SlotType | null;
+  /** NULL = applies to every applicant; set = this applicant only (takes precedence). */
+  user_id:         string | null;
+  /** Override for which form field an AMOUNT rule reads. NULL = the schema's amount_field. */
+  amount_field_name: string | null;
 }
+
+/**
+ * Where each phase's chain is cut short. One entry per phase, so a form can cap 稟議 at
+ * 承認5 AND 精算 at 精算5 independently — which a single stop slot could never express.
+ *
+ * `slotId: null` means skip the phase ENTIRELY (not even its first approver). Its sortOrder
+ * is -1 so the "longer chain wins" tie-break naturally prefers any real slot stop over a
+ * full skip — a conflict must never silently remove more approvers than intended.
+ */
+export type PhaseStops = Map<SlotType, { slotId: string | null; sortOrder: number }>;
+
+/** Sentinel sortOrder for "skip this whole phase" — below every real slot's sort_order. */
+const SKIP_PHASE_ORDER = -1;
 
 // A form's workflow type (form_templates.pattern_id) decides which phases it
 // actually runs. The approval pattern only supplies approvers WITHIN those phases;
@@ -62,8 +86,8 @@ export async function resolveChainFromUserSlots(
   const patternId   = await resolvePatternId(client, ctx);
   const activeSlots = await loadPatternSlots(client, patternId);
   const assignments = await loadUserSlotAssignments(client, ctx.applicantId, activeSlots, ctx.departmentId);
-  const stopSlotId  = await evaluateConditions(client, ctx, patternId);
-  const steps       = buildChain(assignments, stopSlotId, ctx.stageFilter ?? null);
+  const stops       = await evaluateConditions(client, ctx, patternId);
+  const steps       = buildChain(assignments, stops, ctx.stageFilter ?? null);
   return { steps, patternId };
 }
 
@@ -123,7 +147,7 @@ export async function previewChainForUser(
     .map((a) => ({ slot_code: a.slot_code, label: a.label_ja, slot_type: a.slot_type }));
 
   // Preview shows the in-phase chain (no conditions) so user sees all approvers that run
-  const steps = buildChain(assignments, null, null);
+  const steps = buildChain(assignments, new Map(), null);
 
   // Enrich with actual approver names + avatars — single batch query
   if (steps.length > 0) {
@@ -213,74 +237,223 @@ async function loadUserSlotAssignments(
   return res.rows as SlotAssignment[];
 }
 
+/**
+ * Resolve every matching condition into AT MOST ONE cut-off PER PHASE.
+ *
+ * This used to return the first matching rule's slot id and nothing else, which made the
+ * feature unusable in two ways:
+ *   1. Only one rule could ever take effect. "Stop 稟議 at 承認5" and "stop 精算 at 精算5"
+ *      cannot both be expressed by a single slot id — whichever matched first won and the
+ *      other was unreachable.
+ *   2. A stop slot belonging to another phase simply never matched during that phase's
+ *      build, leaving it silently uncapped.
+ *
+ * CONFLICT RULE: when several matching rules target the SAME phase, the one that lets the
+ * chain run LONGEST wins. Conditions are exemptions, and overlapping exemptions must not
+ * compound into the shortest possible chain — fewer approvers means less oversight, so a
+ * tie is resolved toward more approval, never less. A rule scoped to this specific
+ * applicant (user_id set) always beats a global rule for its phase, however.
+ */
 async function evaluateConditions(
   client:    pg.PoolClient,
   ctx:       ChainContext,
   patternId: string,
-): Promise<string | null> {
+): Promise<PhaseStops> {
+  const stops: PhaseStops = new Map();
+
+  // LEFT JOIN: a skip-phase rule has no stop slot at all.
   const res = await client.query(
-    `SELECT condition_type, condition_value, stop_at_slot_id
-     FROM approval_conditions
-     WHERE template_id = $1 AND pattern_id = $2
-       AND (user_id IS NULL OR user_id = $3)
-     ORDER BY user_id NULLS LAST`,
+    `SELECT ac.condition_type, ac.condition_value, ac.stop_at_slot_id, ac.user_id,
+            ac.skip_phase, ac.amount_field_name,
+            s.slot_type  AS stop_slot_type,
+            s.sort_order AS stop_sort_order
+       FROM approval_conditions ac
+       LEFT JOIN approval_slots s ON s.id = ac.stop_at_slot_id
+      WHERE ac.template_id = $1
+        AND (ac.pattern_id IS NULL OR ac.pattern_id = $2)
+        AND (ac.user_id IS NULL OR ac.user_id = $3)`,
     [ctx.templateId, patternId, ctx.applicantId],
   );
-  if (res.rows.length === 0) return null;
+  if (res.rows.length === 0) return stops;
 
-  const amount = extractAmount(ctx.formData);
-  for (const rule of res.rows as ConditionRule[]) {
-    if (matchesCondition(rule, amount, ctx.departmentId, ctx.applicantRole ?? null)) {
-      return rule.stop_at_slot_id;
+  const rules = res.rows as ConditionRule[];
+
+  // Each AMOUNT rule may name its own source field, so resolve per distinct field once.
+  const amountByField = new Map<string, number>();
+  for (const r of rules) {
+    if (!r.condition_type.startsWith('AMOUNT')) continue;
+    const key = r.amount_field_name ?? '';
+    if (!amountByField.has(key)) {
+      amountByField.set(key, await resolveConditionAmount(client, ctx, r.amount_field_name));
     }
   }
-  return null;
+
+  return resolvePhaseStops(rules, amountByField, ctx.departmentId, ctx.applicantRole ?? null);
 }
 
-function extractAmount(formData: Record<string, unknown>): number {
-  const candidates = [
-    'amount', 'total', 'grand_total', 'total_amount',
-    'request_amount', 'settlement_total', 'estimated_amount',
-  ];
-  for (const key of candidates) {
-    const v = formData[key];
-    if (v != null) {
-      const n = parseFloat(String(v));
-      if (isFinite(n)) return n;
+/**
+ * The number an AMOUNT_LT / AMOUNT_GTE rule is compared against.
+ *
+ * Uses the SAME detector as the accounting page (services/settlementAmount.ts → pickAmount),
+ * whose first choice is the schema's `amount_field` — the field an admin explicitly marked as
+ * the headline amount in the form builder. This replaced a local `extractAmount` that scanned
+ * a hardcoded name list ('amount', 'total', 'grand_total', …) and ignored `amount_field`
+ * entirely, so a 1万円 rule only worked if a field happened to be named one of those. Two
+ * places deciding "the amount" differently is how a rule silently never fires.
+ *
+ * Schema is picked by phase: a settlement-stage build is paired with settlement_data by its
+ * caller, so it must be read against settlement_schema. Only loaded when an AMOUNT rule
+ * exists — a dept/role-only form pays nothing for this.
+ */
+async function resolveConditionAmount(
+  client:    pg.PoolClient,
+  ctx:       ChainContext,
+  fieldName: string | null,
+): Promise<number> {
+  // An explicitly named field needs no schema at all — read it straight from the answers.
+  if (fieldName) {
+    const n = Number(ctx.formData[fieldName]);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  const phases = ctx.stageFilter == null
+    ? []
+    : (Array.isArray(ctx.stageFilter) ? ctx.stageFilter : [ctx.stageFilter]);
+  const isSettlementPhase = phases.includes('SETTLEMENT') && !phases.includes('RINGI');
+
+  const res = await client.query(
+    `SELECT COALESCE(v.schema_definition, ft.schema_definition) AS ringi_schema,
+            COALESCE(v.settlement_schema, ft.settlement_schema) AS settlement_schema
+       FROM form_templates ft
+       LEFT JOIN form_template_versions v
+              ON v.template_id = ft.id AND v.is_active = TRUE
+      WHERE ft.id = $1`,
+    [ctx.templateId],
+  );
+  const row = res.rows[0] as { ringi_schema: FormSchema | null; settlement_schema: FormSchema | null } | undefined;
+  if (!row) return 0;
+
+  const schema = isSettlementPhase ? row.settlement_schema : row.ringi_schema;
+  return pickAmount(schema, ctx.formData);
+}
+
+/**
+ * Pure half of evaluateConditions — kept separate so the conflict rule is unit-testable.
+ *
+ * `amounts` maps an amount_field_name override ('' = the schema's amount_field) to the value
+ * read for it, so two AMOUNT rules on the same form can compare against different fields.
+ */
+export function resolvePhaseStops(
+  rules:         ConditionRule[],
+  amounts:       Map<string, number> | number,
+  departmentId:  string | null,
+  applicantRole: string | null,
+): PhaseStops {
+  const stops: PhaseStops = new Map();
+  // Per-phase: does a rule scoped to this applicant already own the cut-off?
+  const userScoped = new Set<SlotType>();
+  const amountFor = (r: ConditionRule): number =>
+    typeof amounts === 'number' ? amounts : (amounts.get(r.amount_field_name ?? '') ?? 0);
+
+  for (const rule of rules) {
+    if (!matchesCondition(rule, amountFor(rule), departmentId, applicantRole)) continue;
+
+    // A skip-phase rule has no slot; its phase comes from skip_phase instead.
+    const phase = rule.skip_phase ?? rule.stop_slot_type;
+    if (!phase) continue;                 // malformed row — the 099 CHECK forbids it
+    const slotId    = rule.skip_phase ? null : rule.stop_at_slot_id;
+    const sortOrder = rule.skip_phase ? SKIP_PHASE_ORDER : (rule.stop_sort_order ?? 0);
+
+    const current = stops.get(phase);
+    const isUser  = rule.user_id != null;
+
+    // A global rule can never displace a user-specific one for the same phase.
+    if (!isUser && userScoped.has(phase)) continue;
+
+    // A user-specific rule takes over from a global one outright; between two rules of the
+    // same scope the LONGER chain (later slot) wins — and a full phase skip, at
+    // SKIP_PHASE_ORDER, therefore loses to any real slot stop.
+    const takes = current == null
+      || (isUser && !userScoped.has(phase))
+      || sortOrder > current.sortOrder;
+
+    if (takes) {
+      stops.set(phase, { slotId, sortOrder });
+      if (isUser) userScoped.add(phase);
     }
   }
-  for (const v of Object.values(formData)) {
-    const n = parseFloat(String(v ?? ''));
-    if (isFinite(n) && n > 0) return n;
-  }
-  return 0;
+  return stops;
 }
 
+/* extractAmount removed — see resolveConditionAmount above. It guessed from a hardcoded key
+   list and, failing that, returned the first positive number anywhere in the form, which
+   could compare a rule against 走行距離 or 参加人数. pickAmount uses the admin-declared
+   amount_field instead. */
+
+/**
+ * Does this rule apply to the applicant?
+ *
+ * A condition SHORTENS the approval chain, so every branch is written to fail closed: when the
+ * input needed to decide is missing, the answer is "no match" and the full route runs.
+ *
+ * The NOT_IN pair used to read `!departmentId || …`, which treated a MISSING value as "not in
+ * the list" and matched. An applicant with no department or no role therefore skipped approvers
+ * because their record was incomplete — nobody decided that, and it is exactly the case where
+ * more oversight is wanted, not less. An unset value is now simply unknown, so it matches
+ * nothing.
+ *
+ * A non-numeric threshold is likewise no match: `amount < parseFloat('ABC')` is false via NaN,
+ * and `amount >= NaN` is false too, so both amount branches already fail closed.
+ */
 function matchesCondition(rule: ConditionRule, amount: number, departmentId: string | null, applicantRole: string | null): boolean {
-  const csvValues = (v: string) => v.split(',').map((s) => s.trim());
+  const csvValues = (v: string) => v.split(',').map((s) => s.trim()).filter(Boolean);
+  const list = csvValues(rule.condition_value);
+  // An EMPTY list is a half-finished rule, not "nobody is in it". Without this guard a
+  // NOT_IN rule with nothing selected is vacuously true and shortens the route for every
+  // single applicant — the exact opposite of a rule that has not been configured yet.
+  const configured = list.length > 0;
   switch (rule.condition_type) {
     case 'AMOUNT_LT':   return amount < parseFloat(rule.condition_value);
     case 'AMOUNT_GTE':  return amount >= parseFloat(rule.condition_value);
-    case 'DEPT_IN':     return !!departmentId && csvValues(rule.condition_value).includes(departmentId);
-    case 'DEPT_NOT_IN': return !departmentId || !csvValues(rule.condition_value).includes(departmentId);
-    case 'ROLE_IN':     return !!applicantRole && csvValues(rule.condition_value).includes(applicantRole);
-    case 'ROLE_NOT_IN': return !applicantRole || !csvValues(rule.condition_value).includes(applicantRole);
+    case 'DEPT_IN':     return configured && !!departmentId  &&  list.includes(departmentId);
+    case 'DEPT_NOT_IN': return configured && !!departmentId  && !list.includes(departmentId);
+    case 'ROLE_IN':     return configured && !!applicantRole &&  list.includes(applicantRole);
+    case 'ROLE_NOT_IN': return configured && !!applicantRole && !list.includes(applicantRole);
     default:            return false;
   }
 }
 
-function buildChain(
+/**
+ * Assemble the chain, truncating each phase at its own cut-off.
+ *
+ * A single stage build routinely spans SEVERAL phases — stageFilterFor('SETTLEMENT') returns
+ * ['SETTLEMENT','SETTLE_MGR','CONFIRM'], and a pattern-1 ringi build returns
+ * ['RINGI','CONFIRM']. The previous implementation ended the whole loop with `break` on the
+ * stop slot, so capping 精算 at 精算5 ALSO deleted the 精算管理 and 確認必須 steps that sort
+ * after it — silently removing acknowledgment steps that must always exist. Closing one
+ * phase at a time keeps the other phases intact.
+ *
+ * Acknowledgment phases are never truncated by another phase's rule; only a rule whose own
+ * stop slot lives in SETTLE_MGR/CONFIRM can shorten them.
+ */
+export function buildChain(
   assignments: SlotAssignment[],
-  stopSlotId:  string | null,
+  stops:       PhaseStops,
   stageFilter: SlotType | SlotType[] | null,
 ): ResolvedStep[] {
   const steps: ResolvedStep[] = [];
   let order = 1;
   const allowed = stageFilter == null ? null : (Array.isArray(stageFilter) ? stageFilter : [stageFilter]);
+  const closed = new Set<SlotType>();
+
+  // A rule with no stop slot skips its phase outright — not even the first approver runs.
+  for (const [phase, stop] of stops) if (stop.slotId === null) closed.add(phase);
 
   for (const slot of assignments) {
     // Skip slots that don't match the requested stage(s) (RINGI / SETTLEMENT / CONFIRM)
     if (allowed && !allowed.includes(slot.slot_type)) continue;
+    // This phase already hit its cut-off — skip the rest of it, keep processing the others.
+    if (closed.has(slot.slot_type)) continue;
     // NULL approver_id = admin left this slot empty for this user → silently skip
     if (!slot.approver_id) continue;
 
@@ -295,8 +468,8 @@ function buildChain(
       stage:       slot.slot_type,
     });
 
-    // stopSlotId = condition match → include this slot then halt
-    if (stopSlotId && slot.slot_id === stopSlotId) break;
+    // Condition matched on this phase → this slot is the last one it runs.
+    if (stops.get(slot.slot_type)?.slotId === slot.slot_id) closed.add(slot.slot_type);
   }
 
   return steps;

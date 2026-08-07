@@ -132,7 +132,9 @@ export default function FormBuilderV2({
   const [iconTone, setIconTone]               = useState<Tone>('warm');
   const [descJa, setDescJa]                   = useState('');
   const [descEn, setDescEn]                   = useState('');
-  const [appNumberPrefix, setAppNumberPrefix] = useState('RNG');
+  // No default prefix: a shared default ('RNG') is what let two forms mint the same
+  // 申請番号 and permanently broke submission for the second one. Must be chosen.
+  const [appNumberPrefix, setAppNumberPrefix] = useState('');
   const [appNumberDigits, setAppNumberDigits] = useState(6);
   const [fields, setFields]                   = useState<FormField[]>([]);
   const [settleFields, setSettleFields]       = useState<FormField[]>([]);
@@ -171,7 +173,7 @@ export default function FormBuilderV2({
     setIconTone(coerceTone(detail.template.icon_tone));
     setDescJa(detail.template.description_ja ?? '');
     setDescEn(detail.template.description_en ?? '');
-    setAppNumberPrefix(detail.template.app_number_prefix ?? 'RNG');
+    setAppNumberPrefix(detail.template.app_number_prefix ?? '');
     setAppNumberDigits(detail.template.app_number_digits ?? 6);
     setAllowedDepts(detail.allowed_dept_ids ?? []);
     const rfields = activeVersion?.schema_definition?.fields ?? [];
@@ -530,7 +532,7 @@ export default function FormBuilderV2({
       icon, icon_tone: iconTone,
       description_ja: descJa || null,
       description_en: descEn || null,
-      app_number_prefix: appNumberPrefix.trim().toUpperCase() || 'RNG',
+      app_number_prefix: appNumberPrefix.trim().toUpperCase(),
       app_number_digits: appNumberDigits,
       schema_definition: (hasRingi || isCustomRenderer) ? { fields: mirrorFields(fields) } : { fields: mirrorFields(settleFields) },
       settlement_schema: hasSettlement ? { fields: mirrorFields(settleFields) } : null,
@@ -568,7 +570,7 @@ export default function FormBuilderV2({
       icon, icon_tone: iconTone,
       description_ja: descJa || null,
       description_en: descEn || null,
-      app_number_prefix: appNumberPrefix.trim().toUpperCase() || 'RNG',
+      app_number_prefix: appNumberPrefix.trim().toUpperCase(),
       app_number_digits: appNumberDigits,
     })).data,
     onSuccess: () => {
@@ -611,6 +613,18 @@ export default function FormBuilderV2({
     if (hasRingi && !checkUniqueNames(fields, lang === 'en' ? 'Ringi schema' : '稟議スキーマ')) return;
     if (hasSettlement && !checkUniqueNames(settleFields, lang === 'en' ? 'Settlement schema' : '精算スキーマ')) return;
 
+    // Blocked here as well as server-side: without a prefix the form cannot mint a 申請番号 at
+    // all, and the applicant would be the one to discover it mid-submit.
+    if (!appNumberPrefix.trim()) {
+      showToast(
+        lang === 'en'
+          ? 'Application number prefix is required'
+          : '申請番号プレフィックスは必須です',
+        'error',
+      );
+      return;
+    }
+
     if (isNew) {
       if (!titleJa.trim()) { showToast(lang === 'en' ? 'Japanese title required' : '日本語タイトルが必須です', 'error'); return; }
       try {
@@ -627,7 +641,7 @@ export default function FormBuilderV2({
         || iconTone !== coerceTone(detail?.template.icon_tone)
         || descJa !== (detail?.template.description_ja ?? '')
         || descEn !== (detail?.template.description_en ?? '')
-        || appNumberPrefix !== (detail?.template.app_number_prefix ?? 'RNG')
+        || appNumberPrefix !== (detail?.template.app_number_prefix ?? '')
         || appNumberDigits !== (detail?.template.app_number_digits ?? 6);
       const deptsChanged = JSON.stringify([...allowedDepts].sort())
         !== JSON.stringify([...(detail?.allowed_dept_ids ?? [])].sort());
@@ -1014,7 +1028,7 @@ function FormSettingsPanel(props: {
           <div className="flex items-center gap-1.5 mt-1">
             <input type="text" value={appNumberPrefix}
               onChange={(e) => setAppNumberPrefix(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10))}
-              className="input w-24 font-mono uppercase" placeholder="RNG" maxLength={10} />
+              className="input w-24 font-mono uppercase" placeholder="BT" maxLength={10} required />
             <span className="text-xs text-warmgray-400">-{new Date().getFullYear()}-</span>
             <span className="text-xs font-mono text-warmgray-500">{'0'.repeat(Math.max(0, appNumberDigits - 1))}1</span>
           </div>

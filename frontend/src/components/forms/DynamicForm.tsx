@@ -74,17 +74,27 @@ function SumWatcher({ control, setValue, sources }: SumWatcherProps): null {
     watchedNames.forEach((name, index) => valueMap.set(name, (values as unknown[])[index]));
 
     const totals = new Map<string, number>();
+    // Targets that had at least one actual contributor. A sum with NO contributors must stay
+    // BLANK, not 0: an optional 明細 nobody filled in would otherwise submit 0, and 0 is a
+    // real number — it shows as "0円" on the approval chip, the list row and the detail page,
+    // which reads as "this costs nothing" instead of "not entered". Rows that exist and hold
+    // zero still sum to 0, because that is a genuine answer.
+    const contributed = new Set<string>();
     sources.forEach((source) => {
       const watchedValue = valueMap.get(source.watchName);
       let subtotal = 0;
 
       if (source.kind === 'repeat_group') {
         const rows = Array.isArray(watchedValue) ? watchedValue : [];
+        if (rows.length > 0) contributed.add(source.targetName);
         subtotal = rows.reduce((sum, row) => {
           if (!row || typeof row !== 'object' || Array.isArray(row) || !source.childName) return sum;
           return sum + (Number((row as Record<string, unknown>)[source.childName]) || 0);
         }, 0);
       } else {
+        if (watchedValue !== undefined && watchedValue !== null && watchedValue !== '') {
+          contributed.add(source.targetName);
+        }
         subtotal = Number(watchedValue) || 0;
       }
 
@@ -92,7 +102,7 @@ function SumWatcher({ control, setValue, sources }: SumWatcherProps): null {
     });
 
     totals.forEach((total, targetName) => {
-      setValue(targetName, total, {
+      setValue(targetName, contributed.has(targetName) ? total : '', {
         shouldDirty: false,
         shouldTouch: false,
         shouldValidate: false,
