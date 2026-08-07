@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { query } from '../config/db';
 import { requireAuth, requireAdmin } from '../middlewares/authMiddleware';
 import { mutationLimiter } from '../middlewares/rateLimit';
+import { invalidateAdminReferenceCache } from '../services/adminReferenceCache';
 
 const router = Router();
 router.use(requireAuth);
@@ -65,6 +66,7 @@ router.patch('/:role', requireAdmin, mutationLimiter, async (req: Request, res: 
       [daily_rate_yen, role],
     );
 
+    void invalidateAdminReferenceCache('allowance');
     res.json({ message: '日当レートを更新しました', role, daily_rate_yen });
   } catch (err) {
     console.error('[allowance] update failed:', err);

@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { pool } from '../../config/db';
 import { invalidateNotificationCache } from '../../services/notificationCache';
+import { invalidateAdminReferenceCache } from '../../services/adminReferenceCache';
 
 const router = Router();
 
@@ -64,6 +65,7 @@ router.patch('/notification-templates/:eventType', async (req: Request, res: Res
     );
 
     invalidateNotificationCache(eventType);
+    void invalidateAdminReferenceCache('notifications');
     res.json(r.rows[0]);
   } catch (err) {
     console.error('[admin] notification-template update failed:', err);

@@ -88,7 +88,7 @@ router.post('/users', validateBody(createUserSchema), async (req: Request, res: 
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
       [full_name, email.toLowerCase().trim(), role, is_admin ?? false, department_id ?? null, hash, is_active ?? true, dailyRate],
     );
-    void invalidateAdminReferenceCache('routes');
+    void invalidateAdminReferenceCache('users', 'routes');
     res.status(201).json({ message: 'ユーザーを作成しました' });
   } catch (err: unknown) {
     const e = err as { code?: string; message?: string };
@@ -198,7 +198,7 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
     }
 
     await invalidateUserStateCache(String(id));
-    void invalidateAdminReferenceCache('routes');
+    void invalidateAdminReferenceCache('users', 'routes');
     res.json({ message: 'ユーザーを更新しました' });
   } catch (err: unknown) {
     const e = err as { code?: string };
@@ -284,7 +284,7 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
         payload:            { reason: 'deactivated' },
       });
     });
-    void invalidateAdminReferenceCache('routes');
+    void invalidateAdminReferenceCache('users', 'routes');
     res.json({ message: 'ユーザーを削除/無効化しました' });
   } catch (err) {
     console.error('[admin] user delete failed:', err);

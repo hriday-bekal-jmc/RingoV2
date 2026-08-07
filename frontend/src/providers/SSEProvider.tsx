@@ -51,6 +51,7 @@ function keysForApprovalAction(d: ApprovalPayload): KeyList {
     ['unsettledApps'],                  // dashboard "awaiting settlement" drawer
     ['approvalHistory'],
     ['admin', 'applications'],          // admin list view
+    ['auditLogs'], ['auditActions'],    // 監査ログ + its action filter list
     ['accountingSettlements'],          // accounting inbox flips when SETTLEMENT step closes / final approval
   ];
   if (d.applicationId) {
@@ -74,6 +75,7 @@ function keysForApplicationSubmitted(d: SubmitPayload): KeyList {
     ['pendingApprovals'],         // approver's inbox flips
     ['pendingApprovalsFull'],     // dashboard "pending approvals" drawer
     ['admin', 'applications'],    // admin list view
+    ['auditLogs'], ['auditActions'],    // 監査ログ + its action filter list
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
@@ -92,6 +94,7 @@ function keysForApplicationChanged(d: ChangePayload): KeyList {
     ['dashboard', 'admin-overview'],
     ['myApplications'],
     ['admin', 'applications'],
+    ['auditLogs'], ['auditActions'],    // 監査ログ + its action filter list
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
@@ -108,6 +111,7 @@ function keysForSettlementAction(d: SettlementPayload): KeyList {
     ['accountingSettlements'],
     ['unsettledApps'],                  // dashboard "awaiting settlement" drawer
     ['admin', 'applications'],
+    ['auditLogs'], ['auditActions'],
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);
@@ -123,7 +127,41 @@ function keysForCsvReady(_d: CsvPayload): KeyList {
 }
 
 function keysForPermissionsUpdated(): KeyList {
-  return [['permissions'], ['dashboard', 'summary']];
+  return [
+    ['permissions'], ['dashboard', 'summary'],
+    // The viewer's OWN effective permissions were the only thing refreshed here, so an admin
+    // watching the permissions table saw nothing until the reference staleTime expired.
+    ['admin-role-permissions'],
+  ];
+}
+
+/**
+ * Shared admin reference data changed. The server sends group NAMES, not keys, so the mapping
+ * lives on the side that owns the keys — the backend must not have to know how admin tabs are
+ * cached.
+ *
+ * An unknown scope invalidates nothing rather than throwing: a newer server may emit a group
+ * this build has never heard of, and a stale tab beats a dead SSE handler.
+ */
+const ADMIN_REF_KEYS: Record<string, KeyList> = {
+  users:         [['admin', 'users']],
+  departments:   [['admin', 'departments'], ['admin', 'users']],   // users show dept names
+  roles:         [['admin', 'roles'], ['admin-role-permissions'], ['allowance-rates']],
+  permissions:   [['admin-role-permissions'], ['permissions'], ['admin', 'users']],
+  notifications: [['admin', 'notification-templates'], ['admin', 'notify-var-defs']],
+  allowance:     [['allowance-rates']],
+  templates:     [['admin', 'templates'], ['form-templates'], ['templates'], ['template']],
+  routes:        [['admin', 'approval-patterns'], ['admin', 'approval-slots'],
+                  ['admin', 'template-patterns'], ['route-preview'], ['route-preview-settle']],
+};
+
+function keysForAdminRefUpdated(d: { scopes?: string[] }): KeyList {
+  const scopes = Array.isArray(d.scopes) ? d.scopes : [];
+  // '*' = "everything was cleared" → invalidate every group we know about.
+  const all = scopes.includes('*') ? Object.keys(ADMIN_REF_KEYS) : scopes;
+  const keys: KeyList = [];
+  for (const scope of all) keys.push(...(ADMIN_REF_KEYS[scope] ?? []));
+  return keys;
 }
 
 function keysForTemplateUpdated(): KeyList {
@@ -168,6 +206,7 @@ export const ALL_INVALIDATED_KEYS: string[] = [
   ...keysForSettlementAction(DUMMY),
   ...keysForCsvReady({}),
   ...keysForPermissionsUpdated(),
+  ...keysForAdminRefUpdated({ scopes: ['*'] }),
   ...keysForTemplateUpdated(),
   ...keysForRouteChanged(),
 ].map((k) => JSON.stringify(k));
@@ -254,6 +293,10 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     const onPermissionsUpdated = (): void => {
       enqueue('PERMISSIONS_UPDATED', keysForPermissionsUpdated());
     };
+    const onAdminRefUpdated = (e: MessageEvent): void => {
+      const data = JSON.parse(e.data ?? '{}') as { scopes?: string[] };
+      enqueue('ADMIN_REF_UPDATED', keysForAdminRefUpdated(data));
+    };
     const onTemplateUpdated = (): void => {
       enqueue('TEMPLATE_UPDATED', keysForTemplateUpdated());
     };
@@ -267,6 +310,7 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     es.addEventListener('SETTLEMENT_ACTION',     onSettlementAction);
     es.addEventListener('CSV_EXPORT_READY',      onCsvReady);
     es.addEventListener('PERMISSIONS_UPDATED',   onPermissionsUpdated);
+    es.addEventListener('ADMIN_REF_UPDATED',     onAdminRefUpdated);
     es.addEventListener('TEMPLATE_UPDATED',      onTemplateUpdated);
     es.addEventListener('ROUTE_CHANGED',         onRouteChanged);
 
@@ -296,6 +340,7 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
       debounced.flush();
       window.removeEventListener('pagehide', onPageHide);
       es.removeEventListener('PERMISSIONS_UPDATED', onPermissionsUpdated);
+      es.removeEventListener('ADMIN_REF_UPDATED', onAdminRefUpdated);
       es.removeEventListener('TEMPLATE_UPDATED', onTemplateUpdated);
       es.removeEventListener('ROUTE_CHANGED', onRouteChanged);
       es.close();
