@@ -1230,6 +1230,13 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
            OR ($7 = 'exclude' AND a.archived_at IS NULL)
            OR ($7 = 'only'    AND a.archived_at IS NOT NULL)
          )
+         /* A withdrawn application stays reachable to its applicant in the ARCHIVED view for the
+            retention window — that is where you go to check what you cancelled — but nowhere
+            else. It is out of the default list (archived_at handles that) and deliberately out
+            of global search, which uses 'include' and would otherwise surface it as if it were
+            live. After the retention window the purge job removes the row entirely, so the
+            Archived view empties itself with no extra rule here. */
+         AND ($7 = 'only' OR a.status <> 'CANCELLED')
          AND (
            $3::timestamptz IS NULL
            OR (a.created_at, a.id) < ($3::timestamptz, $4::uuid)
@@ -1312,7 +1319,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     // only for legacy rows missing template_version_id (pre-migration 018).
     // COALESCE keeps the contract identical for the frontend.
     const appRes = await query(
-      `SELECT a.id, a.application_number, a.status, a.form_data, a.version,
+      `SELECT a.id, a.application_number, a.status, a.form_data, a.version, a.applicant_id,
               a.settlement_data, a.settlement_submitted_at,
               a.template_id, a.template_version_id,
               a.created_at, a.submitted_at, a.completed_at,
@@ -1344,6 +1351,47 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       [req.params.id],
     );
     if (appRes.rows.length === 0) { res.status(404).json({ error: 'Application not found' }); return; }
+
+    /* A cancelled application is REDACTED for everyone except an admin.
+     *
+     * It still resolves rather than 404s, because an approver following a stale notification or
+     * a bookmark deserves to learn that the request was withdrawn — a 404 reads like data loss
+     * and generates a support question. But there is no reason for them to keep reading a
+     * withdrawn request's contents: the applicant pulled it back, and until it is purged the
+     * detail belongs to them and to an admin.
+     *
+     * Redaction happens on the SERVER. Hiding these fields in the UI would still ship them to
+     * the browser, where anyone can read the network response — that is not protection.
+     * Everything returned here is what the row-level lists already exposed: which form, whose
+     * it was, when. form_data / settlement_data / schemas / amounts / route never leave.
+     */
+    const appRow = appRes.rows[0] as Record<string, unknown>;
+    // The applicant wrote it and the admin administers it — both keep full access. Everyone else
+    // on the route only learns that it was withdrawn.
+    const isOwnerView = appRow.applicant_id === req.user!.id;
+    const isAdminView = req.user!.is_admin === true;
+    if (appRow.status === 'CANCELLED' && !isOwnerView && !isAdminView) {
+      res.json({
+        id:                appRow.id,
+        application_number: appRow.application_number,
+        status:            'CANCELLED',
+        cancelled:         true,
+        template_name:     appRow.template_name,
+        template_title_en: appRow.template_title_en,
+        applicant_name:    appRow.applicant_name,
+        applicant_avatar:  appRow.applicant_avatar,
+        created_at:        appRow.created_at,
+        // Empty rather than absent: the detail page renders these without special-casing, so a
+        // redacted application shows its header and an explanatory notice instead of crashing.
+        form_data:         {},
+        settlement_data:   null,
+        schema_definition: { fields: [] },
+        settlement_schema: null,
+        steps:             [],
+        can_approve:       false,
+      });
+      return;
+    }
 
     const stepsRes = await query(
       // approver_* = who the route REQUIRED. actor_* = who actually acted, with acted_as
@@ -1405,7 +1453,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
       }
 
       // Purge physical files first — CASCADE will clean DB rows after app delete
-      await deleteFilesForApplication(req.params.id as string, client);
+      await deleteFilesForApplication(req.params.id as string, client, 'application_deleted', req.user!.id);
 
       const result = await client.query(
         `DELETE FROM applications
@@ -1431,6 +1479,141 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
     if (e.status) { res.status(e.status).json({ error: e.message }); return; }
     console.error('[applications] draft delete failed:', err);
     res.status(500).json({ error: '下書きの削除に失敗しました' });
+  }
+});
+
+
+/**
+ * POST /applications/:id/cancel — 申請取り消し
+ *
+ * Cancelling is a STATE TRANSITION, not a delete: the row and its 申請番号 stay forever, because
+ * an application that approvers have already seen is a record of a decision process. What the
+ * user experiences as "deleted" is the combination of status=CANCELLED (the business fact) and
+ * archived_at (the mechanism) — every hot query already filters `archived_at IS NULL`, so it
+ * leaves history, search, dashboards and every approval inbox at once, with no new WHERE clause
+ * to add or keep in sync. Admin still finds it under the CANCELLED status filter until the
+ * retention window expires.
+ *
+ * Three guards, in order of how badly they would hurt if missing:
+ *
+ *   1. FOR UPDATE + re-read inside the transaction. Without it, "applicant cancels while the
+ *      manager approves" interleaves into a CANCELLED application carrying an APPROVED step —
+ *      a record that contradicts itself. The lock makes one of the two lose cleanly.
+ *   2. COMPLETED can never be cancelled. It is finished work, and for a settlement form it has
+ *      been paid; the applicant does not get to retract that.
+ * A reason is deliberately NOT required — the applicant is withdrawing their own request, so a
+ * confirmation is the right amount of friction. It is stored when supplied (an admin cancelling
+ * on someone'"'"'s behalf should say why).
+ *
+ * Open steps are closed so the request stops sitting in someone's 承認待ち, and the event goes
+ * to the applicant AND everyone on the route — otherwise an approver opens a dead request and
+ * acts on it.
+ */
+router.post('/:id/cancel', async (req: Request, res: Response): Promise<void> => {
+  // Reason is OPTIONAL: this is the applicant withdrawing their own request, not a decision
+  // imposed on someone else, so a confirmation is the right amount of friction. The column stays
+  // so an admin-initiated cancel can still explain itself.
+  const { reason } = (req.body ?? {}) as { reason?: string };
+  const trimmed = String(reason ?? '').trim() || null;
+
+  try {
+    const result = await withTransaction(async (client: pg.PoolClient) => {
+      const locked = await client.query(
+        `SELECT id, applicant_id, status, application_number
+           FROM applications
+          WHERE id = $1
+          FOR UPDATE`,
+        [req.params.id],
+      );
+      const app = locked.rows[0] as
+        { id: string; applicant_id: string; status: string; application_number: string | null } | undefined;
+      if (!app) throw Object.assign(new Error('申請が見つかりません'), { status: 404 });
+
+      // The applicant owns this action. An admin may also cancel — recorded as such, never
+      // silently attributed to the applicant.
+      const isOwner = app.applicant_id === req.user!.id;
+      const isAdmin = req.user!.is_admin === true;
+      if (!isOwner && !isAdmin) {
+        throw Object.assign(new Error('この申請を取り消す権限がありません'), { status: 403 });
+      }
+
+      if (app.status === 'CANCELLED') {
+        throw Object.assign(new Error('この申請は既に取り消されています'), { status: 409 });
+      }
+      if (app.status === 'COMPLETED') {
+        throw Object.assign(new Error('完了した申請は取り消せません'), { status: 409 });
+      }
+      if (app.status === 'DRAFT') {
+        // A draft was never submitted, so there is nothing to withdraw and no number to keep.
+        throw Object.assign(new Error('下書きは取り消しではなく削除してください'), { status: 409 });
+      }
+
+      // Recipients BEFORE the update — after cancelling, the route lookup should still
+      // resolve, but reading it first means the notification list can never depend on the
+      // new state.
+      const recipients = await computeApplicationRecipients(client, app.id);
+
+      await client.query(
+        `UPDATE applications
+            SET status        = 'CANCELLED',
+                cancelled_at  = NOW(),
+                cancelled_by  = $2,
+                cancel_reason = $3,
+                /* archived_at is what actually removes it from every hot query; the
+                   partial indexes are built on archived_at IS NULL. */
+                archived_at   = COALESCE(archived_at, NOW()),
+                archive_reason = COALESCE(archive_reason, 'cancelled by applicant'),
+                updated_at    = CURRENT_TIMESTAMP
+          WHERE id = $1`,
+        [app.id, req.user!.id, trimmed],
+      );
+
+      // Close anything still owed so the request leaves every 承認待ち list.
+      await client.query(
+        `UPDATE approval_steps
+            SET status = 'CANCELLED'
+          WHERE application_id = $1 AND status IN ('PENDING', 'WAITING')`,
+        [app.id],
+      );
+
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'APPLICATION_CANCELLED', 'application', $2, $3::jsonb)`,
+        [
+          req.user!.id,
+          app.id,
+          // application_number is copied into the metadata on purpose: the row is purged after
+          // the retention window and the audit entry has to stay readable without it.
+          JSON.stringify({
+            application_number: app.application_number,
+            previous_status:    app.status,
+            reason:             trimmed,
+            by_admin:           !isOwner && isAdmin,
+          }),
+        ],
+      );
+
+      await insertOutboxEvent(client, {
+        event_type:         'APPLICATION_CHANGED',
+        entity_type:        'application',
+        entity_id:          app.id,
+        recipient_user_ids: [...new Set([...recipients, app.applicant_id, req.user!.id])],
+        payload:            { type: 'cancel', applicationId: app.id },
+      });
+
+      return { id: app.id, recipients };
+    });
+
+    invalidateDashboardCache(result.recipients);
+    // No mail/Chat notification yet: that needs an APP_CANCELLED NotificationEventType AND a
+    // row in notification_templates, or notifyApplicationEvent just logs "template missing".
+    // SSE already pulls the request out of every approver'"'"'s inbox, which is the urgent part.
+    res.json({ message: '申請を取り消しました' });
+  } catch (err: unknown) {
+    const e = err as { status?: number; message?: string };
+    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    console.error('[applications] cancel failed:', err);
+    res.status(500).json({ error: '申請の取り消しに失敗しました' });
   }
 });
 

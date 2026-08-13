@@ -39,7 +39,8 @@ interface SlotAssignment extends SlotRow {
 }
 
 export interface ConditionRule {
-  condition_type:  'AMOUNT_LT' | 'AMOUNT_GTE' | 'DEPT_IN' | 'DEPT_NOT_IN' | 'ROLE_IN' | 'ROLE_NOT_IN';
+  condition_type:  'AMOUNT_LT' | 'AMOUNT_GTE' | 'DEPT_IN' | 'DEPT_NOT_IN' | 'ROLE_IN'
+                 | 'ROLE_NOT_IN' | 'ALWAYS';
   condition_value: string;
   /** Set = stop after this slot. NULL = skip the whole phase named by skip_phase. */
   stop_at_slot_id: string | null;
@@ -52,6 +53,12 @@ export interface ConditionRule {
   user_id:         string | null;
   /** Override for which form field an AMOUNT rule reads. NULL = the schema's amount_field. */
   amount_field_name: string | null;
+  /**
+   * CSV of department ids the rule is limited to; NULL = every department (migration 100).
+   * ANDed with the criterion above, which is the only way to say 「保健のSM未満」 — a bare
+   * ROLE_IN of the same ranks would also fire for every other department.
+   */
+  dept_scope?: string | null;
 }
 
 /**
@@ -264,7 +271,7 @@ async function evaluateConditions(
   // LEFT JOIN: a skip-phase rule has no stop slot at all.
   const res = await client.query(
     `SELECT ac.condition_type, ac.condition_value, ac.stop_at_slot_id, ac.user_id,
-            ac.skip_phase, ac.amount_field_name,
+            ac.skip_phase, ac.amount_field_name, ac.dept_scope,
             s.slot_type  AS stop_slot_type,
             s.sort_order AS stop_sort_order
        FROM approval_conditions ac
@@ -404,9 +411,31 @@ export function resolvePhaseStops(
  *
  * A non-numeric threshold is likewise no match: `amount < parseFloat('ABC')` is false via NaN,
  * and `amount >= NaN` is false too, so both amount branches already fail closed.
+ *
+ * `dept_scope` (migration 100) is a PRE-FILTER, not a criterion: it ANDs the rule with a set of
+ * departments so 「保健のSM未満」 can be said at all. A bare ROLE_IN would have matched the same
+ * ranks in every other department and removed approvers nobody meant to remove. NULL = every
+ * department, which is what every rule written before 100 means.
  */
 function matchesCondition(rule: ConditionRule, amount: number, departmentId: string | null, applicantRole: string | null): boolean {
   const csvValues = (v: string) => v.split(',').map((s) => s.trim()).filter(Boolean);
+
+  // Fail closed, like every other branch here: a scoped rule whose applicant has no department
+  // cannot be shown to apply, so it does not. An empty scope string is treated as unscoped —
+  // it is an unfinished edit, and reading it as "no department qualifies" would quietly disable
+  // the rule instead of showing the admin their mistake.
+  if (rule.dept_scope) {
+    const scope = csvValues(rule.dept_scope);
+    if (scope.length > 0 && (!departmentId || !scope.includes(departmentId))) return false;
+  }
+
+  // ALWAYS = an unconditional cut-off, for a route that is simply shorter for this form
+  // (出張伺いのGMどまり). Every other type needs a fact about the applicant; this one is the
+  // form's own shape, and faking it with `AMOUNT_GTE 0` would read as a money rule forever.
+  // Note it deliberately IGNORES dept_scope's fail-closed rule above only in the sense that
+  // an unscoped ALWAYS matches everyone — a SCOPED one still has to pass the scope check.
+  if (rule.condition_type === 'ALWAYS') return true;
+
   const list = csvValues(rule.condition_value);
   // An EMPTY list is a half-finished rule, not "nobody is in it". Without this guard a
   // NOT_IN rule with nothing selected is vacuously true and shortens the route for every

@@ -13,6 +13,7 @@ import { isDriveEnabled, getDriveFileBuffer, getDriveDownloadStream, getDriveThu
 import { deleteSingleFile, type FileRow } from '../services/fileCleanup';
 import { extractReceiptData, extractCustomFields, CustomFieldSpec } from '../services/geminiService';
 import { env } from '../config/env';
+import { contentDisposition } from '../services/filenames';
 
 const UPLOADS_DIR = path.join(__dirname, '../../uploads');
 
@@ -53,7 +54,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     if (f.drive_file_id && isDriveEnabled()) {
       const stream = await getDriveDownloadStream(f.drive_file_id);
       res.setHeader('Content-Type', f.mime_type || 'application/octet-stream');
-      res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(f.original_name)}"`);
+      res.setHeader('Content-Disposition', contentDisposition(f.original_name));
       res.setHeader('Cache-Control', 'private, max-age=3600');
       stream.pipe(res);
       return;
@@ -74,7 +75,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     }
 
     res.setHeader('Content-Type', f.mime_type || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(f.original_name)}"`);
+    res.setHeader('Content-Disposition', contentDisposition(f.original_name));
     res.setHeader('Cache-Control', 'private, max-age=3600');
     fs.createReadStream(abs).pipe(res);
   } catch (err) {
@@ -186,7 +187,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
       }
     }
 
-    await deleteSingleFile(f);
+    await deleteSingleFile(f, req.user!.id);
     res.status(204).end();
   } catch (err) {
     console.error('[files] delete failed:', err);

@@ -7,6 +7,7 @@ import { query } from '../config/db';
 import { requireAuth } from '../middlewares/authMiddleware';
 import { uploadLimiter } from '../middlewares/rateLimit';
 import { isDriveEnabled, uploadToDrive, type DriveFolder } from '../services/driveService';
+import { decodeUploadFilename, safeDiskName } from '../services/filenames';
 
 // Valid folder categories accepted from callers
 const VALID_FOLDERS: DriveFolder[] = ['receipts', 'invoices', 'transportation', 'contracts', 'other'];
@@ -24,7 +25,8 @@ router.use(uploadLimiter);
 const upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
-    filename:    (_req, file, cb) => cb(null, safeName(file.originalname)),
+    // Disk name is ASCII-only for filesystem safety; the real name is kept in the DB.
+    filename:    (_req, file, cb) => cb(null, safeDiskName(file.originalname)),
   }),
   limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB per file
   fileFilter: (_req, file, cb) => {
@@ -47,11 +49,8 @@ const upload = multer({
 const UPLOADS_DIR = path.join(__dirname, '../../uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 
-function safeName(original: string): string {
-  const ts = Date.now();
-  const safe = original.replace(/[^a-zA-Z0-9._-]/g, '_');
-  return `${ts}_${safe}`;
-}
+/* safeName / filename decoding live in services/filenames.ts — shared with fileRoutes so the
+   download header and the stored name can never disagree about the encoding. */
 
 // POST /api/uploads — upload one or more files
 //
@@ -87,6 +86,9 @@ router.post('/', upload.array('files', 10), async (req: Request, res: Response):
     const results = await Promise.all(
       files.map(async (f) => {
         const tempPath = f.path; // diskStorage writes here
+        // busboy hands us the multipart filename decoded as latin1, so a Japanese name arrives
+        // as mojibake. Repair it once, here, before it reaches Drive / the DB / the response.
+        const originalName = decodeUploadFilename(f.originalname);
         let stored_path = '';
         let drive_file_id: string | null = null;
         let drive_url:     string | null = null;
@@ -94,7 +96,7 @@ router.post('/', upload.array('files', 10), async (req: Request, res: Response):
         try {
           if (useDrive) {
             const stream = fs.createReadStream(tempPath);
-            const result = await uploadToDrive(f.originalname, f.mimetype, stream, folderCategory);
+            const result = await uploadToDrive(originalName, f.mimetype, stream, folderCategory);
             drive_file_id = result.fileId;
             drive_url     = result.webViewLink;
             stored_path   = `drive:${result.fileId}`;
@@ -113,7 +115,7 @@ router.post('/', upload.array('files', 10), async (req: Request, res: Response):
             application_id ?? null,
             req.user!.id,
             field_name ?? null,
-            f.originalname,
+            originalName,
             stored_path,
             f.size,
             f.mimetype,
@@ -126,7 +128,7 @@ router.post('/', upload.array('files', 10), async (req: Request, res: Response):
           return {
             id:            row.rows[0].id as string,
             url:           `/api/files/${row.rows[0].id}`,
-            original_name: f.originalname,
+            original_name: originalName,
             field_name:    field_name ?? null,
             size:          f.size,
             mime:          f.mimetype,

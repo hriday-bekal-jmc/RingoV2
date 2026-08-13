@@ -17,6 +17,9 @@ const approvals = {
     approvals_final_hint:  '最終承認 — 申請番号を発行します',
     approvals_comment:     'コメント',
     approvals_approve_ph:  '承認コメント（任意）',
+    // Neutral: the comment box now serves 承認 / 差し戻し / 却下 at once, so it cannot be
+    // labelled for one of them.
+    approvals_comment_ph:  'コメントを入力…',
     approvals_reason_ph:   '理由を入力してください（必須）',
     approvals_back:        '戻る',
     approvals_processing:  '処理中...',
@@ -59,6 +62,7 @@ const approvals = {
     approvals_final_hint:  'Final Approval — Application number will be assigned',
     approvals_comment:     'Comment',
     approvals_approve_ph:  'Approval comment (optional)',
+    approvals_comment_ph:  'Enter a comment…',
     approvals_reason_ph:   'Enter reason (required)',
     approvals_back:        'Back',
     approvals_processing:  'Processing...',

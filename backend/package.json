@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "migrate": "tsx scripts/migrate.ts",
+    "drive": "tsx scripts/drive-tags.ts",
     "seed": "tsx scripts/seed.ts",
     "set-password": "tsx scripts/set-password.ts",
     "worker:csv": "tsx watch src/workers/csvExportWorker.ts",

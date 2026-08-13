@@ -152,8 +152,10 @@ export const upsertConditionsSchema = z.object({
     user_id:         z.string().uuid().nullable().optional(),
     // ROLE_IN / ROLE_NOT_IN were added by migration 074 and offered by the UI, but were
     // missing here — saving a role condition failed validation with a 400.
+    // ALWAYS (migration 101) = unconditional cut-off; condition_value is unused but the
+    // column is NOT NULL, so the UI stores '1'.
     condition_type:  z.enum([
-      'AMOUNT_LT', 'AMOUNT_GTE', 'DEPT_IN', 'DEPT_NOT_IN', 'ROLE_IN', 'ROLE_NOT_IN',
+      'AMOUNT_LT', 'AMOUNT_GTE', 'DEPT_IN', 'DEPT_NOT_IN', 'ROLE_IN', 'ROLE_NOT_IN', 'ALWAYS',
     ]),
     condition_value: z.string().min(1),
     // Exactly one of these: stop AFTER a slot, or skip the whole phase (migration 098).
@@ -161,6 +163,9 @@ export const upsertConditionsSchema = z.object({
     skip_phase:      z.enum(['RINGI', 'SETTLEMENT', 'SETTLE_MGR', 'CONFIRM']).nullable().optional(),
     // NULL = compare against the schema's amount_field (the normal case).
     amount_field_name: z.string().max(100).nullable().optional(),
+    // CSV of department ids the rule is limited to; NULL = every department (migration 100).
+    // ANDs the criterion with a department, e.g. 「保健のSM未満」.
+    dept_scope:        z.string().nullable().optional(),
   }).refine(
     (c) => (c.stop_at_slot_id == null) !== (c.skip_phase == null),
     { message: '打ち切るスロットか、スキップする段階のいずれか一方を指定してください' },

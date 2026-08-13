@@ -1,55 +1,50 @@
-// Orphan file cleanup — runs every hour.
-// Deletes uploaded_files rows where application_id IS NULL and the file is
-// older than 24 hours. These are abandoned draft uploads (user closed the form
-// without submitting, or removed a file from the UI but the DELETE /files/:id
-// call was missed, e.g. a network error).
+// Unclaimed-upload cleanup — runs every hour.
 //
-// Physical files are deleted before the DB row to avoid ghost rows pointing at
-// missing files. Drive deletes are best-effort; local FS deletes are silent on
-// ENOENT (file already gone is fine).
+// Removes uploaded_files rows with application_id IS NULL older than 24 hours: uploads that were
+// never attached to an application (user closed the form without submitting, or removed a file
+// in the UI while the DELETE /files/:id call was lost to a network error).
+//
+// The physical file goes first, so a row is never left pointing at a file that is already gone.
+// Removal + outcome go through fileCleanup, so these deletions land in 監査ログ like every other
+// one — previously they were logged as a bare count, which meant a file that failed to delete was
+// indistinguishable from one that succeeded.
 
-import path from 'path';
-import fs from 'fs';
 import { query } from '../config/db';
-import { isDriveEnabled, deleteFromDrive } from './driveService';
+import { deletePhysicalFile, logFileRemoval, type FileRow } from './fileCleanup';
 
-const UPLOADS_DIR = path.join(process.cwd(), 'uploads');
 const ORPHAN_AGE_HOURS = 24;
 const INTERVAL_MS = 60 * 60 * 1000; // 1 hour
 
 async function runOrphanCleanup(): Promise<void> {
   try {
     const r = await query(
-      `SELECT id, stored_path, drive_file_id
+      `SELECT id, stored_path, drive_file_id, original_name
        FROM uploaded_files
        WHERE application_id IS NULL
          AND created_at < NOW() - INTERVAL '${ORPHAN_AGE_HOURS} hours'`,
       [],
     );
-
     if (r.rows.length === 0) return;
 
-    const rows = r.rows as { id: string; stored_path: string; drive_file_id: string | null }[];
+    const rows = r.rows as FileRow[];
+    let removed = 0;
+    let failed  = 0;
+    // The DB row is dropped either way: it describes a file we are done with, and keeping it
+    // would only make the same failing removal retry every hour forever. The audit row is what
+    // preserves the fact that it existed.
+    for (const f of rows) {
+      const res = await deletePhysicalFile(f);
+      res.outcome === 'failed' ? failed++ : removed++;
+      await logFileRemoval({
+        entityType: 'file', entityId: f.id, driveFileId: f.drive_file_id,
+        name: f.original_name ?? null, reason: 'unclaimed_upload',
+        outcome: res.outcome, error: res.error,
+      });
+    }
 
-    await Promise.all(
-      rows.map(async (f) => {
-        // Delete physical file first
-        if (f.drive_file_id && isDriveEnabled()) {
-          try { await deleteFromDrive(f.drive_file_id); } catch { /* already gone */ }
-        } else if (f.stored_path && !f.stored_path.startsWith('drive:')) {
-          const abs = path.join(UPLOADS_DIR, f.stored_path);
-          try { fs.unlinkSync(abs); } catch { /* ENOENT — already gone, fine */ }
-        }
-      }),
-    );
-
-    const ids = rows.map((f) => f.id);
-    await query(
-      `DELETE FROM uploaded_files WHERE id = ANY($1::uuid[])`,
-      [ids],
-    );
-
-    console.log(`[orphan-cleanup] removed ${ids.length} orphaned file(s)`);
+    await query(`DELETE FROM uploaded_files WHERE id = ANY($1::uuid[])`, [rows.map((f) => f.id)]);
+    console.log(`[orphan-cleanup] removed ${removed} unclaimed upload(s)`
+              + (failed ? `, ${failed} FAILED (see 監査ログ)` : ''));
   } catch (err) {
     console.error('[orphan-cleanup] failed:', err);
   }

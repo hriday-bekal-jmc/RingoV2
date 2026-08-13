@@ -125,6 +125,14 @@
     @apply btn bg-mustard-500 text-white hover:bg-mustard-600 active:scale-[0.98]
            shadow-[0_2px_8px_rgba(201,162,39,0.35)];
   }
+  .btn-success {
+    /* Approve. The three approval actions are colour-coded by outcome — green approve,
+       mustard 差し戻し, red 却下 — so the decision is readable before the label is. Kept out
+       of the brand terracotta on purpose: btn-primary is "the main action on this screen",
+       which is not the same thing as "this approves the request". */
+    @apply btn bg-emerald-600 text-white hover:bg-emerald-700 active:scale-[0.98]
+           shadow-[0_2px_8px_rgba(5,150,105,0.32)];
+  }
   .btn-sm  { @apply btn px-3 py-1.5 text-xs rounded-lg; }
   .btn-lg  { @apply btn px-6 py-3.5 text-base rounded-2xl; }
 
@@ -387,7 +395,9 @@
 .animate-slide-right  { animation: slideInRight  0.28s cubic-bezier(0.22,1,0.36,1) both; }
 
 /* ── Thin scrollbar for glass dropdowns ── */
-.dropdown-scroll::-webkit-scrollbar        { width: 4px; }
+/* Both axes: a horizontal scroller (the banded route view) needs the same thin bar,
+   otherwise the only hint that it scrolls is trial and error. */
+.dropdown-scroll::-webkit-scrollbar        { width: 4px; height: 4px; }
 .dropdown-scroll::-webkit-scrollbar-track  { background: transparent; }
 .dropdown-scroll::-webkit-scrollbar-thumb  {
   background: rgba(160, 148, 133, 0.35);

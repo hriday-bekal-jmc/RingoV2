@@ -9,6 +9,7 @@ import { Sk } from '../common/Skeleton';
 import CustomSelect from '../forms/CustomSelect';
 import { useLang } from '../../context/LanguageContext';
 import type { Department } from './adminTypes';
+import ConfirmDialog from '../common/ConfirmDialog';
 
 interface AppRecord {
   id: string;
@@ -48,6 +49,10 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
   const [deptFilter, setDeptFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [archiveFilter, setArchiveFilter] = useState<'active' | 'archived' | 'all'>('active');
+  // Bulk purge is only offered under the CANCELLED filter. Select-all is exactly where a mis-click
+  // costs the most, so the affordance simply does not exist while live work is on screen.
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [confirmBulk, setConfirmBulk] = useState(false);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
   // Clicked-row → opens AdminAppDetailModal with full audit + flow
@@ -106,7 +111,7 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
       setConfirmingId(null);
       showToast('申請をアーカイブしました');
     },
-    onError: (err: any) => showToast(`アーカイブ失敗: ${err.message}`, 'error'),
+    onError: (err: any) => showToast(`アーカイブ失敗: ${err?.response?.data?.error ?? err.message}`, 'error'),
   });
 
   const unarchiveApp = useMutation({
@@ -116,7 +121,7 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
       queryClient.invalidateQueries({ queryKey: ['dashboard'] });
       showToast('アーカイブを解除しました');
     },
-    onError: (err: any) => showToast(`解除失敗: ${err.message}`, 'error'),
+    onError: (err: any) => showToast(`解除失敗: ${err?.response?.data?.error ?? err.message}`, 'error'),
   });
 
   const deleteApp = useMutation({
@@ -145,6 +150,31 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
     PENDING_SETTLEMENT:  t('status_pending_settle'),
     SETTLEMENT_APPROVED: t('status_settle_approved'),
   };
+
+  const bulkDelete = useMutation({
+    mutationFn: async (ids: string[]) =>
+      (await apiClient.post('/admin/applications/bulk-delete', { ids })).data,
+    onSuccess: (d: { deleted: number; skipped: number }) => {
+      queryClient.invalidateQueries({ queryKey: ['admin', 'applications'] });
+      setSelected(new Set());
+      showToast(d.skipped > 0
+        ? `${d.deleted}件を完全に削除しました（${d.skipped}件は取り消し済みでないためスキップ）`
+        : `${d.deleted}件を完全に削除しました`);
+    },
+    onError: (e: any) => showToast(e?.response?.data?.error ?? '一括削除に失敗しました', 'error'),
+  });
+
+  const cancelledView = statusFilter === 'CANCELLED';
+  // Selecting a row that is no longer on screen would delete something the admin cannot see, so
+  // the working set is always intersected with the current page.
+  const visibleIds = apps.map((a) => a.id);
+  const selectedVisible = visibleIds.filter((id) => selected.has(id));
+  const allVisibleSelected = visibleIds.length > 0 && selectedVisible.length === visibleIds.length;
+  const toggleOne = (id: string) => setSelected((prev) => {
+    const next = new Set(prev);
+    next.has(id) ? next.delete(id) : next.add(id);
+    return next;
+  });
 
   const hasActiveFilter = !!(search || deptFilter || statusFilter || archiveFilter !== 'active');
 
@@ -240,10 +270,58 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
           </table>
         </div>
       ) : isLoading ? null /* loader-delay window — blank, never flash empty table */ : (
+        <>
+        {cancelledView && selectedVisible.length > 0 && (
+          <div className="card !p-3 flex items-center justify-between gap-3 border border-red-200/70 bg-red-50/40">
+            <p className="text-xs font-semibold text-warmgray-700">
+              {selectedVisible.length}件を選択中
+              <span className="ml-2 font-normal text-warmgray-500">
+                完全に削除すると元に戻せません（監査ログには残ります）
+              </span>
+            </p>
+            <div className="flex items-center gap-2 shrink-0">
+              <button onClick={() => setSelected(new Set())} className="btn-ghost text-xs">
+                選択解除
+              </button>
+              <button
+                onClick={() => setConfirmBulk(true)}
+                disabled={bulkDelete.isPending}
+                className="btn-danger text-xs"
+              >
+                {bulkDelete.isPending ? '削除中…' : '完全に削除'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        <ConfirmDialog
+          isOpen={confirmBulk}
+          title="取り消し済み申請の完全削除"
+          message={`${selectedVisible.length}件を完全に削除します。申請データと添付ファイルは復元できません。監査ログには申請番号付きの記録が残り、その番号が再利用されることはありません。`}
+          confirmLabel="完全に削除"
+          confirmClass="btn-danger"
+          cancelLabel="キャンセル"
+          onConfirm={() => { setConfirmBulk(false); bulkDelete.mutate(selectedVisible); }}
+          onCancel={() => setConfirmBulk(false)}
+        />
+
         <div className={`card !p-0 md:overflow-hidden transition-opacity duration-200 ${isFetching && !isFetchingNextPage ? 'opacity-60 pointer-events-none' : 'opacity-100'}`}>
           <table className="table-base table-responsive">
             <thead>
               <tr>
+                {cancelledView && (
+                  <th className="w-8">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={() => setSelected(allVisibleSelected
+                        ? new Set()
+                        : new Set(visibleIds))}
+                      className="accent-ringo-500 cursor-pointer"
+                      aria-label="すべて選択"
+                    />
+                  </th>
+                )}
                 <th>{t('admin_col_app_number')}</th>
                 <th>{t('admin_field_template')}</th>
                 <th>{t('admin_step_approver')}</th>
@@ -261,6 +339,17 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
                   style={{ animationDelay: `${Math.min(i, 14) * 35}ms` }}
                   onClick={() => setOpenAppId(a.id)}
                 >
+                  {cancelledView && (
+                    <td onClick={(e) => e.stopPropagation()}>
+                      <input
+                        type="checkbox"
+                        checked={selected.has(a.id)}
+                        onChange={() => toggleOne(a.id)}
+                        className="accent-ringo-500 cursor-pointer"
+                        aria-label={a.application_number ?? a.id}
+                      />
+                    </td>
+                  )}
                   <td data-label={t('admin_col_app_number')}><span className="font-mono text-[11px] text-warmgray-500">{a.application_number ?? '—'}</span></td>
                   <td data-label={t('admin_field_template')} className="font-semibold text-warmgray-800">{a.template_name}</td>
                   <td data-label={t('admin_step_approver')}>
@@ -303,7 +392,11 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
                             ×
                           </button>
                         </div>
-                      ) : a.archived_at ? (
+                      ) : a.archived_at && a.status !== 'CANCELLED' ? (
+                        /* Cancelled rows also carry archived_at — that is the mechanism hiding
+                           them from users — but un-archiving one would resurrect a withdrawn
+                           request, so the server refuses it. Offering the button anyway is what
+                           produced the "解除失敗" toast: an action that could only ever fail. */
                         <button
                           type="button"
                           onClick={() => unarchiveApp.mutate(a.id)}
@@ -377,6 +470,7 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
             <div className="py-12 text-center text-warmgray-400 text-sm">{t('admin_no_apps_data')}</div>
           )}
         </div>
+        </>
       )}
     </div>
   );

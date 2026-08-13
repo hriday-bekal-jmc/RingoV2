@@ -233,7 +233,38 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
     setQuery('');
   };
 
-  const gridUsers = users.filter(u => !pickedIds.has(u.id));
+  // Selected people STAY in the grid, showing their check, so a tap removes them.
+  // They used to be filtered out, which made the isSelected branch below unreachable and left
+  // no way to undo a pick from the grid at all — you had to hunt the chip above. That also made
+  // "select the whole department, then drop a couple" impossible, which is the common case.
+  const gridUsers = users;
+
+  // Select-all applies to what is CURRENTLY VISIBLE (dept filter + search), not the whole
+  // company — otherwise the button's effect depends on invisible state. `users` is paginated by
+  // the infinite scroll, so this covers the loaded page(s); the label says how many that is.
+  const visibleUnpicked = gridUsers.filter(u => !pickedIds.has(u.id));
+  const allVisiblePicked = gridUsers.length > 0 && visibleUnpicked.length === 0;
+
+  const selectAllVisible = () => {
+    const updated = [
+      ...picked,
+      ...visibleUnpicked.map(u => ({
+        id: u.id, name: u.full_name, email: u.email,
+        avatar_url: u.avatar_url, department_name: u.department_name,
+      })),
+    ];
+    setPicked(updated);
+    sync(updated);
+  };
+
+  // Only clears the visible ones — an externally-added guest, or someone picked under a
+  // different department filter, must not vanish because you cleared this view.
+  const clearVisible = () => {
+    const visibleIds = new Set(gridUsers.map(u => u.id));
+    const updated = picked.filter(p => !p.id || !visibleIds.has(p.id));
+    setPicked(updated);
+    sync(updated);
+  };
 
   // Build the dept select label shown on the button
   const activeDeptLabel = deptId === ALL_DEPTS
@@ -389,9 +420,30 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={lang === 'en' ? 'Search by name…' : '名前で検索…'}
-                className="w-full pl-8 pr-3 py-2 rounded-xl border border-warmgray-200 text-xs bg-white outline-none focus:border-violet-400"
+                className="w-full pl-8 pr-3 py-2 rounded-xl border border-violet-200 text-xs bg-white outline-none focus:border-violet-400"
               />
             </div>
+
+            {/* Bulk select for the visible set — the whole point is 部署全員を一括選択, then
+                drop the few who are not coming. */}
+            {gridUsers.length > 0 && (
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={allVisiblePicked ? clearVisible : selectAllVisible}
+                  className="rounded-xl bg-violet-600 text-white px-3 py-1.5 text-[11px] font-bold hover:bg-violet-700 transition-colors"
+                >
+                  {allVisiblePicked
+                    ? (lang === 'en' ? `Clear these ${gridUsers.length}` : `表示中の${gridUsers.length}名を解除`)
+                    : (lang === 'en' ? `Select all ${visibleUnpicked.length}` : `表示中の${visibleUnpicked.length}名を全選択`)}
+                </button>
+                <span className="text-[10px] text-warmgray-400">
+                  {lang === 'en'
+                    ? 'Tap anyone to add or remove'
+                    : 'カードをタップで追加／解除'}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* User grid */}

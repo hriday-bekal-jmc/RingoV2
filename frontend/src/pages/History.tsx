@@ -115,6 +115,10 @@ const GRID_COLS = 'grid-cols-[96px_150px_minmax(120px,1fr)_88px_64px_92px_80px_6
 // Per-row overflow menu (copy / edit / delete). Portal-rendered at the button's
 // screen rect so it's never clipped by the table's overflow-x container, and
 // closes on outside click / scroll / resize. Renders nothing when empty.
+/** Submitted but not finished — the window in which an applicant may withdraw. */
+const CANCELLABLE = new Set(['PENDING_APPROVAL', 'RETURNED', 'APPROVED', 'PENDING_SETTLEMENT', 'SETTLEMENT_APPROVED']);
+const canCancel = (status: string): boolean => CANCELLABLE.has(status);
+
 interface RowMenuItem { label: string; onClick: () => void; danger?: boolean }
 function RowActionsMenu({ items }: { items: RowMenuItem[] }) {
   const [open, setOpen] = useState(false);
@@ -243,6 +247,7 @@ export default function History() {
   }, [searchParams]);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Application | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState<Application | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState<Application | null>(null);
   // Archived apps are excluded by default (kept out of hot queries). Opt-in
   // toggle re-fetches with include_archived so users can still view old apps.
@@ -387,6 +392,21 @@ export default function History() {
     onError: () => showToast(t('toast_delete_error'), 'error'),
   });
 
+  // 申請取り消し — a state transition, not a delete: the row and its 申請番号 survive, it just
+  // leaves every list (see POST /applications/:id/cancel). No reason field; the applicant is
+  // withdrawing their own request, so the confirmation is the friction.
+  const cancelApp = useMutation({
+    mutationFn: async (id: string) => (await apiClient.post(`/applications/${id}/cancel`, {})).data,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['myApplications'] });
+      showToast(lang === 'en' ? 'Application cancelled' : '申請を取り消しました');
+    },
+    onError: (e: any) => showToast(
+      e?.response?.data?.error ?? (lang === 'en' ? 'Cancel failed' : '取り消しに失敗しました'),
+      'error',
+    ),
+  });
+
   const submitDraft = useMutation({
     mutationFn: async (id: string) => (await apiClient.post(`/applications/${id}/submit`, {})).data,
     onSuccess: () => {
@@ -410,6 +430,20 @@ export default function History() {
         const sName = templateLabel(confirmSubmit?.template_code, lang, confirmSubmit?.template_name ?? '', confirmSubmit?.template_title_en);
         return (
           <>
+            <ConfirmDialog
+              isOpen={!!confirmCancel}
+              title={lang === 'en' ? 'Cancel application' : '申請の取り消し'}
+              message={lang === 'en'
+                /* Says exactly what happens, including the part a user cannot see coming:
+                   kept a month for admin, then permanently deleted. */
+                ? 'Cancel this application? It leaves the approvers\u2019 queues and your active list, and moves to Archived where you can still open it for 30 days. After that it is permanently deleted \u2014 only an audit record remains. This cannot be undone; use "Copy as new" to start again.'
+                : 'この申請を取り消しますか。承認者の承認待ちから外れ、一覧からも外れて「アーカイブ」に移動します（30日間はアーカイブから確認できます）。30日後に完全に削除され、監査ログの記録のみが残ります。取り消した申請は元に戻せません（再申請は「コピーして作成」から）。'}
+              confirmLabel={lang === 'en' ? 'Cancel application' : '取り消す'}
+              confirmClass="btn-danger"
+              cancelLabel={lang === 'en' ? 'Keep it' : 'やめる'}
+              onConfirm={() => { if (confirmCancel) { cancelApp.mutate(confirmCancel.id); setConfirmCancel(null); } }}
+              onCancel={() => setConfirmCancel(null)}
+            />
             <ConfirmDialog
               isOpen={!!confirmDelete}
               title={t('confirm_delete_title')}
@@ -794,6 +828,12 @@ export default function History() {
                               ...(app.status === 'COMPLETED' && app.template_code ? [
                                 { label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
                               ] : []),
+                              // Anything submitted and not finished can be withdrawn. COMPLETED is
+                              // excluded because it is finished work — and on a settlement form,
+                              // already paid.
+                              ...(canCancel(app.status) ? [
+                                { label: lang === 'en' ? 'Cancel application' : '申請を取り消す', onClick: () => setConfirmCancel(app), danger: true },
+                              ] : []),
                             ]}
                           />
                         </div>
@@ -824,6 +864,9 @@ export default function History() {
                   ] : []),
                   ...(app.status === 'COMPLETED' && app.template_code ? [
                     { label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
+                  ] : []),
+                  ...(canCancel(app.status) ? [
+                    { label: lang === 'en' ? 'Cancel application' : '申請を取り消す', onClick: () => setConfirmCancel(app), danger: true },
                   ] : []),
                 ];
 

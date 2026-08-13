@@ -25,7 +25,7 @@ function Orb({
         height: size,
         top,
         left,
-        background: 'radial-gradient(circle, rgba(224,80,70,1) 0%, rgba(224,80,70,0) 70%)',
+        background: 'radial-gradient(circle, rgba(255,247,246,1) 0%, rgba(255,247,246,0) 70%)',
         opacity,
         animation: `float ${6 + delay}s ease-in-out ${delay}s infinite alternate`,
       }}
@@ -65,8 +65,8 @@ export default function Login() {
           100% { transform: translateY(-28px) scale(1.06); }
         }
         @keyframes logo-breathe {
-          0%, 100% { transform: scale(1); filter: drop-shadow(0 0 0px rgba(224,80,70,0)); }
-          50%       { transform: scale(1.04); filter: drop-shadow(0 0 18px rgba(224,80,70,0.35)); }
+          0%, 100% { transform: scale(1); filter: drop-shadow(0 0 0px rgba(255,247,246,0)); }
+          50%       { transform: scale(1.04); filter: drop-shadow(0 0 22px rgba(255,247,246,0.45)); }
         }
         @keyframes dash-in {
           from { stroke-dashoffset: 600; opacity: 0; }
@@ -93,7 +93,7 @@ export default function Login() {
 
         {/* ── Left panel: animated branding ─────────────────────── */}
         <div className="hidden lg:flex lg:w-[460px] xl:w-[500px] shrink-0 relative overflow-hidden flex-col items-center justify-center"
-          style={{ background: 'linear-gradient(145deg, #2a1512 0%, #4a1e18 40%, #7a2d24 100%)' }}
+          style={{ background: 'var(--ringo-sidebar)' }}
         >
           {/* Animated background orbs */}
           <Orb size={320} top="-80px"  left="-80px"   delay={0}   opacity={0.18} />
@@ -138,8 +138,8 @@ export default function Login() {
               />
             </div>
 
-            {/* Wordmark */}
-            <div className="mb-8">
+            {/* Wordmark — logo, RINGO, 稟議・精算. Nothing else: a login screen has one job. */}
+            <div>
               <div
                 className="text-4xl font-black tracking-[0.18em] mb-1"
                 style={{ color: '#f5e8e6', letterSpacing: '0.22em' }}
@@ -154,22 +154,6 @@ export default function Login() {
               </div>
             </div>
 
-            {/* Thin divider */}
-            <div className="w-16 h-px mb-8" style={{ background: 'rgba(224,80,70,0.5)' }} />
-
-            {/* Tagline */}
-            <p
-              className="text-lg font-semibold leading-relaxed mb-2"
-              style={{ color: 'rgba(245,232,230,0.88)' }}
-            >
-              稟議・精算を<br />もっとスムーズに。
-            </p>
-            <p
-              className="text-xs leading-relaxed max-w-[260px]"
-              style={{ color: 'rgba(245,232,230,0.42)' }}
-            >
-              社内承認フローと経費精算を<br />ひとつのシステムで管理
-            </p>
           </div>
 
           {/* Bottom copyright */}
@@ -182,9 +166,7 @@ export default function Login() {
         </div>
 
         {/* ── Right panel: login form ─────────────────────────────── */}
-        <div className="flex-1 flex items-center justify-center px-6 py-12"
-          style={{ background: '#FAF8F5' }}
-        >
+        <div className="flex-1 flex items-center justify-center px-6 py-12">
           <div className="w-full max-w-[380px]">
 
             {/* Logo — mobile only. Tinted brand red via mask-image on light bg. */}
@@ -194,7 +176,7 @@ export default function Login() {
                 style={{
                   width:              56,
                   height:             56,
-                  backgroundColor:    '#D23F3F',
+                  backgroundColor:    '#ED3A33',
                   WebkitMaskImage:    'url(/ringo-mark.svg)',
                   maskImage:          'url(/ringo-mark.svg)',
                   WebkitMaskRepeat:   'no-repeat',

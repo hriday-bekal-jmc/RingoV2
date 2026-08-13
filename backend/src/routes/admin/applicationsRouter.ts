@@ -6,6 +6,7 @@ import { redis } from '../../config/redis';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../../services/pagination';
 import { applicationSearchFilter } from '../../services/adminSearch';
 import { deleteFilesForApplication } from '../../services/fileCleanup';
+import { invalidateAdminReferenceCache } from '../../services/adminReferenceCache';
 import type pg from 'pg';
 
 const router = Router();
@@ -47,9 +48,13 @@ router.get('/applications', async (req: Request, res: Response): Promise<void> =
     // An exact id lookup must always find its record. `archive` defaults to 'active' without
     // the admin choosing it, so a pasted id for an archived application would come back
     // empty and look broken. dept/status are left alone — those the admin picked on purpose.
+    // Cancelling sets archived_at (that is how the row leaves every hot query), so the default
+    // archive='active' filter would hide exactly the rows an admin came to this filter to find.
+    // Asking for status=CANCELLED is an explicit request to see them.
+    const wantsCancelled = status === 'CANCELLED';
     if (archive === 'archived') {
       conditions.push('a.archived_at IS NOT NULL');
-    } else if (archive !== 'all' && !isUuidSearch) {
+    } else if (archive !== 'all' && !isUuidSearch && !wantsCancelled) {
       conditions.push('a.archived_at IS NULL');
     }
     if (cursor) {
@@ -255,6 +260,77 @@ router.post('/applications/:id/archive', async (req: Request, res: Response): Pr
   }
 });
 
+/**
+ * POST /admin/applications/bulk-delete — permanently delete CANCELLED applications.
+ *
+ * Restricted to status='CANCELLED' on purpose. This is the one destructive action reachable from
+ * a select-all checkbox, and a select-all is exactly where a mis-click costs the most: filter by
+ * something else, tick the header box, and a single request could erase live work. Anything not
+ * cancelled is reported back as skipped rather than deleted, so the caller cannot widen the blast
+ * radius by sending extra ids.
+ *
+ * The audit row per application carries its 申請番号, because the row it refers to is about to
+ * stop existing — that is what keeps 監査ログ readable afterwards. The number is never reissued:
+ * application_number_sequences.last_seq only increments and is keyed by template/year/prefix,
+ * independent of these rows.
+ */
+router.post('/applications/bulk-delete', async (req: Request, res: Response): Promise<void> => {
+  const { ids } = (req.body ?? {}) as { ids?: unknown };
+  const list = Array.isArray(ids) ? ids.filter((v): v is string => typeof v === 'string') : [];
+  if (list.length === 0) {
+    res.status(400).json({ error: '削除する申請を選択してください' });
+    return;
+  }
+  if (list.length > 500) {
+    res.status(400).json({ error: '一度に削除できるのは500件までです' });
+    return;
+  }
+
+  try {
+    const result = await withTransaction(async (client: pg.PoolClient) => {
+      const locked = await client.query(
+        `SELECT id, application_number, status
+           FROM applications
+          WHERE id = ANY($1::uuid[])
+          FOR UPDATE`,
+        [list],
+      );
+      const rows = locked.rows as Array<{ id: string; application_number: string | null; status: string }>;
+      const deletable = rows.filter((r) => r.status === 'CANCELLED');
+      const skipped   = rows.length - deletable.length;
+
+      for (const row of deletable) {
+        await client.query(
+          `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+           VALUES ($1, 'APPLICATION_HARD_DELETE', 'application', $2, $3::jsonb)`,
+          [req.user!.id, row.id, JSON.stringify({
+            application_number: row.application_number,
+            previous_status:    row.status,
+            via:                'bulk-delete',
+          })],
+        );
+        // Physical files first — the DB rows go with the application's ON DELETE CASCADE.
+        await deleteFilesForApplication(row.id, client, 'application_deleted', req.user!.id);
+      }
+
+      if (deletable.length > 0) {
+        await client.query(`DELETE FROM applications WHERE id = ANY($1::uuid[])`,
+          [deletable.map((r) => r.id)]);
+      }
+      return { deleted: deletable.length, skipped, notFound: list.length - rows.length };
+    });
+
+    void invalidateAdminReferenceCache('applications');
+    res.json({
+      message: `${result.deleted}件を完全に削除しました`,
+      ...result,
+    });
+  } catch (err) {
+    console.error('[admin] bulk delete failed:', err);
+    res.status(500).json({ error: '一括削除に失敗しました' });
+  }
+});
+
 router.post('/applications/:id/unarchive', async (req: Request, res: Response): Promise<void> => {
   const id = String(req.params.id);
 
@@ -267,11 +343,19 @@ router.post('/applications/:id/unarchive', async (req: Request, res: Response): 
              archive_reason = NULL,
              updated_at = CURRENT_TIMESTAMP
          WHERE id = $1 AND archived_at IS NOT NULL
+           /* A cancelled application uses archived_at as the mechanism that hides it from every
+              hot query. Clearing it here would put a withdrawn request back into the applicant's
+              history and the approvers' inboxes — un-cancelling by side effect. Cancellation is
+              terminal; the way back is コピーして作成. */
+           AND status <> 'CANCELLED'
          RETURNING id`,
         [id],
       );
       if (appRes.rows.length === 0) {
-        throw Object.assign(new Error('アーカイブ済み申請が見つかりません'), { status: 404 });
+        throw Object.assign(
+          new Error('アーカイブ済み申請が見つかりません（取り消された申請は復元できません）'),
+          { status: 404 },
+        );
       }
 
       await client.query(
@@ -352,7 +436,7 @@ router.delete('/applications/:id', async (req: Request, res: Response): Promise<
       // uploaded_files rows in the same statement, so after this they're unreachable
       // and the physical files would be orphaned forever (no NULL row for the hourly
       // orphan-cleanup sweep to find).
-      await deleteFilesForApplication(id, client);
+      await deleteFilesForApplication(id, client, 'application_deleted', req.user!.id);
       await client.query(`DELETE FROM applications WHERE id = $1`, [id]);
       await insertOutboxEvent(client, {
         event_type:         'APPLICATION_CHANGED',

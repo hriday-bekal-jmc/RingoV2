@@ -49,6 +49,7 @@ interface ApplicationDetail {
   template_id: string;
   template_code?: string;
   template_name: string;
+  applicant_id?: string;   // present since the cancel feature — drives the owner-only view
   applicant_name: string;
   applicant_avatar?: string | null;
   status: string;
@@ -573,6 +574,59 @@ export default function ApplicationDetail() {
   if (isLoading) return <Layout title={t('loading')}><></></Layout>;
   if (!app) return <Layout title={t('error_load')}><div className="p-8 text-ringo-500 font-bold">{t('settle_not_found')}</div></Layout>;
 
+  /* Cancelled — a deliberately bare page.
+   *
+   * The applicant withdrew this request, so its contents are admin-only until it is purged; the
+   * server sends only the header fields (see the redaction in GET /applications/:id), which is
+   * why there is nothing here to hide. It renders instead of 404ing because whoever followed the
+   * link — usually an approver with a stale notification — needs to learn WHY it disappeared.
+   * An admin is not redacted and falls through to the normal view below.
+   */
+  const isOwner = !!currentUser && app.applicant_id === currentUser.id;
+  const isAdminViewer = currentUser?.is_admin === true;
+
+  if (app.status === 'CANCELLED' && !isOwner && !isAdminViewer) {
+    return (
+      <Layout title={app.template_name}>
+        <div className="max-w-2xl mx-auto">
+          <button
+            onClick={() => navigate(-1)}
+            className="mb-4 text-xs font-semibold text-warmgray-500 hover:text-ringo-600 transition-colors"
+          >
+            ← {t('detail_back')}
+          </button>
+
+          <div className="card space-y-4 text-center py-12">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-warmgray-100 flex items-center justify-center text-2xl">
+              🚫
+            </div>
+            <div>
+              <p className="text-lg font-bold text-warmgray-800">
+                {lang === 'en' ? 'This application was cancelled' : 'この申請は取り消されました'}
+              </p>
+              <p className="text-sm text-warmgray-500 mt-1.5 leading-relaxed">
+                {lang === 'en'
+                  ? 'The applicant withdrew it, so no action is needed and its contents are no longer shown.'
+                  : '申請者により取り消されたため、対応は不要です。内容は表示されません。'}
+              </p>
+            </div>
+
+            {/* Only what the lists already showed: which form, whose, when. */}
+            <div className="pt-2 flex flex-col items-center gap-1 text-xs text-warmgray-400">
+              <span className="font-semibold text-warmgray-600">{app.template_name}</span>
+              {app.application_number && <span className="font-mono">{app.application_number}</span>}
+              {app.applicant_name && (
+                <span>
+                  {lang === 'en' ? 'Applicant' : '申請者'}: {app.applicant_name}
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      </Layout>
+    );
+  }
+
   if (app.status === 'DRAFT') {
     return (
       <Layout title={`${t('detail_draft_prefix')}: ${app.template_name}`}>
@@ -881,6 +935,26 @@ export default function ApplicationDetail() {
 
         {/* Left: main content */}
         <div className="lg:col-span-2 space-y-6">
+
+          {app.status === 'CANCELLED' && (
+            <div className="card border border-warmgray-300/70 bg-warmgray-50/70 flex items-start gap-3">
+              <span className="text-xl shrink-0">🚫</span>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-warmgray-800">
+                  {lang === 'en' ? 'This application was cancelled' : 'この申請は取り消されました'}
+                </p>
+                <p className="text-xs text-warmgray-500 mt-1 leading-relaxed">
+                  {lang === 'en'
+                    ? (isAdminViewer
+                        ? 'Visible to you as an administrator and to the applicant only — approvers see nothing but a cancellation notice. It is permanently deleted 30 days after cancellation; only an audit record remains.'
+                        : 'Visible to you and to administrators only — approvers see nothing but a cancellation notice. It is permanently deleted 30 days after cancellation; only an audit record remains.')
+                    : (isAdminViewer
+                        ? 'この内容は管理者と申請者のみが閲覧できます（承認者には取り消しの表示のみ）。取り消しから30日後に完全に削除され、監査ログの記録のみが残ります。'
+                        : 'この内容はご本人と管理者のみが閲覧できます（承認者には取り消しの表示のみ）。取り消しから30日後に完全に削除され、監査ログの記録のみが残ります。')}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* RINGI application data */}
           <div className="card space-y-6">

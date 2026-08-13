@@ -139,7 +139,7 @@ router.get('/templates/:id/conditions', async (req: Request, res: Response): Pro
               ac.condition_type, ac.condition_value,
               ac.stop_at_slot_id, s.label_ja AS stop_at_label,
               s.slot_type AS stop_at_slot_type,
-              ac.skip_phase, ac.amount_field_name
+              ac.skip_phase, ac.amount_field_name, ac.dept_scope
        FROM approval_conditions ac
        LEFT JOIN approval_patterns ap ON ap.id = ac.pattern_id
        /* LEFT: a skip-phase rule has no stop slot, and an INNER JOIN would hide it. */
@@ -165,8 +165,8 @@ router.put('/templates/:id/conditions', validateBody(upsertConditionsSchema), as
         await client.query(
           `INSERT INTO approval_conditions
              (template_id, pattern_id, user_id, condition_type, condition_value,
-              stop_at_slot_id, skip_phase, amount_field_name)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+              stop_at_slot_id, skip_phase, amount_field_name, dept_scope)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
           [
             req.params.id,
             // NULL = applies to every pattern this template uses (migration 098).
@@ -179,6 +179,10 @@ router.put('/templates/:id/conditions', validateBody(upsertConditionsSchema), as
             c.skip_phase ?? null,
             // Only meaningful for AMOUNT rules; NULL = the schema's amount_field.
             c.condition_type.startsWith('AMOUNT') ? (c.amount_field_name ?? null) : null,
+            // Department AND-scope (migration 100). A DEPT_* rule already names its own
+            // departments, so a scope there would be a second, contradictable copy of the same
+            // fact — dropped rather than stored. '' is normalised to NULL = every department.
+            c.condition_type.startsWith('DEPT') ? null : (c.dept_scope || null),
           ],
         );
       }

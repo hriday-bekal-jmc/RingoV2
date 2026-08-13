@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
@@ -62,7 +62,7 @@ interface Application {
 }
 
 import RouteTimeline from '../components/common/RouteTimeline';
-import { motion, AnimatePresence } from 'framer-motion';
+import { ActedAsPill, isOverride } from '../components/common/ActedAs';
 
 // ── Full application detail panel (opened from DetailModal) ──────────────────
 interface AppDetailData {
@@ -116,6 +116,17 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
   const navigate = useNavigate();
   const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
   const [activeAction, setActiveAction] = useState<'approve' | 'return' | 'reject' | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState(false);
+  const [blankWarn, setBlankWarn] = useState(false);
+  const [showRoute, setShowRoute] = useState(false);
+  const commentRef = useRef<HTMLTextAreaElement | null>(null);
+
+  // Grow the textarea to fit its content, capped so it can never push the buttons off screen.
+  const autoGrow = (el: HTMLTextAreaElement) => {
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 132) + 'px';
+  };
+
   const [comment, setComment] = useState('');
   const {
     data: detail,
@@ -129,7 +140,7 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
 
   const viewApp = { ...app, ...detail } as Application & Partial<AppDetailData>;
 
-  const [showRoute, setShowRoute] = useState(false);
+
 
   // Current-stage timeline (drives the slim strip + expandable route view).
   const stageStepsAll = (detail?.steps ?? [])
@@ -145,6 +156,18 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
     : 0;
   const stageSteps = stageStepsAll.filter((s) => Math.floor(s.step_order / 100) === maxRound);
   const currentStepOrder = stageSteps.find((s) => s.status === 'PENDING')?.step_order;
+
+  // 件名 for the hero box. Same precedence as the detail page: the field an admin tagged
+  // row_role:"subject", else the first text field marked show_in_row, else a literal
+  // subject/title key. Duplicating the rule beats guessing a different one on each screen.
+  const subject = (() => {
+    const fd = (viewApp.form_data ?? {}) as Record<string, unknown>;
+    const flat = flattenFieldGroups(viewApp.schema_definition?.fields ?? []) as any[];
+    const f = flat.find((x) => x.row_role === 'subject')
+      ?? flat.find((x) => x.show_in_row && ['text', 'textarea'].includes(x.type));
+    const raw = f?.name ? fd[f.name] : (fd.subject ?? fd.title);
+    return raw != null && String(raw).trim() !== '' ? String(raw) : null;
+  })();
 
   // Headline value shown on the approval page = the admin-chosen amount_field of
   // the CURRENT phase's schema, read from that phase's data (ringi→form_data,
@@ -174,28 +197,38 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
 
   const isConfirmStep = app.current_step_action === 'CONFIRM';
 
-  const actionConfig = {
-    approve: {
-      title:    proxyMode
-        ? (lang === 'en' ? 'Proxy Approve' : '代理承認')
-        : isConfirmStep
-          ? (lang === 'en' ? 'Confirm' : '確認する')
-          : t('approvals_approve_btn'),
-      btnClass: 'btn-primary',
-      require:  false,
-      icon:     proxyMode ? '↔' : '✓',
-      iconBg:   proxyMode ? 'bg-violet-100 text-violet-600' : 'bg-emerald-100 text-emerald-600',
-    },
-    return:  { title: t('btn_return'), btnClass: 'btn-outline', require: true, icon: '↩', iconBg: 'bg-amber-100 text-amber-600' },
-    reject:  { title: t('btn_reject'), btnClass: 'btn-danger',  require: true, icon: '✕', iconBg: 'bg-red-100 text-red-600'    },
+/* actionConfig removed — it existed only to drive the intermediate "pick an action, then
+   write a comment" panel. The comment box is now always on screen, so each button carries its
+   own label and colour inline and there is no second step to configure. */
+
+  const isFinalStep = Number(app.current_step) === Number(app.total_steps);
+
+  /**
+   * One entry point for all three buttons.
+   *
+   * 差し戻し / 却下 both send the application backwards and notify the applicant, so they must
+   * clear two gates: a comment (checked here rather than by disabling the button, so pressing
+   * it TELLS you why instead of doing nothing) and an explicit confirmation.
+   *
+   * 承認 submits straight away. It is the expected outcome, and a prompt on the everyday path
+   * only teaches people to dismiss prompts — which would weaken the two that matter.
+   */
+  const run = (action: 'approve' | 'return' | 'reject') => {
+    setActiveAction(action);
+    if (action === 'approve') {
+      setBlankWarn(false);
+      onAction(app.id, action, comment);
+      return;
+    }
+    if (!comment.trim()) { setBlankWarn(true); return; }
+    setBlankWarn(false);
+    setPendingConfirm(true);
   };
 
-  const isFinal = activeAction === 'approve' && Number(app.current_step) === Number(app.total_steps);
-  const cfg = activeAction ? actionConfig[activeAction] : null;
-  const canSubmit = !cfg?.require || comment.trim().length > 0;
-
-  const handleSubmit = () => {
-    if (!activeAction || !canSubmit) return;
+  const confirmAndSubmit = () => {
+    setPendingConfirm(false);
+    // Re-check: the comment could have been cleared while the dialog was open.
+    if (!activeAction || activeAction === 'approve' || !comment.trim()) return;
     onAction(app.id, activeAction, comment);
   };
 
@@ -205,34 +238,89 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
       {/* Backdrop */}
       <div className="absolute inset-0 bg-warmgray-900/60 backdrop-blur-sm" onClick={onClose} />
 
+      {/* Last stop before the applicant is notified. Self-portals to body, so the .glass
+          panel below cannot become its containing block. */}
+      <ConfirmDialog
+        isOpen={pendingConfirm}
+        title={activeAction === 'reject' ? t('btn_reject') : t('btn_return')}
+        message={activeAction === 'reject'
+          ? (lang === 'en'
+              ? 'Reject this application? The applicant will be notified and it cannot continue.'
+              : '却下してよろしいですか。申請者に通知され、この申請は進行できなくなります。')
+          : (lang === 'en'
+              ? 'Return this application to the applicant for correction?'
+              : '差し戻してよろしいですか。申請者に通知され、修正のため差し戻されます。')}
+        confirmLabel={activeAction === 'reject' ? t('btn_reject') : t('btn_return')}
+        confirmClass={activeAction === 'reject' ? 'btn-danger' : 'btn-mustard'}
+        cancelLabel={lang === 'en' ? 'Cancel' : 'キャンセル'}
+        onConfirm={confirmAndSubmit}
+        onCancel={() => setPendingConfirm(false)}
+      />
+
       {/* Panel */}
       <div className="relative glass rounded-none md:rounded-3xl shadow-2xl w-full max-w-5xl max-h-[100dvh] md:max-h-[90vh] flex flex-col animate-scale-in overflow-hidden">
 
-        {/* Header */}
-        <div className="px-7 pt-7 pb-5 border-b border-white/30 shrink-0">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
-              <UserAvatar name={app.applicant_name ?? '?'} avatarUrl={app.applicant_avatar} size={10} />
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-lg font-bold text-warmgray-800 leading-tight">{app.template_name}</h3>
-                  <PatternBadge patternId={app.pattern_id} size="sm" />
-                </div>
-                {app.applicant_name && (
-                  <p className="text-xs text-warmgray-500 mt-0.5">
-                    {t('approvals_applicant_lbl')}: {app.applicant_name}
-                    {app.department_name && app.department_name !== '—' && (
-                      <span className="ml-1.5 text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-surface-100/80 text-warmgray-500 border border-surface-200/60">
+        {/* Header — fixed, two lines, and nothing that belongs in the body. The approver came
+            to read the APPLICATION, so the chrome above it only carries identity (who / which
+            form) and the decision context (amount, which step). Content, 件名 and the route all
+            live in the scrollable body, styled the way the detail page styles them. */}
+        <div className="px-5 sm:px-7 pt-4 pb-3 border-b border-white/30 shrink-0">
+          <div className="flex items-start gap-4 sm:gap-6">
+
+            {/* ── Left: identity + decision context. Deliberately narrow so the route gets the
+                   width — this column only holds things that fit on short lines. ── */}
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <UserAvatar name={app.applicant_name ?? '?'} avatarUrl={app.applicant_avatar} size={9} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-base font-bold text-warmgray-800 leading-tight">{app.template_name}</h3>
+                    <PatternBadge patternId={app.pattern_id} size="sm" />
+                  </div>
+                  <p className="text-[11px] text-warmgray-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                    {app.applicant_name && <span>{app.applicant_name}</span>}
+                    {app.department_name && app.department_name !== '\u2014' && (
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-surface-100/80 text-warmgray-500 border border-surface-200/60">
                         {app.department_name}
                       </span>
                     )}
                   </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 flex-wrap">
+                {headlineText != null && (
+                  <span className="inline-flex items-baseline gap-1.5 px-2.5 py-1 rounded-lg bg-warmgray-800 text-white">
+                    <span className="text-[9px] font-semibold uppercase tracking-widest opacity-70">{headlineLabel}</span>
+                    <span className="text-sm font-bold tabular-nums">{headlineText}</span>
+                  </span>
                 )}
-                <p className="text-[11px] text-warmgray-400 mt-0.5">
-                  {new Date(app.created_at).toLocaleDateString(dateLocale, { year: 'numeric', month: 'long', day: 'numeric' })}
-                </p>
+                {app.current_step_label && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-md bg-ringo-50/80 border border-ringo-200/60 text-ringo-600 font-bold">
+                    {app.current_step_label} ・ {Number(app.current_step)}/{Number(app.total_steps)}
+                  </span>
+                )}
+              </div>
+
+              {/* Labelled, because a bare number and a bare date next to each other are a
+                  guessing game — 「BT-2026-000021 • 7/27」 tells you neither what the code is
+                  nor which date it is. */}
+              <div className="flex items-center gap-x-3 gap-y-0.5 flex-wrap text-[10px] text-warmgray-400">
+                {app.application_number && (
+                  <span>
+                    {lang === 'en' ? 'App No.' : '申請番号'}
+                    <span className="ml-1 font-mono font-semibold text-warmgray-600">{app.application_number}</span>
+                  </span>
+                )}
+                <span>
+                  {lang === 'en' ? 'Submitted' : '申請日'}
+                  <span className="ml-1 font-semibold text-warmgray-600">
+                    {new Date(app.created_at).toLocaleDateString(dateLocale)}
+                  </span>
+                </span>
               </div>
             </div>
+
             {/* X close — top right */}
             <button
               onClick={onClose}
@@ -244,102 +332,33 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
             </button>
           </div>
 
-          {/* Decision summary — amount + current step + a compact approver strip
-              (avatars + names), always visible so the approver decides without
-              scrolling. Full banded route is one tap away. */}
-          <div className="mt-4 space-y-2.5">
-            <div className="flex items-center gap-3 flex-wrap">
-              {headlineText != null && (
-                <span className="inline-flex items-baseline gap-1.5 px-3 py-1.5 rounded-xl bg-warmgray-800 text-white shrink-0">
-                  <span className="text-[10px] font-semibold uppercase tracking-widest opacity-70">{headlineLabel}</span>
-                  <span className="text-base font-bold tabular-nums">{headlineText}</span>
-                </span>
-              )}
-              {app.current_step_label && (
-                <span className="text-[11px] text-warmgray-500 font-medium truncate">
-                  {app.current_step_label} ・ {Number(app.current_step)}/{Number(app.total_steps)}
-                </span>
-              )}
-              {stageSteps.length > 0 && (
-                <button
-                  onClick={() => setShowRoute((v) => !v)}
-                  className="ml-auto shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-ringo-500 hover:text-ringo-600 transition-colors"
-                >
-                  {lang === 'en' ? 'Route' : '承認ルート'}
-                  <svg className={`w-3 h-3 transition-transform ${showRoute ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                  </svg>
-                </button>
-              )}
-            </div>
-
-            {/* Route — collapsed shows the FULL route compactly (avatars + names);
-                expanded swaps to the detailed centered timeline. The wrapper animates
-                its height smoothly (framer `layout`); the two views crossfade. */}
-            {stageSteps.length > 0 && (
-              <AnimatePresence mode="wait" initial={false}>
-                {showRoute ? (
-                  <motion.div
-                    key="route-full"
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={{ height: { duration: 0.26, ease: [0.4, 0, 0.2, 1] }, opacity: { duration: 0.18 } }}
-                    style={{ overflow: 'hidden' }}
-                  >
-                    <div className="pt-1">
-                      <RouteTimeline
-                        steps={stageSteps}
-                        currentStep={currentStepOrder}
-                        accent={app.current_stage === 'SETTLEMENT' ? 'teal' : 'ringo'}
-                        autoCenter
-                        lang={lang}
-                      />
-                    </div>
-                  </motion.div>
-                ) : (
-                  <motion.div
-                    key="route-compact"
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: 'auto', opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    transition={{ height: { duration: 0.26, ease: [0.4, 0, 0.2, 1] }, opacity: { duration: 0.18 } }}
-                    style={{ overflow: 'hidden' }}
-                  >
-                    <div className="flex items-center gap-1 overflow-x-auto pb-1 scrollbar-none">
-                      {stageSteps.map((s, i) => {
-                        const isCurrent = s.step_order === currentStepOrder;
-                        const isDone = s.status === 'APPROVED';
-                        const name = s.approver_name ?? s.label;
-                        return (
-                          <div key={s.step_order} className="flex items-center gap-1 shrink-0">
-                            {i > 0 && <span className={`w-4 h-px shrink-0 ${isDone || isCurrent ? 'bg-emerald-300' : 'bg-warmgray-200'}`} />}
-                            <div className="flex flex-col items-center gap-0.5 w-[54px]" title={name}>
-                              <UserAvatar
-                                name={name}
-                                avatarUrl={s.approver_avatar ?? undefined}
-                                size={7}
-                                ring={isCurrent ? 'ring-2 ring-ringo-500' : isDone ? 'ring-2 ring-emerald-400/70' : 'ring-1 ring-white/70'}
-                                className={isDone ? 'opacity-70' : ''}
-                              />
-                              <span className={`text-[9px] leading-tight text-center truncate w-full ${isCurrent ? 'text-ringo-600 font-bold' : 'text-warmgray-500 font-medium'}`}>
-                                {name}
-                              </span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            )}
-          </div>
         </div>
 
-        {/* Body — scrollable */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden">
-          <div className="px-4 sm:px-6 py-4 space-y-4">
+        {/* Body — scrollable. Same building blocks as the detail page: a 件名 hero, then white
+            content cards, then the route as its own card. The route lived in the header as a
+            collapsible before, which cost permanent height and still showed less. */}
+        {/* Two INDEPENDENT scroll areas from lg up: the wheel acts on whatever column the
+            pointer is over, so reading a long application never scrolls the route away and
+            vice versa. Below lg the columns are stacked, where separate scrollers would be a
+            trap (two nested scroll regions on a phone), so the outer one takes over.
+            min-h-0 on every level is what actually lets a flex child scroll instead of
+            growing — without it the columns expand and the modal itself overflows. */}
+        <div className="flex-1 min-h-0 flex flex-col lg:flex-row lg:items-stretch gap-4
+                        px-4 sm:px-6 py-4
+                        overflow-y-auto lg:overflow-hidden bg-surface-50/30 dropdown-scroll">
+          {/* Application column — capped so lines stay a readable length, the same way the
+              detail page reads. A full 5xl-wide field grid turns every label into a hunt. */}
+          <div className="min-w-0 flex-1 lg:max-w-[760px] space-y-4 lg:min-h-0 lg:overflow-y-auto dropdown-scroll lg:pr-2">
+
+            {/* 件名 — the hero, exactly as the detail page presents it */}
+            {subject && (
+              <div className="rounded-xl border border-amber-200/60 bg-amber-50/60 px-4 py-2.5">
+                <p className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-0.5">
+                  {lang === 'en' ? 'Subject' : '件名'}
+                </p>
+                <p className="text-base font-bold text-warmgray-800 break-words leading-snug">{subject}</p>
+              </div>
+            )}
 
             {isDetailLoading && <RingoLoader.Block label={t('loading')} />}
             {isDetailError && (
@@ -353,7 +372,7 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
                   <span className="text-base">💴</span>
                   <p className="section-title mb-0 text-teal-600">{t('approvals_settle_content')}</p>
                 </div>
-                <DetailFieldGrid schemaFields={viewApp.settlement_schema?.fields} data={viewApp.settlement_data} settlement dense />
+                <DetailFieldGrid schemaFields={viewApp.settlement_schema?.fields} data={viewApp.settlement_data} settlement />
               </div>
             )}
 
@@ -373,112 +392,254 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
                     schema={(viewApp as AppDetailData).schema_definition ?? undefined}
                   />
                 ) : (
-                  <DetailFieldGrid schemaFields={viewApp.schema_definition?.fields} data={viewApp.form_data} dense />
+                  <DetailFieldGrid schemaFields={viewApp.schema_definition?.fields} data={viewApp.form_data} />
                 )}
               </div>
             )}
           </div>
-        </div>
 
-        {/* Footer — action area */}
-        <div className="px-4 sm:px-7 py-4 sm:py-5 border-t border-white/30 bg-surface-50/40 shrink-0">
-          {activeAction ? (
-            <div className="space-y-3 animate-scale-in">
-              {/* Action header */}
-              <div className="flex items-center gap-2">
-                <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-bold text-sm ${cfg!.iconBg}`}>
-                  {cfg!.icon}
+          {/* Route rail — VERTICAL, on the right. A route reads as a sequence of people, which
+              is a list, not a row: vertical costs no horizontal scrolling, fits any number of
+              steps, and leaves room for each person's name in full. The horizontal banded view
+              is still one tap away for the whole picture. */}
+          {stageSteps.length > 0 && (
+            <div className="w-full lg:w-[248px] shrink-0 lg:min-h-0 lg:overflow-y-auto dropdown-scroll">
+              <div className="card !p-3">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <p className="section-title mb-0">{lang === 'en' ? 'Route' : '承認ルート'}</p>
+                  <button
+                    onClick={() => setShowRoute(true)}
+                    className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-ringo-500 hover:text-ringo-600 transition-colors"
+                  >
+                    {lang === 'en' ? 'View all' : 'すべて表示'}
+                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+                    </svg>
+                  </button>
                 </div>
-                <div>
-                  <p className="text-sm font-bold text-warmgray-800">{cfg!.title}</p>
-                  {isFinal && (
-                    <p className="text-xs text-emerald-600 font-medium">{t('approvals_final_hint')}</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Comment field */}
-              <div>
-                <label className="label-normal text-xs">
-                  {t('approvals_comment')}
-                  {cfg!.require
-                    ? <span className="text-ringo-500 ml-1">{t('required')}</span>
-                    : <span className="text-warmgray-400 ml-1 font-normal">{t('optional')}</span>
-                  }
-                </label>
-                <textarea
-                  className={`input resize-none text-sm ${cfg!.require && !comment.trim() ? 'border-amber-300/80 focus:ring-amber-400/50' : ''}`}
-                  rows={2}
-                  placeholder={activeAction === 'approve' ? t('approvals_approve_ph') : t('approvals_reason_ph')}
-                  value={comment}
-                  onChange={(e) => setComment(e.target.value)}
-                  autoFocus
-                />
-                {cfg!.require && !comment.trim() && (
-                  <p className="text-xs text-amber-600 mt-1 flex items-center gap-1">
-                    <span>⚠</span>{t('action_require_comment')}
-                  </p>
-                )}
-              </div>
-
-              {/* Submit / cancel */}
-              <div className="flex gap-2">
-                <button className="btn-ghost text-xs" onClick={() => { setActiveAction(null); setComment(''); }}>
-                  {t('approvals_back')}
-                </button>
-                <div className="flex-1" />
-                <button
-                  className={`${cfg!.btnClass} text-sm`}
-                  disabled={isMutating || !canSubmit}
-                  onClick={handleSubmit}
-                >
-                  {isMutating ? t('approvals_processing') : cfg!.title}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="flex items-center justify-between gap-2">
-              {/* 詳細 — opens the full application detail page (same as History) */}
-              <button
-                onClick={() => { onClose(); navigate(`/applications/${app.id}`); }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-ringo-50/80 hover:bg-ringo-100/80 text-ringo-500 hover:text-ringo-700 text-xs font-bold transition-all border border-ringo-200/60 shrink-0"
-              >
-                {lang === 'en' ? 'Details' : '詳細'}
-                <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-                </svg>
-              </button>
-              {/* Action buttons — right */}
-              <div className="flex items-center gap-1.5 shrink-0">
-                {/* Acknowledgment steps (精算管理 / 確認必須, action_type='CONFIRM')
-                    get 確認 only — no 差し戻し / 却下. This guard already covers them
-                    because buildChain stamps both phases as CONFIRM. */}
-                {!proxyMode && app.current_step_action !== 'CONFIRM' && (
-                  <>
-                    <button className="btn-outline text-xs sm:text-sm" onClick={() => { setActiveAction('return'); setComment(''); }} disabled={isMutating}>
-                      ↩ {t('btn_return')}
-                    </button>
-                    <button className="btn-danger text-xs sm:text-sm" onClick={() => { setActiveAction('reject'); setComment(''); }} disabled={isMutating}>
-                      ✕ {t('btn_reject')}
-                    </button>
-                  </>
-                )}
-                <button className="btn-primary text-xs sm:text-sm" onClick={() => { setActiveAction('approve'); setComment(''); }} disabled={isMutating}>
-                  {proxyMode
-                    ? `↔ ${lang === 'en' ? 'Proxy Approve' : '代理承認'}`
-                    : app.current_step_action === 'CONFIRM'
-                      ? `✓ ${lang === 'en' ? 'Confirm' : '確認する'}`
-                      : Number(app.current_step) === Number(app.total_steps)
-                        ? `✓ ${t('approvals_final_btn')}`
-                        : `✓ ${t('approvals_approve_btn')}`}
-                </button>
+                <RouteRail steps={stageSteps} currentStep={currentStepOrder} lang={lang} />
               </div>
             </div>
           )}
         </div>
+
+        {/* Whole-route view — the banded horizontal timeline, given the full width it needs. */}
+        {showRoute && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+            <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={() => setShowRoute(false)} />
+            <div className="relative glass rounded-3xl shadow-2xl w-full max-w-4xl p-6 space-y-4 animate-scale-in">
+              <div className="flex items-center justify-between gap-3">
+                <p className="section-title mb-0">{lang === 'en' ? 'Approval Route' : '承認ルート'}</p>
+                <button
+                  onClick={() => setShowRoute(false)}
+                  className="w-8 h-8 rounded-xl bg-surface-100/80 hover:bg-surface-200/80 flex items-center justify-center text-warmgray-400 hover:text-warmgray-800 transition-all"
+                >
+                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+              <div className="min-w-0">
+                <RouteTimeline
+                  steps={stageSteps}
+                  currentStep={currentStepOrder}
+                  accent={app.current_stage === 'SETTLEMENT' ? 'teal' : 'ringo'}
+                  autoCenter
+                  lang={lang}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Footer — action area */}
+        <div className="px-4 sm:px-7 py-4 sm:py-5 border-t border-white/30 bg-surface-50/40 shrink-0 space-y-3">
+          {/* Comment is ALWAYS visible, not revealed after choosing an action. An approver
+              usually knows what they want to write before they know which button they will
+              press, and hiding the field behind a choice made every 差し戻し two clicks before
+              you could even start typing. */}
+          <div>
+            <label className="label-normal text-xs">
+              {t('approvals_comment')}
+              {/* Only claim the comment is mandatory when the buttons that require it are
+                  actually on screen — a 確認 step has neither. */}
+              {!proxyMode && !isConfirmStep && (
+                <span className="text-warmgray-400 ml-1 font-normal">
+                  {lang === 'en'
+                    ? '(required for Return / Reject)'
+                    : '（差し戻し・却下の場合は必須）'}
+                </span>
+              )}
+            </label>
+            {/* One row to start, growing with the content up to a cap. A fixed 2-3 row box
+                spends height on emptiness in the common case (approve, no comment) and still
+                runs out for anyone writing a real 差し戻し reason. */}
+            <textarea
+              ref={commentRef}
+              className={'input resize-none text-sm !py-2 overflow-hidden ' + (blankWarn ? 'border-amber-400 focus:ring-amber-400/50' : '')}
+              rows={1}
+              placeholder={t('approvals_comment_ph')}
+              value={comment}
+              onChange={(e) => {
+                setComment(e.target.value);
+                if (e.target.value.trim()) setBlankWarn(false);
+                autoGrow(e.currentTarget);
+              }}
+            />
+            {blankWarn && (
+              <p className="text-xs text-amber-600 mt-1 flex items-center gap-1">
+                <span>⚠</span>{t('action_require_comment')}
+              </p>
+            )}
+            {isFinalStep && !isConfirmStep && (
+              <p className="text-xs text-emerald-600 font-medium mt-1">{t('approvals_final_hint')}</p>
+            )}
+          </div>
+
+          <div className="flex items-center justify-between gap-2">
+            {/* 詳細 — opens the full application detail page (same as History) */}
+            <button
+              onClick={() => { onClose(); navigate('/applications/' + app.id); }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-ringo-50/80 hover:bg-ringo-100/80 text-ringo-500 hover:text-ringo-700 text-xs font-bold transition-all border border-ringo-200/60 shrink-0"
+            >
+              {lang === 'en' ? 'Details' : '詳細'}
+              <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+              </svg>
+            </button>
+
+            {/* Order is 承認 → 差し戻し → 却下: the everyday action first, the irreversible one
+                last, so the destructive button is never where a thumb lands by habit.
+                Acknowledgment steps (精算管理 / 確認必須, action_type='CONFIRM') get 確認 only —
+                buildChain stamps both phases as CONFIRM, so this guard covers them. */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                className={(isConfirmStep ? 'btn-primary' : 'btn-success') + ' text-xs sm:text-sm'}
+                onClick={() => run('approve')}
+                disabled={isMutating}
+              >
+                {isMutating && activeAction === 'approve'
+                  ? t('approvals_processing')
+                  : proxyMode
+                    ? '↔ ' + (lang === 'en' ? 'Proxy Approve' : '代理承認')
+                    : isConfirmStep
+                      ? '✓ ' + (lang === 'en' ? 'Confirm' : '確認する')
+                      : isFinalStep
+                        ? '✓ ' + t('approvals_final_btn')
+                        : '✓ ' + t('approvals_approve_btn')}
+              </button>
+              {!proxyMode && !isConfirmStep && (
+                <>
+                  <button className="btn-mustard text-xs sm:text-sm" onClick={() => run('return')} disabled={isMutating}>
+                    ↩ {t('btn_return')}
+                  </button>
+                  <button className="btn-danger text-xs sm:text-sm" onClick={() => run('reject')} disabled={isMutating}>
+                    ✕ {t('btn_reject')}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
       </div>
     </div>,
     document.body,
+  );
+}
+
+
+/**
+ * Vertical route rail — the compact "who is in this route" list beside the application.
+ *
+ * Why a second renderer instead of reusing RouteTimeline: that component is horizontal by
+ * construction (bands laid out in a row, arrows between nodes, names truncated to fit a fixed
+ * node width). A sidebar has the opposite budget — narrow but tall — so a route reads better as
+ * a LIST: no horizontal scrolling, any number of steps fits, and each name has room in full.
+ * RouteTimeline still owns the whole-route view, where width is available.
+ *
+ * Phase bands are labelled only where the phase CHANGES, so a single-phase route carries no
+ * redundant heading.
+ */
+function RouteRail({ steps, currentStep, lang }: {
+  steps: Array<{
+    step_order: number; label?: string; approver_name?: string; status?: string;
+    approver_avatar?: string | null; action_type?: string | null;
+    slot_type?: string | null; stage?: string; acted_as?: string | null; actor_name?: string | null;
+  }>;
+  currentStep?: number;
+  lang: string;
+}) {
+  const PHASE_LABEL: Record<string, string> = {
+    RINGI:      lang === 'en' ? 'Ringi'      : '稟議',
+    SETTLEMENT: lang === 'en' ? 'Settlement' : '精算',
+    SETTLE_MGR: lang === 'en' ? 'Acct. mgmt' : '精算管理',
+    CONFIRM:    lang === 'en' ? 'Ack'        : '確認',
+  };
+  const phaseOf = (st: { slot_type?: string | null; stage?: string; action_type?: string | null }): string => {
+    const p = st.slot_type ?? st.stage;
+    if (p === 'SETTLE_MGR') return 'SETTLE_MGR';
+    if (p === 'CONFIRM' || st.action_type === 'CONFIRM') return 'CONFIRM';
+    return p === 'SETTLEMENT' ? 'SETTLEMENT' : 'RINGI';
+  };
+
+  return (
+    <ol className="space-y-0.5">
+      {steps.map((st, i) => {
+        const isCurrent  = st.step_order === currentStep;
+        const isDone     = st.status === 'APPROVED';
+        const isRejected = st.status === 'REJECTED' || st.status === 'RETURNED';
+        const name  = st.approver_name ?? st.label ?? '—';
+        const phase = phaseOf(st);
+        const newPhase = i === 0 || phaseOf(steps[i - 1]) !== phase;
+        return (
+          <li key={st.step_order}>
+            {newPhase && (
+              <p className="text-[9px] font-bold uppercase tracking-widest text-warmgray-400 mt-2 mb-1 first:mt-0">
+                {PHASE_LABEL[phase]}
+              </p>
+            )}
+            <div className={'flex items-center gap-2 rounded-lg px-1.5 py-1 ' + (isCurrent ? 'bg-ringo-50/70 ring-1 ring-ringo-200' : '')}>
+              {/* Connector + node. The line is drawn on the node itself so it never
+                  desynchronises from the row height. */}
+              <div className="relative flex flex-col items-center shrink-0">
+                {i > 0 && <span className="absolute -top-2 w-px h-2 bg-warmgray-200" />}
+                <UserAvatar
+                  name={name}
+                  avatarUrl={st.approver_avatar ?? undefined}
+                  size={7}
+                  ring={
+                    isCurrent ? 'ring-2 ring-ringo-500'
+                      : isRejected ? 'ring-2 ring-red-400'
+                        : isDone ? 'ring-2 ring-emerald-400/70'
+                          : 'ring-1 ring-white/70'
+                  }
+                  className={isDone ? 'opacity-75' : ''}
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className={'text-[11px] leading-tight truncate ' + (isCurrent ? 'font-bold text-ringo-700' : 'font-semibold text-warmgray-700')} title={name}>
+                  {name}
+                </p>
+                <p className="text-[9px] text-warmgray-400 truncate">
+                  {st.label}
+                  {st.action_type === 'CONFIRM' && ' ・' + (lang === 'en' ? 'ack only' : '確認のみ')}
+                </p>
+                {/* Who actually acted, when it was not the assigned approver. */}
+                {isOverride(st.acted_as) && (
+                  <span className="inline-block mt-0.5"><ActedAsPill actedAs={st.acted_as} lang={lang} /></span>
+                )}
+              </div>
+              <span className="shrink-0 text-[10px] w-3 text-center">
+                {isDone ? <span className="text-emerald-500">✓</span>
+                  : isRejected ? <span className="text-red-500">!</span>
+                    : isCurrent ? <span className="text-ringo-500">●</span>
+                      : <span className="text-warmgray-300">○</span>}
+              </span>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 

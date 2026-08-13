@@ -266,4 +266,70 @@ assert.deepEqual(
   assert.equal(s.get('SETTLEMENT')?.slotId, null, 'page_count 5 < 10 — settlement skipped');
 }
 
+// ══ dept_scope — ANDing a criterion with a department (migration 100) ═════════
+// The requirement this exists for: 「保健のSM未満と美容は、5以降不要」.
+// 保健情報部 = 'hoken', 美容決済部 = 'biyou', 総務部 = 'soumu'.
+// SM = 副部長 SUB_MANAGER, so 「SM未満」 = the ranks below it.
+{
+  const BELOW_SM = 'SUB_MANAGER_TSUKI,LEADER,SUB_LEADER,CHIEF,MEMBER';
+  const cut = { stop_at_slot_id: 'ringi_4', stop_slot_type: 'RINGI' as const, stop_sort_order: 5 };
+  const rules = [
+    // 保健のSM未満
+    rule({ condition_type: 'ROLE_IN', condition_value: BELOW_SM, dept_scope: 'hoken', ...cut }),
+    // 美容（役職不問）
+    rule({ condition_type: 'DEPT_IN', condition_value: 'biyou', ...cut }),
+  ];
+  const cutsAt4 = (dept: string | null, role: string | null) =>
+    resolvePhaseStops(rules, 0, dept, role).get('RINGI')?.slotId === 'ringi_4';
+
+  assert.equal(cutsAt4('hoken', 'MEMBER'), true, '保健の一般 → 承認4で打ち切り');
+  assert.equal(cutsAt4('hoken', 'GM'), false, '保健でもSM以上は全ルート');
+  assert.equal(cutsAt4('biyou', 'PRESIDENT'), true, '美容は役職を問わず打ち切り');
+  // The whole point of the column: the same rank elsewhere keeps its approvers.
+  assert.equal(cutsAt4('soumu', 'MEMBER'), false, '総務の一般は短縮されない');
+  // Fail closed, like every other branch in matchesCondition.
+  assert.equal(cutsAt4(null, 'MEMBER'), false, '部署不明の申請者は短縮されない');
+
+  // NULL / empty scope = every department, so rules written before 100 are untouched.
+  for (const scope of [null, '', '  ,  ']) {
+    assert.equal(
+      resolvePhaseStops(
+        [rule({ condition_type: 'ROLE_IN', condition_value: 'MEMBER', dept_scope: scope, ...cut })],
+        0, 'soumu', 'MEMBER',
+      ).size, 1, `dept_scope=${JSON.stringify(scope)} means unscoped`);
+  }
+}
+
+// ══ ALWAYS — an unconditional cut-off (出張伺いのGMどまり) ══════════════════════
+{
+  const cut = (slot: string, phase: 'RINGI' | 'SETTLEMENT', order: number) =>
+    ({ stop_at_slot_id: slot, stop_slot_type: phase, stop_sort_order: order });
+
+  // Fires for every applicant, whatever the amount, department or role — including an
+  // applicant whose record is incomplete, which every OTHER type deliberately refuses.
+  for (const [dept, role] of [['d1', 'MEMBER'], [null, null]] as Array<[string | null, string | null]>) {
+    const s = resolvePhaseStops(
+      [rule({ condition_type: 'ALWAYS', condition_value: '1', ...cut('ringi_2', 'RINGI', 2) })],
+      0, dept, role);
+    assert.equal(s.get('RINGI')?.slotId, 'ringi_2', `ALWAYS fires for dept=${dept} role=${role}`);
+  }
+
+  // Both phases, which is how 「GMどまり」 is expressed: GM holds 承認2 and 精算3.
+  const s = resolvePhaseStops([
+    rule({ condition_type: 'ALWAYS', condition_value: '1', ...cut('ringi_2', 'RINGI', 2) }),
+    rule({ condition_type: 'ALWAYS', condition_value: '1', ...cut('settle_3', 'SETTLEMENT', 10) }),
+  ], 0, null, null);
+  assert.equal(s.get('RINGI')?.slotId, 'ringi_2');
+  assert.equal(s.get('SETTLEMENT')?.slotId, 'settle_3');
+  assert.equal(s.has('SETTLE_MGR'), false, '精算管理 is untouched by a 精算 cut-off');
+
+  // A SCOPED ALWAYS is still gated by its department — the scope check runs first.
+  const scoped = [rule({
+    condition_type: 'ALWAYS', condition_value: '1', dept_scope: 'd1', ...cut('ringi_2', 'RINGI', 2),
+  })];
+  assert.equal(resolvePhaseStops(scoped, 0, 'd1', null).size, 1, 'in scope');
+  assert.equal(resolvePhaseStops(scoped, 0, 'd2', null).size, 0, 'out of scope');
+  assert.equal(resolvePhaseStops(scoped, 0, null, null).size, 0, 'unknown dept fails closed');
+}
+
 console.log('approvalChainService conditions: all checks passed');

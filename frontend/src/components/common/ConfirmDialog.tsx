@@ -7,6 +7,7 @@
 // or carry significant warning text (e.g. submit-application confirm in
 // History.tsx).
 
+import { createPortal } from 'react-dom';
 import { useScrollLock } from '../../hooks/useScrollLock';
 
 interface ConfirmDialogProps {
@@ -39,7 +40,10 @@ export default function ConfirmDialog({
 
   if (!isOpen) return null;
 
-  return (
+  // Portaled to body like the other overlays: when this is rendered from INSIDE a modal, an
+  // ancestor using backdrop-filter (.glass) becomes the containing block for `fixed`, which
+  // would trap the dialog inside that panel instead of covering the viewport.
+  return createPortal(
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={onCancel} />
       <div className="relative glass rounded-3xl shadow-2xl w-full max-w-sm p-7 space-y-5 animate-scale-in">
@@ -62,6 +66,7 @@ export default function ConfirmDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

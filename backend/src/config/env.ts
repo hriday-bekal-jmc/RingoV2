@@ -58,6 +58,10 @@ const schema = z.object({
   GDRIVE_FOLDER_TRANSPORTATION: z.string().optional(), // transport tickets / IC records
   GDRIVE_FOLDER_CONTRACTS:      z.string().optional(), // contracts / Word / Excel
   GDRIVE_FOLDER_OTHER:          z.string().optional(), // anything else
+  // The weekly orphan sweep only ever considers files the app itself tagged (appProperties
+  // ringo=1). It still defaults to REPORT-ONLY: the folders are a company shared drive, so a
+  // sweep that deletes must be turned on deliberately, after reading one report.
+  DRIVE_AUDIT_APPLY:            z.string().optional(), // 'true' = actually trash the orphans
 
   // ── Gemini AI (OCR / auto-fill) ──
   GEMINI_API_KEY: z.string().optional(),
@@ -94,6 +98,14 @@ const schema = z.object({
   ARCHIVE_ENABLED:    z.string().optional(),                                  // 'true' to enable
   ARCHIVE_CRON:       z.string().default('0 3 * * *'),                        // default 03:00 daily
   ARCHIVE_AFTER_DAYS: z.coerce.number().int().positive().default(365),        // 1 year
+
+  // Cancelled-application purge. A withdrawn application keeps its row (so admin can see it and
+  // the 申請番号 is never reused), but not forever — after CANCEL_PURGE_AFTER_DAYS it is deleted
+  // and only the audit entry remains. OFF unless explicitly enabled: a destructive scheduled job
+  // must be opted into, never inherited from a default.
+  CANCEL_PURGE_ENABLED:    z.string().optional(),                             // 'true' to enable
+  CANCEL_PURGE_CRON:       z.string().default('30 3 * * *'),                  // 03:30, after archive
+  CANCEL_PURGE_AFTER_DAYS: z.coerce.number().int().positive().default(30),
 
   // ── Misc ──
   SUPER_ADMIN_EMAIL: z.string().email().optional(),
