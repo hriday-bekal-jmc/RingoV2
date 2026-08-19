@@ -27,6 +27,7 @@ import CanvasField from './CanvasField';
 import PropertiesPanel from './PropertiesPanel';
 import DynamicForm from '../../forms/DynamicForm';
 import { catalogFor, fieldGlyph } from './fieldCatalog';
+import { tableViewMode, type TableViewMode } from '../../forms/detailView';
 import {
   DEFAULT_REPEAT_MAX_ROWS, mirrorFields, genCode,
   type FormField, type TemplateDetail, type Department,
@@ -136,6 +137,10 @@ export default function FormBuilderV2({
   // 申請番号 and permanently broke submission for the second one. Must be chosen.
   const [appNumberPrefix, setAppNumberPrefix] = useState('');
   const [appNumberDigits, setAppNumberDigits] = useState(6);
+  /* 表示形式 — whether the detail/approval screens offer the 表形式 switch for this form, and
+     which view they open in. Lives in schema_definition.view (beside "fields") so it is
+     version-locked with the schema: an application keeps the layout it was submitted under. */
+  const [tableView, setTableView] = useState<TableViewMode>('off');
   const [fields, setFields]                   = useState<FormField[]>([]);
   const [settleFields, setSettleFields]       = useState<FormField[]>([]);
   const [idsRingi, setIdsRingi]               = useState<string[]>([]);
@@ -176,6 +181,7 @@ export default function FormBuilderV2({
     setAppNumberPrefix(detail.template.app_number_prefix ?? '');
     setAppNumberDigits(detail.template.app_number_digits ?? 6);
     setAllowedDepts(detail.allowed_dept_ids ?? []);
+    setTableView(tableViewMode(activeVersion?.schema_definition));
     const rfields = activeVersion?.schema_definition?.fields ?? [];
     const sfields = activeVersion?.settlement_schema?.fields ?? [];
     setFields(rfields);
@@ -534,7 +540,12 @@ export default function FormBuilderV2({
       description_en: descEn || null,
       app_number_prefix: appNumberPrefix.trim().toUpperCase(),
       app_number_digits: appNumberDigits,
-      schema_definition: (hasRingi || isCustomRenderer) ? { fields: mirrorFields(fields) } : { fields: mirrorFields(settleFields) },
+      schema_definition: {
+        ...((hasRingi || isCustomRenderer) ? { fields: mirrorFields(fields) } : { fields: mirrorFields(settleFields) }),
+        // Carried explicitly: this payload is rebuilt from scratch, so a key that is not named
+        // here is deleted on save. That is how a schema-level setting silently disappears.
+        ...(tableView === 'off' ? {} : { view: { table: tableView } }),
+      },
       settlement_schema: hasSettlement ? { fields: mirrorFields(settleFields) } : null,
       notes: notes || 'Initial version',
     })).data,
@@ -549,7 +560,12 @@ export default function FormBuilderV2({
 
   const saveVersion = useMutation({
     mutationFn: async () => (await apiClient.post(`/admin/form-templates/${templateId}/versions`, {
-      schema_definition: (hasRingi || isCustomRenderer) ? { fields: mirrorFields(fields) } : { fields: mirrorFields(settleFields) },
+      schema_definition: {
+        ...((hasRingi || isCustomRenderer) ? { fields: mirrorFields(fields) } : { fields: mirrorFields(settleFields) }),
+        // Carried explicitly: this payload is rebuilt from scratch, so a key that is not named
+        // here is deleted on save. That is how a schema-level setting silently disappears.
+        ...(tableView === 'off' ? {} : { view: { table: tableView } }),
+      },
       settlement_schema: hasSettlement ? { fields: mirrorFields(settleFields) } : null,
       notes,
     })).data,
@@ -733,7 +749,8 @@ export default function FormBuilderV2({
               <FormSettingsPanel
                 {...{ lang, isNew, patternId, setPatternId, titleJa, setTitleJa, icon, setIcon,
                   iconTone, setIconTone, descJa, setDescJa, appNumberPrefix, setAppNumberPrefix,
-                  appNumberDigits, setAppNumberDigits, departments, allowedDepts, setAllowedDepts }}
+                  appNumberDigits, setAppNumberDigits, departments, allowedDepts, setAllowedDepts,
+                  tableView, setTableView }}
               />
             </div>
           ) : (
@@ -968,11 +985,12 @@ function FormSettingsPanel(props: {
   appNumberPrefix: string; setAppNumberPrefix: (s: string) => void;
   appNumberDigits: number; setAppNumberDigits: (n: number) => void;
   departments?: Department[]; allowedDepts: string[]; setAllowedDepts: (a: string[]) => void;
+  tableView: TableViewMode; setTableView: (v: TableViewMode) => void;
 }) {
   const {
     lang, isNew, patternId, setPatternId, titleJa, setTitleJa, icon, setIcon, iconTone, setIconTone,
     descJa, setDescJa, appNumberPrefix, setAppNumberPrefix, appNumberDigits, setAppNumberDigits,
-    departments, allowedDepts, setAllowedDepts,
+    departments, allowedDepts, setAllowedDepts, tableView, setTableView,
   } = props;
 
   // Inclusion model with "checked = visible". Empty allowedDepts means "all".
@@ -1014,6 +1032,28 @@ function FormSettingsPanel(props: {
         <label className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400">{lang === 'en' ? 'Icon' : 'アイコン'}</label>
         <div className="mt-1">
           <IconPicker icon={icon} tone={iconTone} onChange={(i, t) => { setIcon(i); setIconTone(t); }} />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400">
+            {lang === 'en' ? 'Detail screen layout' : '詳細画面の見せ方'}
+          </label>
+          <select
+            value={tableView}
+            onChange={(e) => setTableView(e.target.value as TableViewMode)}
+            className="input mt-1"
+          >
+            <option value="off">{lang === 'en' ? 'Normal only' : '通常表示のみ'}</option>
+            <option value="optional">{lang === 'en' ? 'Both — opens in normal' : '通常表示と表形式（最初は通常表示）'}</option>
+            <option value="default">{lang === 'en' ? 'Both — opens in table' : '通常表示と表形式（最初は表形式）'}</option>
+          </select>
+          <p className="text-[10px] text-warmgray-400 mt-1 leading-relaxed">
+            {lang === 'en'
+              ? 'Choosing "Both" puts a small switch on the detail and approval screens so the reader can flip between them; their choice is remembered for this form. Worth it when the same labels repeat with different values (row tables); otherwise leave it on Normal only.'
+              : '「両方」を選ぶと、詳細画面・承認画面に小さな切替ボタンが出て、閲覧者が自由に切り替えられます（選んだ表示はこのフォームごとに記憶されます）。同じ項目名が値ちがいで繰り返される申請（明細行など）に向いています。それ以外は「通常表示のみ」で構いません。'}
+          </p>
         </div>
       </div>
 

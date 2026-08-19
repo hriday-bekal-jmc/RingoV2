@@ -7,7 +7,9 @@ import { useScrollEnd } from '../hooks/useScrollEnd';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
+import TopScrollbar from '../components/common/TopScrollbar';
 import ConfirmDialog from '../components/common/ConfirmDialog';
+import CancelApplicationDialog, { canCancel } from '../components/applications/CancelApplicationDialog';
 import { useLang } from '../context/LanguageContext';
 import { templateLabel } from '../config/templateLabels';
 import RingoLoader from '../components/common/RingoLoader';
@@ -58,52 +60,6 @@ function fmtShortDate(iso: string | null | undefined, dateLocale: string): strin
   return new Date(iso).toLocaleDateString(dateLocale, { month: 'numeric', day: 'numeric' });
 }
 
-// Synced horizontal scrollbar that sits ABOVE the table (sticky to the top of
-// the scroll area) instead of at the bottom of a very long list. It only shows
-// when the table actually overflows horizontally (e.g. sidebar open), and mirrors
-// scroll position with the table body both ways. Styled via .ringo-scroll.
-function TopScrollbar({ targetRef }: { targetRef: React.RefObject<HTMLDivElement | null> }) {
-  const barRef = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
-  const [overflowing, setOverflowing] = useState(false);
-  const lock = useRef(false);
-
-  useEffect(() => {
-    const target = targetRef.current;
-    if (!target) return;
-    const measure = () => {
-      setWidth(target.scrollWidth);
-      setOverflowing(target.scrollWidth > target.clientWidth + 1);
-    };
-    measure();
-    const ro = new ResizeObserver(measure);
-    ro.observe(target);
-    const onTarget = () => {
-      if (lock.current || !barRef.current) return;
-      lock.current = true; barRef.current.scrollLeft = target.scrollLeft; lock.current = false;
-    };
-    target.addEventListener('scroll', onTarget, { passive: true });
-    return () => { ro.disconnect(); target.removeEventListener('scroll', onTarget); };
-  }, [targetRef]);
-
-  const onBar = () => {
-    const target = targetRef.current, bar = barRef.current;
-    if (!target || !bar || lock.current) return;
-    lock.current = true; target.scrollLeft = bar.scrollLeft; lock.current = false;
-  };
-
-  return (
-    <div
-      ref={barRef}
-      onScroll={onBar}
-      aria-hidden
-      className="ringo-scroll sticky top-0 z-20 overflow-x-auto overflow-y-hidden overscroll-x-contain transition-[height] duration-150"
-      style={{ height: overflowing ? 14 : 0 }}
-    >
-      <div style={{ width, height: 1 }} />
-    </div>
-  );
-}
 
 // Shared column template — header and every row use the exact same grid so
 // values line up vertically like a spreadsheet. Each phase date is its own
@@ -115,10 +71,6 @@ const GRID_COLS = 'grid-cols-[96px_150px_minmax(120px,1fr)_88px_64px_92px_80px_6
 // Per-row overflow menu (copy / edit / delete). Portal-rendered at the button's
 // screen rect so it's never clipped by the table's overflow-x container, and
 // closes on outside click / scroll / resize. Renders nothing when empty.
-/** Submitted but not finished — the window in which an applicant may withdraw. */
-const CANCELLABLE = new Set(['PENDING_APPROVAL', 'RETURNED', 'APPROVED', 'PENDING_SETTLEMENT', 'SETTLEMENT_APPROVED']);
-const canCancel = (status: string): boolean => CANCELLABLE.has(status);
-
 interface RowMenuItem { label: string; onClick: () => void; danger?: boolean }
 function RowActionsMenu({ items }: { items: RowMenuItem[] }) {
   const [open, setOpen] = useState(false);
@@ -392,21 +344,6 @@ export default function History() {
     onError: () => showToast(t('toast_delete_error'), 'error'),
   });
 
-  // 申請取り消し — a state transition, not a delete: the row and its 申請番号 survive, it just
-  // leaves every list (see POST /applications/:id/cancel). No reason field; the applicant is
-  // withdrawing their own request, so the confirmation is the friction.
-  const cancelApp = useMutation({
-    mutationFn: async (id: string) => (await apiClient.post(`/applications/${id}/cancel`, {})).data,
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['myApplications'] });
-      showToast(lang === 'en' ? 'Application cancelled' : '申請を取り消しました');
-    },
-    onError: (e: any) => showToast(
-      e?.response?.data?.error ?? (lang === 'en' ? 'Cancel failed' : '取り消しに失敗しました'),
-      'error',
-    ),
-  });
-
   const submitDraft = useMutation({
     mutationFn: async (id: string) => (await apiClient.post(`/applications/${id}/submit`, {})).data,
     onSuccess: () => {
@@ -430,19 +367,11 @@ export default function History() {
         const sName = templateLabel(confirmSubmit?.template_code, lang, confirmSubmit?.template_name ?? '', confirmSubmit?.template_title_en);
         return (
           <>
-            <ConfirmDialog
+            <CancelApplicationDialog
+              applicationId={confirmCancel?.id ?? null}
               isOpen={!!confirmCancel}
-              title={lang === 'en' ? 'Cancel application' : '申請の取り消し'}
-              message={lang === 'en'
-                /* Says exactly what happens, including the part a user cannot see coming:
-                   kept a month for admin, then permanently deleted. */
-                ? 'Cancel this application? It leaves the approvers\u2019 queues and your active list, and moves to Archived where you can still open it for 30 days. After that it is permanently deleted \u2014 only an audit record remains. This cannot be undone; use "Copy as new" to start again.'
-                : 'この申請を取り消しますか。承認者の承認待ちから外れ、一覧からも外れて「アーカイブ」に移動します（30日間はアーカイブから確認できます）。30日後に完全に削除され、監査ログの記録のみが残ります。取り消した申請は元に戻せません（再申請は「コピーして作成」から）。'}
-              confirmLabel={lang === 'en' ? 'Cancel application' : '取り消す'}
-              confirmClass="btn-danger"
-              cancelLabel={lang === 'en' ? 'Keep it' : 'やめる'}
-              onConfirm={() => { if (confirmCancel) { cancelApp.mutate(confirmCancel.id); setConfirmCancel(null); } }}
-              onCancel={() => setConfirmCancel(null)}
+              onClose={() => setConfirmCancel(null)}
+              showToast={showToast}
             />
             <ConfirmDialog
               isOpen={!!confirmDelete}

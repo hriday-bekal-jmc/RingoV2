@@ -65,6 +65,16 @@ CREATE TEMP TABLE _color_print_schema AS SELECT '{
       "validation": { "min": 1 }
     },
     {
+      "name":       "copies",
+      "label":      "部数",
+      "label_en":   "Copies",
+      "type":       "number",
+      "required":   true,
+      "unit":       "部",
+      "col_span":   "third",
+      "validation": { "min": 1 }
+    },
+    {
       "name":        "purpose",
       "label":       "用途",
       "label_en":    "Purpose",

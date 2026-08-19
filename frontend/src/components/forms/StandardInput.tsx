@@ -19,6 +19,24 @@ import FileThumb from '../common/FileThumb';
 import { TRANSPORT_MODE_OPTIONS } from './TransportationForm';
 import { evalFormula, formulaDeps } from '../../utils/formulaEval';
 import { fieldColSpanClass } from './fieldLayout';
+import { conditionMet } from './fieldVisibility';
+
+/** Types that draw layout, never data — they hold no value and must not be stored. */
+const LAYOUT_TYPES = new Set(['header', 'spacer']);
+
+/**
+ * The children a repeat-group ROW should show.
+ *
+ * Same rule the read views and the server use — the server already validates a row against its
+ * own values (formValidation.conditionMatches reads localData first), so a required child hidden
+ * by an unmet condition never blocks submit. Only the rendering was missing it.
+ */
+function rowVisibleChildren<T>(children: T[], row: Record<string, unknown>): T[] {
+  return children.filter((c) => {
+    const cond = (c as { conditional_on?: unknown }).conditional_on;
+    return !cond || conditionMet(cond, row);
+  });
+}
 import { useLang } from '../../context/LanguageContext';
 
 // File URLs are same-origin (vite proxy /api in dev, reverse proxy in prod)
@@ -117,7 +135,7 @@ function isMeaningfulValue(value: unknown): boolean {
 }
 
 function rowHasValue(row: RepeatRow, fields: FormField[]): boolean {
-  return fields.some((f) => f.type !== 'header' && isMeaningfulValue(row[f.name]));
+  return fields.some((f) => !LAYOUT_TYPES.has(f.type) && isMeaningfulValue(row[f.name]));
 }
 
 function cleanRepeatRows(rows: RepeatRow[], fields: FormField[]): RepeatRow[] {
@@ -126,7 +144,7 @@ function cleanRepeatRows(rows: RepeatRow[], fields: FormField[]): RepeatRow[] {
     .map((row) => {
       const clean: RepeatRow = {};
       fields.forEach((f) => {
-        if (f.type !== 'header' && !isEmptyValue(row[f.name])) clean[f.name] = row[f.name];
+        if (!LAYOUT_TYPES.has(f.type) && !isEmptyValue(row[f.name])) clean[f.name] = row[f.name];
       });
       return clean;
     });
@@ -1179,7 +1197,7 @@ function RepeatGroupInput({
 }) {
   const { lang } = useLang();
   const childFields = useMemo(
-    () => (field.fields ?? []).filter((f) => f.type !== 'header'),
+    () => (field.fields ?? []).filter((f) => !LAYOUT_TYPES.has(f.type)),
     [field.fields],
   );
   const minRows = Math.max(0, Number(field.min_rows ?? ((field.required && !isDraft) ? 1 : 0)) || 0);
@@ -1302,7 +1320,11 @@ function RepeatGroupInput({
               </button>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-12 gap-x-4 gap-y-3">
-              {childFields.map((child) => (
+              {/* Conditions inside a repeat group are evaluated against THIS ROW. DynamicForm's
+                  conditional machinery only watches top-level fields, so a child's conditional_on
+                  was never consulted here and 代休取得予定日 showed on every row regardless of
+                  代休 — the row is the only place its own 代休 value exists. */}
+              {rowVisibleChildren(childFields, row).map((child) => (
                 <div
                   key={child.name}
                   className={`min-w-0 ${fieldColSpanClass(child)}`}
@@ -1383,7 +1405,7 @@ function NestedRepeatGroupInput({
                 <button type="button" onClick={() => removeRow(ri)} className="text-red-400 hover:text-red-600 text-xs">×</button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {childFields.map((cf) => (
+                {rowVisibleChildren(childFields, row).map((cf) => (
                   <RepeatCell
                     key={cf.name}
                     groupName={`${parentGroupName}_${parentRowIndex}_${field.name}`}

@@ -361,7 +361,12 @@ export default function DynamicForm({
   // Render a single leaf field (used at top level and inside group boxes).
   const renderLeaf = (field: FormField) => (
     <div key={field.name} className={fieldColSpanClass(field)}>
-      {field.type === 'header' ? (
+      {/* spacer — holds empty columns so the next field starts where the designer wants it.
+          A 12-column grid reflows greedily: 3+3+4 leaves 2 columns, the next 3-wide field
+          cannot fit and drops to its own line, and the form reads as a staircase. A spacer
+          makes that gap deliberate instead of emergent. It carries no value, no label and no
+          validation — it is layout, expressed as data like everything else in a form here. */}
+      {field.type === 'spacer' ? null : field.type === 'header' ? (
         <div className="flex items-center gap-3 py-1">
           <div className="flex flex-col gap-0.5 min-w-0">
             <span className="text-sm font-bold text-warmgray-700 leading-tight">{field.label}</span>

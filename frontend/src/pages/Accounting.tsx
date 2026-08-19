@@ -647,6 +647,9 @@ export default function Accounting() {
     PENDING_SETTLEMENT: t('status_pending_settle'),
     SETTLEMENT_APPROVED: t('status_settle_approved'),
     COMPLETED: t('status_completed'),
+    // Without these the `?? s.app_status` fallback prints the raw enum.
+    CANCELLED: t('status_cancelled'),
+    REJECTED:  t('status_rejected'),
   };
 
   const fmt = (n: number | null | undefined) =>

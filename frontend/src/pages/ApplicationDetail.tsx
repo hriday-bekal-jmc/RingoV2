@@ -10,6 +10,7 @@ import TransportationForm from '../components/forms/TransportationForm';
 import TransportationDetail from '../components/forms/TransportationDetail';
 import type { TransportFormData } from '../components/forms/TransportationForm';
 import Toast, { useToast } from '../components/common/Toast';
+import CancelApplicationDialog, { canCancel } from '../components/applications/CancelApplicationDialog';
 import { useLang } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { flattenFieldGroups } from '../components/forms/fieldLayout';
@@ -18,6 +19,8 @@ import CustomSelect from '../components/forms/CustomSelect';
 import RouteTimeline from '../components/common/RouteTimeline';
 import { ActedForBox } from '../components/common/ActedAs';
 import DetailFieldGrid from '../components/forms/DetailFieldGrid';
+import ViewModeToggle, { useDetailViewMode } from '../components/forms/ViewModeToggle';
+import type { DetailViewMode } from '../components/forms/detailView';
 import CollapsibleComment from '../components/common/CollapsibleComment';
 import UserAvatar from '../components/common/UserAvatar';
 
@@ -105,17 +108,17 @@ function extractSubject(app: ApplicationDetail): string | null {
 }
 
 // ── View Mode: 申請データを綺麗に表示するコンポーネント ──
-function FormDataViewer({ app }: { app: ApplicationDetail }) {
-  return <DetailFieldGrid schemaFields={app.schema_definition?.fields} data={app.form_data} />;
+function FormDataViewer({ app, view }: { app: ApplicationDetail; view: DetailViewMode }) {
+  return <DetailFieldGrid schemaFields={app.schema_definition?.fields} data={app.form_data} view={view} />;
 }
 
 // ── Settlement Data Viewer ─────────────────────────────────────────────────────
-function SettlementDataViewer({ app, t }: { app: ApplicationDetail; t: (k: any) => string }) {
+function SettlementDataViewer({ app, t, view }: { app: ApplicationDetail; t: (k: any) => string; view: DetailViewMode }) {
   const { lang } = useLang();
 
   return (
     <div className="space-y-4">
-      <DetailFieldGrid schemaFields={app.settlement_schema?.fields} data={app.settlement_data} settlement />
+      <DetailFieldGrid schemaFields={app.settlement_schema?.fields} data={app.settlement_data} settlement view={view} />
 
       {/* Amount adjustment notice — accounting corrected the final total */}
       {app.adjusted_amount != null && (
@@ -524,6 +527,15 @@ export default function ApplicationDetail() {
   );
   const isConfirmStep = myPendingStep?.action_type === 'CONFIRM';
   const { toast: approvalToast, show: showToast, dismiss: dismissApprovalToast } = useToast();
+  // Declared with the other hooks: the CANCELLED-redaction guard below returns early, and a
+  // hook after it would run in a different order between renders.
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  /* 表示形式 — admin enables it per form, the reader flips it here, the choice sticks per form.
+     Resolved once and passed to both viewers so 申請内容 and 精算内容 never disagree.
+     Keyed on template_name, not template_code, because the approvals endpoint returns only the
+     name — and the preference is only worth having if it is the SAME key on both screens. */
+  const { mode: viewMode, setMode: setViewMode, available: tableViewAvailable } =
+    useDetailViewMode(app?.schema_definition, app?.template_name);
 
   const invalidateApp = () => queryClient.invalidateQueries({ queryKey: ['application', id] });
 
@@ -922,6 +934,14 @@ export default function ApplicationDetail() {
   return (
     <Layout title={t('title_history')}>
       {approvalToast && <Toast {...approvalToast} onDismiss={dismissApprovalToast} />}
+      {/* Stays on this page after confirming: the record is still readable by its applicant,
+          and re-rendering it with the 取り消し banner IS the confirmation that it worked. */}
+      <CancelApplicationDialog
+        applicationId={app.id}
+        isOpen={confirmCancel}
+        onClose={() => setConfirmCancel(false)}
+        showToast={showToast}
+      />
       <button
         onClick={() => navigate(-1)}
         className="md:hidden flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
@@ -1002,6 +1022,29 @@ export default function ApplicationDetail() {
                   >
                     {app.template_name}
                   </span>
+                  {/* 申請取り消し — the applicant's own withdraw, offered HERE as well as in the
+                      History row menu so it can be decided after reading the request rather than
+                      from a table row. Owner only (the server enforces it too), and only while the
+                      request is still in flight: a COMPLETED one is finished work, and for a
+                      settlement form it has already been paid.
+
+                      Icon only, and last: it is a rare, irreversible action, so it should not sit
+                      in the run of everyday buttons competing with コピーして作成 for attention.
+                      The label lives in the tooltip and in aria-label, so the meaning survives for
+                      a screen reader and on hover. The confirmation dialog carries the full
+                      explanation, which is where it actually needs to be read. */}
+                  {isOwner && canCancel(app.status) && (
+                    <button
+                      onClick={() => setConfirmCancel(true)}
+                      title={lang === 'en' ? 'Cancel this application' : 'この申請を取り消す'}
+                      aria-label={lang === 'en' ? 'Cancel this application' : 'この申請を取り消す'}
+                      className="shrink-0 p-1.5 rounded-lg text-warmgray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                    >
+                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                        <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
+                      </svg>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1024,7 +1067,14 @@ export default function ApplicationDetail() {
             </div>
 
             <div>
-              <p className="section-title mb-4">{t('detail_content')}</p>
+              <div className="flex items-center justify-between gap-2 mb-4">
+                <p className="section-title mb-0">{t('detail_content')}</p>
+                {/* Custom-rendered forms (transportation) own their whole layout, so the switch
+                    would promise something it cannot deliver — not offered there. */}
+                {tableViewAvailable && app.component_type !== 'transportation' && (
+                  <ViewModeToggle mode={viewMode} onChange={setViewMode} />
+                )}
+              </div>
               {app.component_type === 'transportation' ? (
                 <TransportationDetail
                   formData={app.form_data}
@@ -1032,7 +1082,7 @@ export default function ApplicationDetail() {
                   schema={app.schema_definition ?? undefined}
                 />
               ) : (
-                <FormDataViewer app={app} />
+                <FormDataViewer app={app} view={viewMode} />
               )}
             </div>
           </div>
@@ -1066,7 +1116,13 @@ export default function ApplicationDetail() {
                     <button
                       onClick={handleApprovalSubmit}
                       disabled={isMutating || ((approvalAction === 'return' || approvalAction === 'reject') && !approvalComment.trim())}
-                      className={`btn text-white text-sm ${approvalAction === 'approve' ? 'bg-emerald-600 hover:bg-emerald-700' : approvalAction === 'return' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-red-600 hover:bg-red-700'} disabled:opacity-50`}
+                      /* isConfirmStep splits the 'approve' action: 承認 is green, 確認 is amber.
+                         Without it a 確認 flow opened amber and submitted green. */
+                      className={`btn text-white text-sm ${
+                        approvalAction === 'approve'
+                          ? (isConfirmStep ? 'bg-amber-500 hover:bg-amber-600' : 'bg-emerald-600 hover:bg-emerald-700')
+                          : approvalAction === 'return' ? 'bg-mustard-500 hover:bg-mustard-600'
+                          : 'bg-red-600 hover:bg-red-700'} disabled:opacity-50`}
                     >
                       {isMutating ? '…'
                         : approvalAction === 'approve' ? (isConfirmStep ? (lang === 'en' ? '✓ Confirm' : '✓ 確認する') : (lang === 'en' ? '✓ Approve' : '✓ 承認'))
@@ -1081,11 +1137,11 @@ export default function ApplicationDetail() {
                    so offer 確認する alone instead of buttons that always error. */
                 <div className="flex flex-wrap gap-2">
                   {isConfirmStep ? (
-                    <button onClick={() => setApprovalAction('approve')} className="btn bg-amber-500 text-white hover:bg-amber-600 text-sm">✓ {lang === 'en' ? 'Confirm' : '確認する'}</button>
+                    <button onClick={() => setApprovalAction('approve')} className="btn-confirm text-sm">✓ {lang === 'en' ? 'Confirm' : '確認する'}</button>
                   ) : (
                     <>
                       <button onClick={() => setApprovalAction('approve')} className="btn bg-emerald-600 text-white hover:bg-emerald-700 text-sm">✓ {lang === 'en' ? 'Approve' : '承認'}</button>
-                      <button onClick={() => setApprovalAction('return')}  className="btn bg-amber-500  text-white hover:bg-amber-600  text-sm">↩ {lang === 'en' ? 'Return' : '差し戻し'}</button>
+                      <button onClick={() => setApprovalAction('return')}  className="btn-mustard text-sm">↩ {lang === 'en' ? 'Return' : '差し戻し'}</button>
                       <button onClick={() => setApprovalAction('reject')}  className="btn bg-red-600    text-white hover:bg-red-700    text-sm">✕ {lang === 'en' ? 'Reject' : '却下'}</button>
                     </>
                   )}
@@ -1101,7 +1157,7 @@ export default function ApplicationDetail() {
                 <span className="w-5 h-5 rounded-full bg-teal-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">💴</span>
                 <p className="text-sm font-bold text-teal-800 uppercase tracking-widest">{t('detail_settle_data_title')}</p>
               </div>
-              <SettlementDataViewer app={app} t={t} />
+              <SettlementDataViewer app={app} t={t} view={viewMode} />
             </div>
           )}
         </div>

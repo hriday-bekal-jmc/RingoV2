@@ -64,6 +64,9 @@ export const FIELD_CATALOG: CatalogEntry[] = [
     desc_ja: 'セクションの区切り線', desc_en: 'Section divider title', category: 'layout' },
   { type: 'field_group', icon: '▢', label_ja: 'グループ', label_en: 'Field group',
     desc_ja: '複数項目を枠で囲む', desc_en: 'Box around several fields', category: 'layout' },
+  { type: 'spacer', icon: '⬚', label_ja: '空白', label_en: 'Spacer',
+    desc_ja: '幅を空けて次の項目を揃える', desc_en: 'Blank space to align the next field',
+    category: 'layout' },
 ];
 
 const CATALOG_BY_TYPE: Record<string, CatalogEntry> = Object.fromEntries(

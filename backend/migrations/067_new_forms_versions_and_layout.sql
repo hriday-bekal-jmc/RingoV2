@@ -1,5 +1,34 @@
 -- Migration 067: Create missing versions for forms 059-066 + improve layouts
 --
+-- REVISED (通勤変更届): 経路①②③ were nine flat fields per side, a hard cap of three routes and
+-- eighteen field names to keep in step. Each side is now ONE repeat_group — add as many routes
+-- as the commute actually has, and the 3ヶ月定期代 column sums into the total via sum_target
+-- instead of a formula that had to name every row. The row table also renders it as a table in
+-- 表形式 for free, which nine flat fields never could.
+--
+-- REVISED (通勤変更届): 交通費変更申請書 is entered as a FORMAT, not attached as a file
+-- (「添付ではなくフォーマットで入力する。（計算もする）」). The 申請書 file field is gone; in its
+-- place are 変更内容 (変更月度 / 所定労働日数 / 変更前・変更後の日数) and the two route blocks
+-- 変更前・変更後, each holding 経路①②③ × (交通機関 / 区間 / 3ヶ月定期代).
+--
+-- The three totals are CALCULATED, never typed:
+--   *_total_3m  = 経路①+②+③ の3ヶ月定期代
+--   *_monthly   = Math.floor(*_total_3m / 3)   e.g. ¥35,980 -> ¥11,993 (matches the spec sheet)
+--   days_after  = Math.max(所定労働日数 - 変更前の日数, 0)
+-- Formula fields are recomputed server-side in applyComputedFormData, so the client value is
+-- never trusted. ORDER IS LOAD-BEARING: that pass runs once in schema order, so *_total_3m must
+-- precede *_monthly, which reads it.
+--
+-- 定期領収 stays a file — it is a receipt, not something to retype.
+--
+-- REVISED (休暇申請): 件名 fixed to 「休暇申請」 via hidden + default_value, and 項目 renamed to
+-- 休暇区分 with BD特別休暇 added. Option ORDER now matches the spec sheet
+-- (有休 / ドロン休暇 / BD特別休暇 / 代休 / 特別休暇); the four existing `value` codes are unchanged,
+-- so answers already stored keep resolving to the same label.
+--
+-- Re-runnable: the LEAVE_REQUEST block is an UPDATE that also syncs the active version.
+-- `npm run migrate` SKIPS 067 (already in schema_migrations) — paste this file into psql.
+--
 -- Every template needs a form_template_versions record for the builder to work.
 -- Migrations 059-066 inserted form_templates but no versions — this patches all of them.
 -- Complex forms (leave request, commute change, onboarding) get field_group layouts.
@@ -46,15 +75,16 @@ UPDATE form_templates SET schema_definition = '{
     {
       "name": "subject", "label": "件名", "label_en": "Subject",
       "type": "text", "required": true,
-      "placeholder": "例）有休取得申請 2026年7月1日", "show_in_row": true
+      "default_value": "休暇申請", "show_in_row": true, "row_role": "subject"
     },
     {
-      "name": "leave_type", "label": "項目", "label_en": "Leave Type",
+      "name": "leave_type", "label": "休暇区分", "label_en": "Leave Type",
       "type": "select", "required": true, "col_span": "third",
       "options": [
         { "value": "paid",        "label_ja": "有休",       "label_en": "Paid Leave" },
-        { "value": "compensatory","label_ja": "代休",       "label_en": "Compensatory Leave" },
         { "value": "doron",       "label_ja": "ドロン休暇", "label_en": "Doron Leave" },
+        { "value": "bd_special",  "label_ja": "BD特別休暇", "label_en": "Birthday Special Leave" },
+        { "value": "compensatory","label_ja": "代休",       "label_en": "Compensatory Leave" },
         { "value": "special",     "label_ja": "特別休暇",   "label_en": "Special Leave" }
       ]
     },
@@ -124,13 +154,109 @@ UPDATE form_templates SET schema_definition = '{
       "type": "date", "required": true, "col_span": "quarter"
     },
     {
-      "name": "public_transport_group", "label": "公共交通機関の場合", "type": "field_group",
+      "name": "change_period_group", "label": "変更内容", "type": "field_group",
       "fields": [
         {
-          "name": "transport_application", "label": "申請書", "label_en": "Application Form",
-          "type": "file", "required": false, "file_category": "other", "col_span": "full",
-          "helper_text": "以下をコピーして作成\n【様式②】交通費変更申請書（2025/4/1～）"
+          "name": "change_month", "label": "変更月度", "label_en": "Change month",
+          "type": "text", "required": true, "col_span": "quarter",
+          "placeholder": "例）2026年8月度"
         },
+        {
+          "name": "scheduled_work_days", "label": "変更月度の所定労働日数", "label_en": "Scheduled work days",
+          "type": "number", "required": true, "col_span": "quarter",
+          "unit": "日", "validation": { "min": 0, "max": 31 }
+        },
+        {
+          "name": "days_before_change", "label": "変更前の日数", "label_en": "Days before change",
+          "type": "number", "required": true, "col_span": "quarter",
+          "unit": "日", "validation": { "min": 0, "max": 31 }
+        },
+        {
+          "name": "days_after_change", "label": "変更後の日数", "label_en": "Days after change",
+          "type": "number", "required": false, "col_span": "quarter", "unit": "日",
+          "formula": "Math.max(scheduled_work_days - days_before_change, 0)"
+        }
+      ]
+    },
+    {
+      "name": "old_route_group", "label": "変更前の経路と定期代", "type": "field_group",
+      "fields": [
+        {
+          "name": "old_routes", "label": "経路", "label_en": "Routes",
+          "type": "repeat_group", "required": true,
+          "min_rows": 1, "max_rows": 10,
+          "add_label": "経路を追加", "add_label_en": "Add route",
+          "col_span": "full",
+          "fields": [
+            {
+              "name": "transport", "label": "交通機関", "label_en": "Transport",
+              "type": "text", "required": true, "col_span": "third"
+            },
+            {
+              "name": "section", "label": "区間", "label_en": "Section",
+              "type": "text", "required": true, "col_span": "third",
+              "placeholder": "例）大阪 → 三宮"
+            },
+            {
+              "name": "pass", "label": "3ヶ月定期代", "label_en": "3-month pass",
+              "type": "number", "required": false, "col_span": "third",
+              "money": true, "sum_target": "old_total_3m", "validation": { "min": 0 }
+            }
+          ]
+        },
+        {
+          "name": "old_total_3m", "label": "旧：3ヶ月分の交通費合計", "label_en": "3-month total",
+          "type": "number", "required": false, "computed": true, "money": true,
+          "col_span": "half", "helper_text": "経路の3ヶ月定期代から自動計算されます"
+        },
+        {
+          "name": "old_monthly", "label": "1ヶ月の交通費", "label_en": "Monthly commute cost",
+          "type": "number", "required": false, "computed": true, "money": true,
+          "col_span": "half", "formula": "Math.floor(old_total_3m / 3)"
+        }
+      ]
+    },
+    {
+      "name": "new_route_group", "label": "変更後の経路と定期代", "type": "field_group",
+      "fields": [
+        {
+          "name": "new_routes", "label": "経路", "label_en": "Routes",
+          "type": "repeat_group", "required": true,
+          "min_rows": 1, "max_rows": 10,
+          "add_label": "経路を追加", "add_label_en": "Add route",
+          "col_span": "full",
+          "fields": [
+            {
+              "name": "transport", "label": "交通機関", "label_en": "Transport",
+              "type": "text", "required": true, "col_span": "third"
+            },
+            {
+              "name": "section", "label": "区間", "label_en": "Section",
+              "type": "text", "required": true, "col_span": "third",
+              "placeholder": "例）大阪 → 三宮"
+            },
+            {
+              "name": "pass", "label": "3ヶ月定期代", "label_en": "3-month pass",
+              "type": "number", "required": false, "col_span": "third",
+              "money": true, "sum_target": "new_total_3m", "validation": { "min": 0 }
+            }
+          ]
+        },
+        {
+          "name": "new_total_3m", "label": "新：3ヶ月分の交通費合計", "label_en": "3-month total",
+          "type": "number", "required": false, "computed": true, "money": true,
+          "col_span": "half", "helper_text": "経路の3ヶ月定期代から自動計算されます"
+        },
+        {
+          "name": "new_monthly", "label": "1ヶ月の交通費", "label_en": "Monthly commute cost",
+          "type": "number", "required": false, "computed": true, "money": true,
+          "col_span": "half", "formula": "Math.floor(new_total_3m / 3)"
+        }
+      ]
+    },
+    {
+      "name": "public_transport_group", "label": "公共交通機関の場合", "type": "field_group",
+      "fields": [
         {
           "name": "commuter_pass_receipt", "label": "定期領収", "label_en": "Commuter Pass Receipt",
           "type": "file", "required": false, "file_category": "other", "col_span": "full"

@@ -22,6 +22,8 @@ export interface DisplayField {
   thousands_sep?: boolean;
   money?: boolean; // number: currency — show with ¥ prefix
   unit?: string;   // number: unit suffix (e.g. 人, km)
+  /** repeat_group: 'table' renders rows as a table — see RepeatGroupDisplay. */
+  display_mode?: string | null;
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────────

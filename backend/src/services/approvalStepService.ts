@@ -19,7 +19,12 @@ export interface ResolvedStep {
   // Preview-only enrichment (not stored in approval_steps)
   approver_name?:   string;
   approver_avatar?: string | null;
-  /** Slot stage — RINGI | SETTLEMENT | CONFIRM. Lets the UI group the route by phase. */
+  /**
+   * The originating slot's type — RINGI | SETTLEMENT | SETTLE_MGR | CONFIRM. Groups the route by
+   * phase in the UI, and is persisted to approval_steps.slot_type, where it decides 代理承認
+   * authority (a 確認必須 step confers none). buildChain sets it from slot.slot_type, so a slot
+   * an admin adds later is covered with no code change.
+   */
   stage?:           string;
 }
 

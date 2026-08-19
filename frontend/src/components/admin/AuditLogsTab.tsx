@@ -49,14 +49,25 @@ const ACTION_LABEL: Record<string, { ja: string; en: string }> = {
   SETTLEMENT_AMOUNT_ADJUSTED: { ja: '金額調整',           en: 'Amount adjusted' },
   ACCOUNTING_APPROVE:         { ja: '経理承認',           en: 'Accounting approved' },
   ACCOUNTING_CLOSE:           { ja: '精算完了',           en: 'Settlement closed' },
+  APPLICATION_CANCELLED:      { ja: '申請取り消し',       en: 'Cancelled by applicant' },
+  APPLICATION_PURGED:         { ja: '取り消し後の自動削除', en: 'Auto-purged after cancel' },
+  FILE_REMOVED:               { ja: 'ファイル削除',       en: 'File removed' },
+  DRIVE_AUDIT_RUN:            { ja: 'Drive点検',          en: 'Drive audit run' },
   APPLICATION_ARCHIVE:        { ja: 'アーカイブ',         en: 'Archived' },
   APPLICATION_UNARCHIVE:      { ja: 'アーカイブ解除',     en: 'Unarchived' },
   APPLICATION_HARD_DELETE:    { ja: '完全削除',           en: 'Hard deleted' },
+  DEPARTMENT_CREATE:          { ja: '部署作成',           en: 'Department created' },
+  DEPARTMENT_UPDATE:          { ja: '部署更新',           en: 'Department updated' },
+  ROLE_CREATE:                { ja: '役職作成',           en: 'Role created' },
+  ROLE_UPDATE:                { ja: '役職更新',           en: 'Role updated' },
   ADMIN_DELETE_APPLICATION:   { ja: '管理者削除',         en: 'Deleted by admin' },
 };
 
 // Tone by severity: destructive red, out-of-route ringo, money mustard, rest neutral.
 const ACTION_TONE: Record<string, string> = {
+  APPLICATION_PURGED:         'bg-red-100 text-red-700',
+  FILE_REMOVED:               'bg-red-100 text-red-700',
+  APPLICATION_CANCELLED:      'bg-amber-100 text-amber-800',
   APPLICATION_HARD_DELETE:    'bg-red-100 text-red-700',
   ADMIN_DELETE_APPLICATION:   'bg-red-100 text-red-700',
   APPROVAL_REJECT:            'bg-red-100 text-red-700',

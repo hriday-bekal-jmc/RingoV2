@@ -126,12 +126,31 @@
            shadow-[0_2px_8px_rgba(201,162,39,0.35)];
   }
   .btn-success {
-    /* Approve. The three approval actions are colour-coded by outcome — green approve,
+    /* Approve. The approval actions are colour-coded by outcome — green 承認, amber 確認,
        mustard 差し戻し, red 却下 — so the decision is readable before the label is. Kept out
        of the brand terracotta on purpose: btn-primary is "the main action on this screen",
        which is not the same thing as "this approves the request". */
     @apply btn bg-emerald-600 text-white hover:bg-emerald-700 active:scale-[0.98]
            shadow-[0_2px_8px_rgba(5,150,105,0.32)];
+  }
+  .btn-confirm {
+    /* 確認 (精算管理 / 確認必須) — acknowledge-only, never an approval decision, so deliberately
+       NOT the green of 承認: green has to keep meaning "this request was approved".
+
+       Bright amber #F59E0B, and 差し戻し is the darker olive-gold btn-mustard #C9A227 — four
+       actions, four distinguishable colours, so the button is readable before the label is:
+
+         承認     emerald  #059669
+         確認     amber    #F59E0B   <- this
+         差し戻し  mustard  #C9A227
+         却下     red      #DC2626
+
+       One class, two pages. The detail page hard-coded `bg-amber-500` for BOTH 確認 and 差し戻し
+       while the approvals modal used brand terracotta for 確認 — so the same action wore
+       different colours depending on where you acted on it, and on the detail page the two
+       yellows were identical. */
+    @apply btn bg-amber-500 text-white hover:bg-amber-600 active:scale-[0.98]
+           shadow-[0_2px_8px_rgba(245,158,11,0.35)];
   }
   .btn-sm  { @apply btn px-3 py-1.5 text-xs rounded-lg; }
   .btn-lg  { @apply btn px-6 py-3.5 text-base rounded-2xl; }
@@ -452,4 +471,28 @@
 .list-virt-tall {
   content-visibility: auto;
   contain-intrinsic-size: 0 64px;
+}
+
+/* ── Print ─────────────────────────────────────────────────────────────────
+   Paper has no "+ 全文" button and no expander, so anything the screen collapses
+   must be opened before it is committed to a page — a printed record that hides
+   half a sentence is a document with missing content, not a compact one.
+
+   `.clampable` is applied by RepeatGroupDisplay to any cell it truncates, and
+   `.no-print` to every control that only makes sense on screen. */
+@media print {
+  .clampable {
+    -webkit-line-clamp: unset !important;
+    display: block !important;
+    overflow: visible !important;
+    max-height: none !important;
+  }
+  .no-print { display: none !important; }
+
+  /* A scroll container prints as its visible slice — the rest of the table would
+     simply be cut off. On paper let it lay out at full width and wrap instead. */
+  .overflow-x-auto { overflow: visible !important; }
+
+  /* Keep a row and its values together across a page break. */
+  tr, .card { break-inside: avoid; }
 }

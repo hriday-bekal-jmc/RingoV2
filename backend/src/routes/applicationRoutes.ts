@@ -175,7 +175,9 @@ async function insertApprovalSteps(
     const base = i * 8;
     // `stage` = the phase group this chain was inserted under (RINGI | SETTLEMENT) — every
     // stage-scoped query depends on it. `slot_type` = the slot the step actually came from
-    // (…| SETTLE_MGR | CONFIRM), display-only, so 精算管理 ≠ 確認必須 in the timeline.
+    // (…| SETTLE_MGR | CONFIRM), which distinguishes 精算管理 from 確認必須 in the timeline AND
+    // decides 代理承認 authority (services/stepGate.ts → proxyCoveringStep). NOT cosmetic:
+    // drop it and every 確認必須 holder silently regains proxy over the whole route.
     values.push(appId, offset + s.step_order, stage, s.stage, s.approver_id, s.label, s.action_type, i === 0 ? 'PENDING' : 'WAITING');
     return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8})`;
   });

@@ -17,6 +17,7 @@ import AmountPreview, { amountLegend } from '../components/common/AmountPreview'
 import { Sk } from '../components/common/Skeleton';
 import TransportationDetail from '../components/forms/TransportationDetail';
 import DetailFieldGrid from '../components/forms/DetailFieldGrid';
+import ViewModeToggle, { useDetailViewMode } from '../components/forms/ViewModeToggle';
 import { flattenFieldGroups } from '../components/forms/fieldLayout';
 import UserAvatar from '../components/common/UserAvatar';
 
@@ -196,6 +197,13 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
   }
 
   const isConfirmStep = app.current_step_action === 'CONFIRM';
+  /* 表示形式 — shares the per-form preference with the detail page, so the choice follows the
+     reader between the two screens instead of being set twice. */
+  /* Keyed on template_name: this endpoint does not return template_code, and the name is stable
+     enough for a display preference — the worst case of a form being renamed is that the reader
+     picks their view once more. */
+  const { mode: viewMode, setMode: setViewMode, available: tableViewAvailable } =
+    useDetailViewMode(viewApp?.schema_definition, app.template_name);
 
 /* actionConfig removed — it existed only to drive the intermediate "pick an action, then
    write a comment" panel. The comment box is now always on screen, so each button carries its
@@ -372,7 +380,7 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
                   <span className="text-base">💴</span>
                   <p className="section-title mb-0 text-teal-600">{t('approvals_settle_content')}</p>
                 </div>
-                <DetailFieldGrid schemaFields={viewApp.settlement_schema?.fields} data={viewApp.settlement_data} settlement />
+                <DetailFieldGrid schemaFields={viewApp.settlement_schema?.fields} data={viewApp.settlement_data} settlement view={viewMode} />
               </div>
             )}
 
@@ -384,6 +392,11 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
                   <p className="section-title mb-0">
                     {app.current_stage === 'SETTLEMENT' ? t('approvals_original') : t('approvals_content')}
                   </p>
+                  {tableViewAvailable && (viewApp as AppDetailData).component_type !== 'transportation' && (
+                    <div className="ml-auto">
+                      <ViewModeToggle mode={viewMode} onChange={setViewMode} dense />
+                    </div>
+                  )}
                 </div>
                 {(viewApp as AppDetailData).component_type === 'transportation' ? (
                   <TransportationDetail
@@ -392,7 +405,7 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
                     schema={(viewApp as AppDetailData).schema_definition ?? undefined}
                   />
                 ) : (
-                  <DetailFieldGrid schemaFields={viewApp.schema_definition?.fields} data={viewApp.form_data} />
+                  <DetailFieldGrid schemaFields={viewApp.schema_definition?.fields} data={viewApp.form_data} view={viewMode} />
                 )}
               </div>
             )}
@@ -511,10 +524,16 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
             {/* Order is 承認 → 差し戻し → 却下: the everyday action first, the irreversible one
                 last, so the destructive button is never where a thumb lands by habit.
                 Acknowledgment steps (精算管理 / 確認必須, action_type='CONFIRM') get 確認 only —
-                buildChain stamps both phases as CONFIRM, so this guard covers them. */}
+                buildChain stamps both phases as CONFIRM, so this guard covers them.
+
+                Colour by outcome: green 承認, amber 確認, amber 差し戻し, red 却下. 確認 is amber
+                rather than green because green has to keep meaning "approved" — an acknowledgement
+                decides nothing. It used to be btn-primary here while the detail page used amber,
+                so the same action wore two colours depending on where you acted on it; both now
+                use .btn-confirm. */}
             <div className="flex items-center gap-1.5 shrink-0">
               <button
-                className={(isConfirmStep ? 'btn-primary' : 'btn-success') + ' text-xs sm:text-sm'}
+                className={(isConfirmStep ? 'btn-confirm' : 'btn-success') + ' text-xs sm:text-sm'}
                 onClick={() => run('approve')}
                 disabled={isMutating}
               >

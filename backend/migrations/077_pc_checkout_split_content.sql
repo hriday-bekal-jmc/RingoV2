@@ -4,19 +4,18 @@
    Originally split the free-form 内容 textarea into structured fields. Revised in
    place (the file is the schema, so there is nothing to add a migration for):
 
-     ・件名 → 「PC持出申請」で固定
+     ・件名 → 「PC持出申請」を初期値に（編集可）
      ・時刻削除 — 開始時刻 / 返却時刻 both removed
      ・持出目的 → 選択式に。その他のときにフリー入力欄
      ・relabelled 持出予定日 / 持戻予定日 / 持出目的
 
    HOW 件名 IS "FIXED"
-   `hidden: true` + `default_value`. DynamicForm seeds defaults from EVERY leaf
-   field, hidden or not (DynamicForm.tsx → resolvedDefaults), so the value is
-   still submitted, the list row still gets its row_role=subject, and the detail
-   and approval pages still display 件名. The applicant simply has no input to
-   type into — which is what 「固定」 means. There is no read-only text input in
-   the form renderer (`computed` is number-only), and adding one would need a
-   frontend deploy; this needs none.
+   `default_value` only — the field stays VISIBLE and editable, pre-filled with
+   「PC持出申請」. It was briefly `hidden: true`, which is fixed in the strictest
+   sense but takes away the applicant's ability to say what the request is
+   actually about; 件名 is the one line an approver reads in the list, so a form
+   that cannot describe itself is worse than one with a typo in it. Pre-writing
+   the value gets the consistency without the loss.
 
    HOW 持出目的 WORKS
    `checkout_purpose` is the select. The pre-existing `reason` field is kept as
@@ -44,7 +43,6 @@ UPDATE form_templates SET schema_definition = '{
       "type":          "text",
       "required":      true,
       "default_value": "PC持出申請",
-      "hidden":        true,
       "col_span":      "full",
       "show_in_row":   true,
       "row_role":      "subject"

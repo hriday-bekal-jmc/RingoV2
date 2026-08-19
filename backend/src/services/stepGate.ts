@@ -40,3 +40,37 @@ const sqlList = (v: string[]): string => v.map((s) => `'${s}'`).join(',');
 export const stepActionable = (step: string): string =>
   `(a.status IN (${sqlList(ROUTE_ACTIVE_STATUSES)})
      OR (${step}.action_type = 'CONFIRM' AND a.status IN (${sqlList(ACK_TAIL_STATUSES)})))`;
+
+/**
+ * 代理承認 — does holding step `mine` let the actor approve on behalf of pending step `pending`?
+ *
+ * The idea is "someone further along the route covers for the assignee who is holding it up".
+ * The rule was only "same stage, later step_order", which quietly included 確認必須: `stage` is
+ * just RINGI | SETTLEMENT (there is no CONFIRM stage), so a 確認必須 step sits in stage RINGI
+ * beside the 承認 steps with a HIGHER step_order. Its holder therefore looked "downstream of
+ * everyone" and was offered 代理承認 for the whole route ahead of them.
+ *
+ * 確認必須 is not part of the route. It is circulation bolted onto the end — non-blocking, cannot
+ * 差し戻し or 却下, and the stage finalizes without it. Someone whose only place is to be informed
+ * afterwards must not approve the steps before them; that hands the weakest role in the chain the
+ * power to sign off the entire chain.
+ *
+ * WHY slot_type AND NOT action_type
+ * 精算管理 is stamped action_type='CONFIRM' too (buildChain stamps both ack phases), but it IS on
+ * the settlement path — accounting sits in the route and does the payment work, so it keeps its
+ * 代理承認. Keying on action_type revoked that as well, which was wrong. slot_type separates the
+ * two: only the 確認必須1..3 slots are pure circulation.
+ *
+ * COALESCE, not a bare comparison: `NULL <> 'CONFIRM'` evaluates to NULL, which would silently
+ * drop every legacy step from the pre-slot route system and revoke proxy far past the intent.
+ *
+ * Same predicate in all three places that ask the question — the pending-count badge, the 代理承認
+ * list, and the write-side check — because a badge that counts what the list will not show, or a
+ * list that offers what the server then refuses, is its own bug.
+ *
+ * Takes the alias (like stepActionable) rather than being a bare string: callers were writing
+ * `AND ms.${...}`, which renders `ms.COALESCE(slot_type, '')` — not valid SQL. Owning the alias
+ * makes that impossible to get wrong. Pass '' for an unaliased single-table query.
+ */
+export const proxyCoveringStep = (step: string): string =>
+  `COALESCE(${step ? `${step}.` : ''}slot_type, '') <> 'CONFIRM'`;

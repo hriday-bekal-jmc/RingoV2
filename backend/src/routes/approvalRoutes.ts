@@ -12,7 +12,7 @@ import { extractRowPreview } from '../services/rowPreview';
 import { swrJson, SWR_HARD_TTL_SEC, invalidateCachePattern } from '../services/cache';
 import type pg from 'pg';
 import { canSeeAllApplications } from '../services/capabilities';
-import { ROUTE_ACTIVE_STATUSES, canActOnStatus, stepActionable } from '../services/stepGate';
+import { ROUTE_ACTIVE_STATUSES, canActOnStatus, stepActionable, proxyCoveringStep } from '../services/stepGate';
 import { resolveActingAuthority } from '../middlewares/authz';
 import { nextApplicationNumber } from '../services/applicationNumber';
 
@@ -54,6 +54,7 @@ router.get('/pending/count', async (req: Request, res: Response): Promise<void> 
                     AND ms.status = 'WAITING'
                     AND ms.approver_id = $1
                     AND ms.step_order > ps.step_order
+                    AND ${proxyCoveringStep('ms')}
                 )) AS proxy_total`,
       systemView ? [] : [userId],
     );
@@ -229,6 +230,7 @@ router.get('/pending/proxy', async (req: Request, res: Response): Promise<void> 
              AND ms.status      = 'WAITING'
              AND ms.approver_id = $1
              AND ms.step_order  > ps.step_order
+             AND ${proxyCoveringStep('ms')}
          )
          AND (
            $2::timestamptz IS NULL
@@ -326,12 +328,15 @@ async function processSingleApprove(
     }
 
     if (proxyUserId && !isAdmin) {
-      // Proxy-specific precondition: the actor must hold a WAITING step further down the
-      // same stage, i.e. be a downstream approver covering for the assignee.
+      // Proxy-specific precondition: the actor must hold a WAITING step further down the same
+      // stage, AND that step must be part of the route. A 確認必須 slot is downstream of
+      // everyone by step_order but is circulation only, so it confers no authority over the
+      // approvals before it. 精算管理 is on the path and keeps proxy. See proxyCoveringStep.
       const myStepRes = await client.query(
         `SELECT id FROM approval_steps
          WHERE application_id = $1 AND stage = $2 AND status = 'WAITING'
            AND approver_id = $3 AND step_order > $4
+           AND ${proxyCoveringStep('')}
          LIMIT 1`,
         [appId, currentStep.stage, proxyUserId, currentStep.step_order],
       );

@@ -8,38 +8,17 @@ import { useLang } from '../../context/LanguageContext';
 import { fieldLabel } from '../../i18n';
 import { FieldValueContent, isLongField } from './FieldValueDisplay';
 import { fieldColSpanClass, flattenFieldGroups } from './fieldLayout';
+import { showOnDetail } from './fieldVisibility';
 import RepeatGroupDisplay from './RepeatGroupDisplay';
+import DetailTableView from './DetailTableView';
+import type { DetailViewMode } from './detailView';
 
-// ── Detail-page visibility rules (reused across every read view) ───────────────
-export function isEmptyDetailValue(v: unknown): boolean {
-  if (v == null || v === '') return true;
-  if (Array.isArray(v)) return v.length === 0;
-  return false;
-}
-
-// Is a field's conditional_on satisfied by the record's data? Mirrors the form's
-// own logic (value / __filled__ / __empty__ / array-of-allowed).
-export function conditionMet(cond: any, data: Record<string, any>): boolean {
-  if (!cond?.field) return true;
-  const got = data[cond.field];
-  const eq = cond.equals;
-  if (eq === '__filled__') return !isEmptyDetailValue(got) && got !== false;
-  if (eq === '__empty__')  return isEmptyDetailValue(got) || got === false;
-  if (Array.isArray(eq))   return eq.map(String).includes(String(got));
-  return String(got ?? '') === String(eq ?? '');
-}
-
-// General detail-page visibility rule:
-//   hidden            → never
-//   conditional unmet → hide
-//   always            → show (— when empty)
-//   auto (default)    → show only when non-empty
-export function showOnDetail(f: any, data: Record<string, any>): boolean {
-  if (f.hidden || f.detail_visibility === 'hidden') return false;
-  if (f.conditional_on && !conditionMet(f.conditional_on, data)) return false;
-  if (f.detail_visibility === 'always') return true;
-  return !isEmptyDetailValue(data[f.name]);
-}
+// ── Detail-page visibility rules ───────────────────────────────────────────────
+// Moved to fieldVisibility.ts (pure, no React) so the 表形式 view model can share the exact
+// same rule without importing this component. Re-exported here: every existing caller imports
+// them from this file, and two views disagreeing about what is visible is the one bug this
+// feature must not have.
+export { isEmptyDetailValue, conditionMet, showOnDetail } from './fieldVisibility';
 
 // ── The grid ───────────────────────────────────────────────────────────────────
 export default function DetailFieldGrid({
@@ -47,6 +26,7 @@ export default function DetailFieldGrid({
   data,
   settlement = false,
   dense = false,
+  view = 'fields',
 }: {
   schemaFields: any[] | undefined | null;
   data: Record<string, any> | undefined | null;
@@ -54,6 +34,12 @@ export default function DetailFieldGrid({
   settlement?: boolean;
   /** dense = compact scan layout (approval modal): 2-col hairline rows, no boxes */
   dense?: boolean;
+  /**
+   * 'table' = 表形式表示. Routed through this component on purpose: the detail page, the
+   * approval modal and the admin modal all render through here, so the switch reaches every
+   * read surface at once instead of each page growing its own copy.
+   */
+  view?: DetailViewMode;
 }) {
   const { lang } = useLang();
   const record = data ?? {};
@@ -61,6 +47,14 @@ export default function DetailFieldGrid({
 
   if (fields.length === 0) {
     return <p className="text-xs text-warmgray-300">—</p>;
+  }
+
+  // Table mode is a different presentation of the SAME fields — note it re-reads the original
+  // schemaFields, not the flattened list, because a repeat_group has to stay whole to become a
+  // table of rows. Visibility is decided by showOnDetail in both paths, so neither view can show
+  // a field the other hides.
+  if (view === 'table') {
+    return <DetailTableView schemaFields={schemaFields} data={record} settlement={settlement} dense={dense} />;
   }
 
   // ── Dense: same white-box field style as the detail page (label above value,

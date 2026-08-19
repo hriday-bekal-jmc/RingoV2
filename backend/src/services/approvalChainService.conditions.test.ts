@@ -332,4 +332,31 @@ assert.deepEqual(
   assert.equal(resolvePhaseStops(scoped, 0, null, null).size, 0, 'unknown dept fails closed');
 }
 
+// ══ slot_type reaches the step, so 代理承認 works for slots added LATER ═══════════
+// The proxy rule keys on approval_steps.slot_type (stepGate → proxyCoveringStep). That column is
+// filled from ResolvedStep.stage, which buildChain copies from slot.slot_type — so a 確認必須4
+// an admin creates tomorrow is excluded from 代理承認 with no code change. If buildChain ever
+// stops propagating it, new 確認必須 holders silently regain proxy over the whole route.
+{
+  const built = buildChain(ASSIGNMENTS, new Map(), null);
+  const byLabel = new Map(built.map((s) => [s.label, s]));
+
+  for (const [label, slotType] of [
+    ['ringi_1',     'RINGI'],
+    ['settle_1',    'SETTLEMENT'],
+    ['settle_mgr',  'SETTLE_MGR'],
+    ['confirm_1',   'CONFIRM'],
+  ] as const) {
+    assert.equal(byLabel.get(label)?.stage, slotType,
+      `${label} must carry slot_type ${slotType} through to the inserted step`);
+  }
+
+  // The two ack phases must stay DISTINGUISHABLE: both are action_type='CONFIRM', and keying the
+  // proxy rule on action_type wrongly stripped 精算管理 — which is on the settlement path.
+  assert.equal(byLabel.get('settle_mgr')?.action_type, 'CONFIRM');
+  assert.equal(byLabel.get('confirm_1')?.action_type, 'CONFIRM');
+  assert.notEqual(byLabel.get('settle_mgr')?.stage, byLabel.get('confirm_1')?.stage,
+    '精算管理 and 確認必須 must not collapse into one slot_type');
+}
+
 console.log('approvalChainService conditions: all checks passed');
