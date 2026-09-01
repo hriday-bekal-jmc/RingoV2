@@ -9,10 +9,24 @@ const ACTION_TYPES = ['APPROVE', 'CONFIRM'] as const;
 // UPDATE/INSERT with 23503, caught in usersRouter.ts.
 const roleField = z.string().trim().min(1).max(32);
 
+/* 日当 (yen/day) is now set PER USER, not derived from the role — 「ロールの廃止」.
+   Bounded rather than a free integer: it feeds settlement money, and a typo of
+   200000 would sail through and pay out. The four values on the sheet are
+   2000/2200/2400/2600; the range leaves room without allowing an accident. */
+const dailyAllowanceField = z.number().int().min(0).max(100000);
+
+/* Pages this user may open. Bounded and route-shaped: it is written straight into
+   users.nav_pages and read by the client to build the sidebar, so a junk value
+   would render a dead nav item. Membership in the real page list is enforced by the
+   UI, which builds the checkboxes from one shared catalogue (config/navPages.ts). */
+const navPagesField = z.array(z.string().trim().regex(/^\/[a-z0-9-]*$/i).max(50)).max(50);
+
 export const createUserSchema = z.object({
   full_name:     z.string().min(1).max(100),
   email:         z.string().email().max(255),
   role:          roleField,
+  daily_allowance_rate: dailyAllowanceField.nullable().optional(),
+  nav_pages:     navPagesField.optional(),
   is_admin:      z.boolean().optional(),
   department_id: z.string().uuid().optional().nullable(),
   password:      z.string().min(8).max(128).optional(),
@@ -24,6 +38,8 @@ export const updateUserSchema = z.object({
   full_name:     z.string().min(1).max(100).optional(),
   email:         z.string().email().max(255).optional(),
   role:          roleField.optional(),
+  daily_allowance_rate: dailyAllowanceField.nullable().optional(),
+  nav_pages:     navPagesField.optional(),
   is_admin:      z.boolean().optional(),
   department_id: z.string().uuid().optional().nullable(),
   password:      z.string().min(8).max(128).optional(),

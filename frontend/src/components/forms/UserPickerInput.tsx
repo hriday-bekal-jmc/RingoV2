@@ -91,7 +91,6 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
 
   // Default to logged-in user's own department
   const myDeptId   = authUser?.department_id ?? null;
-  const myDeptName = authUser?.department_name;
 
   const [deptId, setDeptId]       = useState<string>(myDeptId ?? ALL_DEPTS);
   const [departments, setDepts]   = useState<Department[]>([]);
@@ -266,6 +265,22 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
     sync(updated);
   };
 
+  /* The name of the signed-in user's own department, resolved from the department
+     list rather than from authUser.department_name.
+
+     It used to read that field, and the 所属部署（〇〇）option was rendered only when
+     it was truthy — but /auth/login returned a hand-built user object that omitted
+     department_name, so for a whole session after signing in the option was missing
+     for everyone. Worse than missing: the picker still FILTERED by that department
+     (deptId defaults to it) and the department was removed from the list below as
+     "your own", so the select matched no <option> and the browser displayed the first
+     one. The box read 全社員 while the results were the user's department only.
+
+     The list is the same data the options are built from, so the label and the
+     options can no longer disagree. */
+  const myDeptName = departments.find(d => d.id === myDeptId)?.name
+                  ?? authUser?.department_name;
+
   // Build the dept select label shown on the button
   const activeDeptLabel = deptId === ALL_DEPTS
     ? (lang === 'en' ? 'All Employees' : '全社員')
@@ -387,9 +402,14 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
                   onChange={(e) => changeDept(e.target.value)}
                   className="w-full appearance-none rounded-xl border border-warmgray-200 bg-white px-3 py-1.5 pr-7 text-xs font-semibold text-warmgray-700 outline-none focus:border-violet-400 cursor-pointer"
                 >
-                  {myDeptId && myDeptName && (
+                  {/* Keyed on the ID alone. Requiring the NAME too meant a user whose
+                      department name had not loaded got no option for the department
+                      the picker was already filtering by. */}
+                  {myDeptId && (
                     <option value={myDeptId}>
-                      {lang === 'en' ? `My Department (${myDeptName})` : `所属部署（${myDeptName}）`}
+                      {myDeptName
+                        ? (lang === 'en' ? `My Department (${myDeptName})` : `所属部署（${myDeptName}）`)
+                        : (lang === 'en' ? 'My Department' : '所属部署')}
                     </option>
                   )}
                   <option value={ALL_DEPTS}>

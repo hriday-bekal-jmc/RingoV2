@@ -94,8 +94,9 @@ export default function Sidebar() {
   const pendingCount = pendingRes?.total ?? 0;
 
   // Menus follow the work: if approvals are actually waiting for this user, surface
-  // 承認待ち / 承認履歴 even when their role's nav_pages omits them. The capability
-  // toggle then only decides whether the menus show with ZERO pending.
+  // 承認待ち / 承認履歴 even when their 表示ページ list omits them. This is what makes
+  // a strict page list safe — authority comes from the route, so someone put in a
+  // slot must be able to reach their task whatever their pages say.
   const navItems = useMemo<typeof perms.navItems>(() => {
     if (pendingCount === 0) return perms.navItems;
     const missing = ['/approvals', '/approval-history']

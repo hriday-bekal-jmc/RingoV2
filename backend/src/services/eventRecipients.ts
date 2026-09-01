@@ -58,12 +58,18 @@ export async function computeApplicationRecipients(
   }
 
   if (options.includeAccounting) {
-    // Notify all users whose role has can_settle=true, plus admins
+    /* Everyone who holds 精算管理アクセス, plus admins. Per user now, not per role:
+       this join was the last place a role still decided something at runtime, and it
+       disagreed with can() the moment an admin granted can_settle to one person.
+       An explicit DENY is honoured here too — the EXISTS is effect='ALLOW' only. */
     const acctRes = await client.query(
       `SELECT u.id FROM users u
-       LEFT JOIN role_permissions rp ON rp.role = u.role
        WHERE u.is_active = TRUE
-         AND (u.is_admin = TRUE OR rp.can_settle = TRUE)`,
+         AND (u.is_admin = TRUE
+              OR EXISTS (SELECT 1 FROM user_capability_overrides o
+                          WHERE o.user_id = u.id
+                            AND o.capability = 'can_settle'
+                            AND o.effect = 'ALLOW'))`,
     );
     for (const r of acctRes.rows as Array<{ id: string }>) {
       recipients.add(r.id);

@@ -62,3 +62,10 @@ gcp-key.json
 # AWS
 .aws/
 *.pem
+
+# One-environment account/org data, kept out of the repo.
+# seed-users-jmc.sql holds LIVE Google Chat webhook tokens — anyone with those
+# URLs can post into the space. The rename script carries no secret, but it
+# describes one company's org chart and is a single-use fix, not app code.
+backend/scripts/seed-users-jmc.sql
+backend/scripts/rename-kikaku-to-jinzai.sql

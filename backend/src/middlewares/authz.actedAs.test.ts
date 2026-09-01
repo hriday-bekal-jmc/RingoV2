@@ -5,23 +5,9 @@
  *
  * Run: npx tsx src/middlewares/authz.actedAs.test.ts   (exits non-zero on failure)
  *
- * Stubs the role map so it needs no DB/Redis (same trick as capabilities.test.ts).
+ * Needs no DB/Redis: the resolver reads only the actor's own rows.
  */
 import assert from 'node:assert/strict';
-import Module from 'node:module';
-
-const ROLES = {
-  MEMBER:  { can_submit: true, can_approve: false, can_settle: false, can_admin: false, can_view_all: false, can_approve_all: false },
-  MANAGER: { can_submit: true, can_approve: true,  can_settle: false, can_admin: false, can_view_all: false, can_approve_all: false },
-  AUDITOR: { can_submit: true, can_approve: true,  can_settle: false, can_admin: false, can_view_all: true,  can_approve_all: true  },
-};
-const origLoad = (Module as any)._load;
-(Module as any)._load = function (request: string, parent: unknown, isMain: boolean) {
-  if (request.includes('rolePermissionsCache')) {
-    return { getRolePermissions: async () => ROLES };
-  }
-  return origLoad.apply(this, [request, parent, isMain]);
-};
 
 /** Fake pg client that records the audit rows the resolver writes. */
 function fakeClient() {
@@ -47,10 +33,16 @@ const APPID = 'app-1';
 async function main(): Promise<void> {
   const { resolveActingAuthority } = await import('./authz');
 
-  const assignee = { id: 'assignee-1', role: 'MANAGER', is_admin: false, cap_overrides: [] };
+  /* Holds can_approve as its own ALLOW row. Only check 8 (the legacy unassigned
+     step) consults the capability at all — an assigned step is authorised by the
+     route, never by a flag. */
+  const assignee = { id: 'assignee-1', role: 'MANAGER', is_admin: false, cap_overrides: ['can_approve'] };
   const stranger = { id: 'other-1',    role: 'MANAGER', is_admin: false, cap_overrides: [] };
   const admin    = { id: 'admin-1',    role: 'MANAGER', is_admin: true,  cap_overrides: [] };
-  const auditor  = { id: 'auditor-1',  role: 'AUDITOR', is_admin: false, cap_overrides: [] };
+  /* 全社承認 is a per-user grant now — the role tier is gone (ロールの廃止), so an
+     "AUDITOR" role by itself confers nothing. Both of these carry the same ALLOW row;
+     they stay two cases because they used to reach it by two different paths. */
+  const auditor  = { id: 'auditor-1',  role: 'AUDITOR', is_admin: false, cap_overrides: ['can_approve_all'] };
   const granted  = { id: 'granted-1',  role: 'MEMBER',  is_admin: false, cap_overrides: ['can_approve_all'] };
 
   // 1. The assignee acting on their own step: SELF, no audit noise.
@@ -73,7 +65,7 @@ async function main(): Promise<void> {
   assert.equal(c.audits[0].metadata.via, 'is_admin');
   assert.equal(c.audits[0].metadata.application_id, APPID);
 
-  // 4. 全社承認 by role flag: APPROVE_ALL, audited. (This is the unified authority — before,
+  // 4. 全社承認: APPROVE_ALL, audited. (This is the unified authority — before,
   //    return/reject allowed it while approve returned 403.)
   c = fakeClient();
   assert.equal(await resolveActingAuthority(c as any, auditor, APPID, STEP), 'APPROVE_ALL');

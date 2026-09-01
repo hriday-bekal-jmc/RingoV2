@@ -80,7 +80,6 @@ const ZERO_COUNTS: StatusCounts = {
 
 router.get('/summary', async (req: Request, res: Response): Promise<void> => {
   const userId = req.user!.id;
-  const role   = req.user!.role;
   // Relationship-based: no capability gate. Every approval query below is scoped
   // to approver_id = this user, so a non-approver simply gets zero rows. The old
   // can_approve gate ALSO hid counts from users who were legitimately assigned to

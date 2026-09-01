@@ -5,13 +5,21 @@ import { useDelayedLoading } from '../../hooks/useDelayedLoading';
 import { useScrollLock } from '../../hooks/useScrollLock';
 import apiClient from '../../services/apiClient';
 import { ROLE_MAP, BUSINESS_ROLES as ROLES, type Role } from '../../config/permissions';
+
+/* 日当 choices — 2,000 / 2,200 / 2,400 / 2,600 yen, the four rates the company
+   actually uses. A fixed list rather than a number input: this feeds settlement
+   money, and a free field invites 20000 for 2000. Add a value here if a new rate
+   is introduced; the server accepts any integer up to 100,000 so nothing else
+   needs changing. */
+const DAILY_ALLOWANCE_OPTIONS = [2000, 2200, 2400, 2600] as const;
 import { useRoles, useAssignableRoles, type RoleEntry } from '../../hooks/useRoles';
+import { ALL_NAV_ROUTES, navRouteLabel, orderNavPages } from '../../config/navPages';
 import InlineConfirm from '../common/InlineConfirm';
 import RingoLoader from '../common/RingoLoader';
 import CustomSelect from '../forms/CustomSelect';
+import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LanguageContext';
 import UserAvatar from '../common/UserAvatar';
-import { RoleBadge } from './RoleBadge';
 import ApproverPicker from './ApproverPicker';
 import type { User, Department } from './adminTypes';
 
@@ -182,7 +190,6 @@ function RolesPanel({ roles, onClose, showToast }: {
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['admin', 'roles'] });
-    queryClient.invalidateQueries({ queryKey: ['permissions'] });
   };
 
   const renameMutation = useMutation({
@@ -330,8 +337,11 @@ export interface SlotPayloadItem { slot_id: string; approver_id: string | null }
 // Route editor. Owns its own data + dirty state and emits the full save payload
 // up to the parent (null when clean) — the parent's single "保存" performs the PUT.
 // No imperative refs: the emitted payload is always the latest committed render.
+/* userId is null while creating: the account does not exist yet, so there are no
+   assignments to fetch and every slot starts blank. The payload still flows up, and
+   the parent PUTs it right after the POST that mints the id. */
 function UserSlotsEditor({ userId, allUsers, departments, onPayloadChange }: {
-  userId: string;
+  userId: string | null;
   allUsers: User[];
   departments: Department[];
   onPayloadChange: (payload: SlotPayloadItem[] | null) => void;
@@ -353,6 +363,7 @@ function UserSlotsEditor({ userId, allUsers, departments, onPayloadChange }: {
   const { data: assignments = [], isLoading } = useQuery<SlotAssignment[]>({
     queryKey: ['admin', 'user-slots', userId],
     queryFn: async () => (await apiClient.get(`/admin/users/${userId}/approval-slots`)).data,
+    enabled: !!userId,
     staleTime: 60_000,
   });
 
@@ -376,7 +387,9 @@ function UserSlotsEditor({ userId, allUsers, departments, onPayloadChange }: {
     { title: '確認フェーズ（確認のみ）',     type: 'CONFIRM' },
   ];
 
-  if (isLoading) return <div className="text-center text-warmgray-400 text-sm py-8">読み込み中...</div>;
+  /* A disabled query stays `isLoading` forever in TanStack v5 (pending + not
+     fetching), so the create modal would show 読み込み中 and never render the slots. */
+  if (userId && isLoading) return <div className="text-center text-warmgray-400 text-sm py-8">読み込み中...</div>;
 
   return (
     <div className="space-y-5">
@@ -423,8 +436,16 @@ function UserSlotsEditor({ userId, allUsers, departments, onPayloadChange }: {
   );
 }
 
+/* What a NEW account starts with. The role grants nothing (ロールの廃止), so these
+   are plain defaults rather than an inherited set — and there is no "ロールに含む"
+   state left to show on a toggle, nor a /permissions fetch to make. */
+const NEW_USER_CAPS = ['can_submit'];
+const NEW_USER_PAGES = ['/dashboard', '/history'];
+
 function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, showToast }: UserModalProps) {
   const isNew = !user;
+  const { user: authUser } = useAuth();
+  const isSuperAdmin = Boolean(authUser?.is_admin);
   const queryClient = useQueryClient();
   const [showSlots, setShowSlots] = useState(false);
   const [slotsOpened, setSlotsOpened] = useState(false);   // mount editor once, keep mounted so edits survive collapse
@@ -433,11 +454,32 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const slotsDirty = slotPayload !== null;
   const { t, lang } = useLang();
+  /* Role is still selectable, but it is now only a LABEL: it no longer decides pay
+     (日当 is per user) and, once migration 104 lands, no longer decides permissions
+     either. It is kept because approval conditions match on it — migration 101's
+     「保健のSM未満」 is a ROLE_IN rule — and because an org chart is worth recording.
+     Sorted by rank, so the lowest (一般 / MEMBER) is the natural default. */
   const { data: assignableRoles = [] } = useAssignableRoles();
   const roleOptions = (assignableRoles.length > 0
-    ? assignableRoles
-    : ROLES.map((r) => ({ code: r, label_ja: (ROLE_MAP as any)[r]?.label ?? r, label_en: (ROLE_MAP as any)[r]?.label_en ?? r }))
-  ).map((r: any) => ({ value: r.code ?? r, label: lang === 'en' ? (r.label_en ?? r.label_ja ?? r) : (r.label_ja ?? r) }));
+    ? [...assignableRoles].sort((a, b) => a.sort_order - b.sort_order)
+    : ROLES.map((r) => ({ code: r, sort_order: 0,
+        label_ja: (ROLE_MAP as any)[r]?.label ?? r,
+        label_en: (ROLE_MAP as any)[r]?.label_en ?? r }))
+  ).map((r: any) => ({
+    value: r.code ?? r,
+    label: lang === 'en' ? (r.label_en ?? r.label_ja ?? r) : (r.label_ja ?? r),
+  }));
+
+  /* Lowest-ranked role = the default for a new account. Read from the live list
+     rather than hardcoding 'MEMBER', so a company that renames or reorders its
+     roles still gets its own bottom rung instead of a code constant. */
+  /* Page access. Seeded from the user's own list; a user created before migration 104
+     has none, so fall back to the dashboard rather than an empty sidebar. */
+  const [navPages, setNavPages] = useState<string[]>(
+    orderNavPages(user?.nav_pages ?? NEW_USER_PAGES));
+
+  const byRank = [...assignableRoles].sort((a, b) => a.sort_order - b.sort_order);
+  const defaultRole = byRank.length > 0 ? byRank[byRank.length - 1].code : 'MEMBER';
 
   // Per-user capability overrides
   // Local state = the EFFECTIVE on/off the admin sees. What gets stored (grant vs
@@ -456,8 +498,24 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
   // the admin had just flipped — the switch visibly snapped back and the save sent
   // the server's old set. Local edit state must not be clobbered by background
   // revalidation while a form is open.
-  const toggleCap = (cap: string) =>
-    setCapOverrides((prev) => prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap]);
+  /* A capability whose only entry point is one page. Granting 精算管理アクセス while
+     精算管理 stays unticked used to "work" because the sidebar quietly added the page
+     back; nav is now exactly 表示ページ, so the grant ticks it here instead. Removing
+     the capability does NOT untick the page — an admin may want the page visible for
+     other reasons, and silently taking things away on an unrelated toggle is worse. */
+  const CAP_PAGES: Record<string, string[]> = {
+    can_settle:      ['/accounting'],
+    can_admin:       ['/admin'],
+    can_approve:     ['/approvals', '/approval-history'],
+    can_approve_all: ['/approvals', '/approval-history'],
+  };
+  const toggleCap = (cap: string) => {
+    const turningOn = !capOverrides.includes(cap);
+    setCapOverrides((prev) => turningOn ? [...prev, cap] : prev.filter((c) => c !== cap));
+    if (turningOn && CAP_PAGES[cap]) {
+      setNavPages((pages) => orderNavPages([...new Set([...pages, ...CAP_PAGES[cap]])]));
+    }
+  };
 
   // Lock page scroll while this modal is open — same reason as ConfirmDialog
   useScrollLock(true);
@@ -465,7 +523,13 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
     full_name:         user?.full_name ?? '',
     email:             user?.email ?? '',
     password:          '',
-    role:              user?.role ?? 'MEMBER',
+    /* ROLE IS NO LONGER EDITED HERE (ロールの廃止). It stays in the form so the
+       PATCH keeps sending the value the account already has — dropping it would
+       make the server fall back to `before.role`, which is the same thing, but
+       keeping it explicit means the capability preview below still has a role to
+       read. The picker was replaced by 日当. */
+    role:              user?.role ?? '',   /* '' -> defaultRole once the role list loads */
+    daily_allowance_rate: user?.daily_allowance_rate ?? 2000,
     is_admin:          user?.is_admin ?? false,
     department_id:     user?.department_id ?? '',
     is_active:         user?.is_active ?? true,
@@ -476,52 +540,29 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
 
   const set = (k: string, v: any) => setForm((p) => ({ ...p, [k]: v }));
 
-  // What the SELECTED ROLE already grants, read from the same /permissions map that
-  // the Permissions tab edits. Rendered as an ON+locked toggle ("ロールに含む") so an
-  // admin sees the EFFECTIVE permission instead of a misleading OFF switch that
-  // tempts a redundant per-user override. Applies to every capability, not just
-  // approval — whatever the role grants shows as on.
-  const { data: rolePerms } = useQuery<Record<string, {
-    canApprove: boolean; canSettle: boolean; canAdmin: boolean;
-    canViewAll?: boolean; canApproveAll?: boolean; navPages: string[];
-  }>>({
-    queryKey: ['permissions'],
-    queryFn: async () => (await apiClient.get('/permissions')).data,
-    // 5 min: this endpoint is ETag-backed, so a revalidation costs a ~100-byte
-    // 304, and SSE (ROUTE_CHANGED / PERMISSIONS_UPDATED) refreshes it instantly on
-    // real changes. The window only exists for what SSE cannot see (migrations).
-    staleTime: 5 * 60_000,
-  });
-  const roleRow = rolePerms?.[form.role];
-  const roleGrants = (cap: string): boolean => {
-    if (!roleRow) return false;
-    switch (cap) {
-      // This toggle means "show the approval menus", and a role grants that either
-      // through its capability flag OR by listing those pages in nav_pages.
-      case 'can_approve':     return roleRow.canApprove || (roleRow.navPages ?? []).includes('/approvals');
-      case 'can_settle':      return roleRow.canSettle;
-      case 'can_admin':       return roleRow.canAdmin;
-      case 'can_view_all':    return Boolean(roleRow.canViewAll);
-      case 'can_approve_all': return Boolean(roleRow.canApproveAll);
-      default:                return false;
-    }
-  };
 
-  const ALL_CAPS = ['can_approve_all', 'can_view_all', 'can_settle', 'can_admin', 'can_approve'] as const;
+  /* All six. can_submit used to live only on the role: it was absent from this list,
+     from the API whitelist, and from the DB CHECK, so it could not be expressed per
+     user at all. Migration 104 + the whitelist fix closed the other two. */
+  const ALL_CAPS = ['can_approve_all', 'can_view_all', 'can_settle', 'can_admin',
+                    'can_approve', 'can_submit'] as const;
 
-  // Seed the EFFECTIVE state once per user: what the ROLE grants, plus explicit
-  // ALLOWs, minus explicit DENYs. Waits for BOTH queries so a slow /permissions
-  // response can't seed a half-truth. Never re-seeds while the modal is open —
-  // background revalidation must not clobber in-progress edits.
+  // Seed once per user from that user's own rows: explicit ALLOWs, minus explicit
+  // DENYs. Never re-seeds while the modal is open — background revalidation must not
+  // clobber in-progress edits.
   const seededForUserRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!existingOverrides || !rolePerms) return;
+    if (!isNew && !existingOverrides) return;
     if (seededForUserRef.current === (user?.id ?? null)) return;
     seededForUserRef.current = user?.id ?? null;
-    const allow = new Set(existingOverrides.filter((o) => o.effect !== 'DENY').map((o) => o.capability));
-    const deny  = new Set(existingOverrides.filter((o) => o.effect === 'DENY').map((o) => o.capability));
-    setCapOverrides(ALL_CAPS.filter((c) => !deny.has(c) && (allow.has(c) || roleGrants(c))));
-  }, [existingOverrides, rolePerms, user?.id]);
+    /* Creating: a fixed default, not an inherited one — the role has no say. */
+    if (isNew) { setCapOverrides([...NEW_USER_CAPS]); return; }
+    const rows = existingOverrides ?? [];
+    const deny = new Set(rows.filter((o) => o.effect === 'DENY').map((o) => o.capability));
+    const allow = new Set(rows.filter((o) => o.effect !== 'DENY').map((o) => o.capability));
+    setCapOverrides(ALL_CAPS.filter((c) => !deny.has(c) && allow.has(c)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existingOverrides, user?.id]);
 
 
   // Single save: commit the route edits first (if any), then user fields.
@@ -547,20 +588,43 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
     // Store only DIFFERENCES from the role: ALLOW where the user has it and the role
     // doesn't, DENY where the role has it and the user shouldn't. Matching the role
     // stores nothing, so later role changes keep flowing through (inherit).
-    const rows = ALL_CAPS.flatMap((cap) => {
-      const on = capOverrides.includes(cap);
-      const byRole = roleGrants(cap);
-      if (on && !byRole) return [{ capability: cap, effect: 'ALLOW' }];
-      if (!on && byRole) return [{ capability: cap, effect: 'DENY' }];
-      return [];
-    });
+    /* One row per ON toggle. There is no role to differ from any more, so OFF simply
+       means "no row" — a DENY row would be indistinguishable in effect and would only
+       matter if some lower tier granted, which is exactly what was removed.
+       (Existing DENY rows keep working; the resolver still checks them first.) */
+    const rows = ALL_CAPS
+      .filter((cap) => capOverrides.includes(cap))
+      .map((cap) => ({ capability: cap, effect: 'ALLOW' }));
     const key = (r: { capability: string; effect: string }[]) =>
       r.map((x) => `${x.capability}:${x.effect}`).sort().join(',');
     const existingRows = (existingOverrides ?? []).map((o) => ({
       capability: o.capability, effect: o.effect === 'DENY' ? 'DENY' : 'ALLOW',
     }));
-    const payload: Record<string, any> = { ...form, department_id: form.department_id || null };
+    const payload: Record<string, any> = {
+      ...form,
+      department_id: form.department_id || null,
+      /* '' would fail users_role_fkey. An untouched picker means "the default", which
+         is the lowest-ranked role, not an empty string. */
+      role: form.role || defaultRole,
+      nav_pages: navPages,
+    };
     if (key(rows) !== key(existingRows)) payload.cap_overrides = rows;
+    /* A NEW account stores every ON toggle as an explicit ALLOW, not just the
+       differences from its role. Migration 104 materialised the existing users the
+       same way; storing only differences here would leave accounts created after it
+       with no rows at all, and they would lose everything the moment the resolver
+       stops consulting the role. */
+    /* Only a true admin may write capability rows (requireSuperAdmin on the PUT). A
+       delegated admin creating a user would otherwise fail every time on a payload
+       they never asked for; the new account simply inherits its role until a real
+       admin adjusts it. */
+    if (isNew && isSuperAdmin) {
+      payload.cap_overrides = capOverrides.map((capability) => ({ capability, effect: 'ALLOW' }));
+    }
+    /* Creating: there is no id to PUT against yet, so the route edits ride along in
+       the payload and the parent applies them once the POST returns the id. An
+       existing user's slots were already PUT above. */
+    if (isNew && slotPayload) payload.slots = slotPayload;
     if (!payload.password) delete payload.password;
     onSave(payload);
   };
@@ -602,12 +666,25 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
             <input className="input" type="password" value={form.password} onChange={(e) => set('password', e.target.value)} placeholder="••••••••" />
           </div>
           <div>
-            <label className="label">{t('admin_field_role')}</label>
+            {/* 日当 replaces the ROLE picker. A rate is now per person rather than a
+                property of their rank, so two 一般 can be paid differently — which is
+                what the sheet already assumed. The role still exists in the database
+                and still drives capability defaults; it is simply not set from here
+                any more. */}
+            <label className="label">{lang === 'en' ? 'Daily allowance' : '日当'}</label>
             <CustomSelect
-              options={roleOptions}
-              value={form.role}
-              onChange={(v) => set('role', v)}
+              options={DAILY_ALLOWANCE_OPTIONS.map((v) => ({
+                value: String(v),
+                label: `${v.toLocaleString('ja-JP')}円`,
+              }))}
+              value={String(form.daily_allowance_rate ?? 2000)}
+              onChange={(v) => set('daily_allowance_rate', Number(v))}
             />
+            <p className="text-[10px] text-warmgray-400 mt-1">
+              {lang === 'en'
+                ? 'Used for the per-day allowance in settlements.'
+                : '精算の日当計算に使われます。'}
+            </p>
           </div>
           <div>
             <label className="label">{t('admin_field_dept')}</label>
@@ -620,10 +697,29 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
               onChange={(v) => set('department_id', v)}
             />
           </div>
+          <div>
+            <label className="label">{t('admin_field_role')}</label>
+            <CustomSelect
+              options={roleOptions}
+              value={form.role || defaultRole}
+              onChange={(v) => set('role', v)}
+            />
+            <p className="text-[10px] text-warmgray-400 mt-1">
+              {lang === 'en'
+                ? 'Label only — it does not affect allowance or permissions. Used by approval conditions that match on role.'
+                : '表示用の区分です。日当・権限には影響しません（役職で分岐する承認条件のみ参照）。'}
+            </p>
+          </div>
           <div className="col-span-2 flex items-center justify-between gap-4 bg-white/60 border border-white/70 rounded-xl px-4 py-3">
             <div>
-              <p className="text-sm font-semibold text-warmgray-800">Admin access</p>
-              <p className="text-xs text-warmgray-400">Keeps normal role, adds admin panel permissions.</p>
+              <p className="text-sm font-semibold text-warmgray-800">
+                {lang === 'en' ? 'Admin access' : '管理者権限'}
+              </p>
+              <p className="text-xs text-warmgray-400">
+                {lang === 'en'
+                  ? 'Grants every permission and every page. Cannot be narrowed.'
+                  : 'すべての権限とすべてのページを含みます。個別の制限はできません。'}
+              </p>
             </div>
             <button
               type="button"
@@ -687,16 +783,66 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
           </div>
         </div>
 
-        {/* Additional access — per-user capability overrides (edit only) */}
-        {!isNew && (
+        {/* Page access — which pages this user may open. Per user, not per role
+            (ロールの廃止): users.nav_pages, seeded from the role's list by migration 104
+            so nobody's sidebar changed. Shown for a new user too — an account created
+            with no pages would log in to an empty app. */}
+        <div className="border-t border-white/30 pt-4">
+          <p className="text-xs font-bold uppercase tracking-widest text-warmgray-500 mb-3">
+            {lang === 'en' ? 'Page access' : '表示ページ'}
+          </p>
+          <div className={`flex flex-wrap gap-1.5 ${form.is_admin ? 'opacity-60' : ''}`}>
+            {ALL_NAV_ROUTES.map((route) => {
+              /* Admin sees every page server-side and in usePermissions, so the pills
+                 show ON and locked rather than letting an admin deselect one and then
+                 wonder why it is still in their sidebar. Same treatment as the
+                 capability toggles below; nothing derived is written to nav_pages. */
+              const on = form.is_admin || navPages.includes(route);
+              return (
+                <button
+                  key={route}
+                  type="button"
+                  aria-pressed={on}
+                  disabled={form.is_admin}
+                  onClick={() => setNavPages((prev) => orderNavPages(
+                    prev.includes(route) ? prev.filter((r) => r !== route) : [...prev, route]))}
+                  className={`text-[11px] font-bold px-2.5 py-1 rounded-full border transition-colors ${
+                    on ? 'bg-ringo-500 text-white border-ringo-500'
+                       : 'bg-white text-warmgray-500 border-warmgray-200 hover:border-ringo-300'
+                  } ${form.is_admin ? 'cursor-default' : ''}`}
+                >
+                  {navRouteLabel(route, lang)}
+                </button>
+              );
+            })}
+          </div>
+          {form.is_admin ? (
+            <p className="text-[11px] text-warmgray-500 mt-2">
+              {lang === 'en'
+                ? 'Admin access includes every page.'
+                : '管理者権限はすべてのページを含みます。'}
+            </p>
+          ) : navPages.length === 0 && (
+            <p className="text-[11px] text-amber-700 mt-2">
+              {lang === 'en'
+                ? 'No pages selected — this user would sign in to an empty app.'
+                : 'ページが未選択です。このままではログイン後に何も表示されません。'}
+            </p>
+          )}
+        </div>
+
+        {/* Additional access — per-user capability overrides. Available while creating
+            too, so an admin can build a complete profile in one pass instead of
+            saving, reopening, and editing. */}
+        {(
           <div className="border-t border-white/30 pt-4">
             <p className="text-xs font-bold uppercase tracking-widest text-warmgray-500 mb-3">
               {lang === 'en' ? 'Additional Access' : '追加アクセス権限'}
             </p>
             <p className="text-[11px] text-warmgray-400 mb-3">
               {lang === 'en'
-                ? 'Grant specific capabilities beyond this user\'s role. Additive only.'
-                : 'ロール以外に個別で付与する権限です。役職変更は不要です。'}
+                ? 'What this user may do. Set per user - the role grants nothing.'
+                : 'このユーザーができることです。ロールは権限に影響しません。'}
             </p>
             <div className="space-y-2">
               {([
@@ -715,6 +861,9 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                 { cap: 'can_approve',     labelJa: '承認者として指名可能', labelEn: 'Eligible as approver',
                   hintJa: 'ルートに割り当てられた申請は、この権限がなくても承認できます',
                   hintEn: 'Route-assigned approvals work without this; used for eligibility.' },
+                { cap: 'can_submit',      labelJa: '申請の作成',           labelEn: 'Submit applications',
+                  hintJa: '申請を作成・提出できます。外すとフォームを開けなくなります',
+                  hintEn: 'Create and submit applications. Off means no form can be opened.' },
               ] as const).map(({ cap, labelJa, labelEn, hintJa, hintEn }) => {
                 // Admin is a superset server-side, so show these as ON and locked
                 // rather than writing 5 override rows. Persisting derived state would
@@ -723,10 +872,8 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                 // A ROLE grant is only a default: the admin may switch it off for this
                 // one person, which is stored as an explicit DENY.
                 const viaAdmin = form.is_admin;
-                const viaRole  = roleGrants(cap);
                 const implied  = viaAdmin;
                 const on = viaAdmin || capOverrides.includes(cap);
-                const denied = viaRole && !on;
                 return (
                   <label key={cap} className={`flex items-start gap-3 select-none group ${implied ? 'opacity-60' : 'cursor-pointer'}`}>
                     <div
@@ -743,14 +890,6 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                         {viaAdmin ? (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-warmgray-100 text-warmgray-500 border border-warmgray-200/70">
                             {lang === 'en' ? 'VIA ADMIN' : '管理者に含む'}
-                          </span>
-                        ) : denied ? (
-                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200/70">
-                            {lang === 'en' ? 'REVOKED FOR USER' : '個別に解除'}
-                          </span>
-                        ) : on && viaRole ? (
-                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-warmgray-100 text-warmgray-500 border border-warmgray-200/70">
-                            {lang === 'en' ? 'VIA ROLE' : 'ロールに含む'}
                           </span>
                         ) : on && (
                           <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-ringo-50 text-ringo-600 border border-ringo-200/60">
@@ -769,21 +908,16 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
             {form.is_admin ? (
               <p className="text-[11px] text-warmgray-500 mt-3">
                 {lang === 'en'
-                  ? 'Admin access already includes every capability above.'
-                  : '「Admin access」は上記すべての権限を含みます。'}
+                  ? 'Admin access already includes every capability and page above.'
+                  : '管理者権限は上記すべての権限・ページを含みます。'}
               </p>
-            ) : (
-              <p className="text-[11px] text-warmgray-500 mt-3">
-                {lang === 'en'
-                  ? 'Toggles show the effective permission. Turning off one the role grants revokes it for this user only.'
-                  : 'トグルは実際に有効な権限です。ロールで付与された項目をオフにすると、このユーザーのみ解除されます。'}
-              </p>
-            )}
+            ) : null}
           </div>
         )}
 
-        {/* Approval-route (slot) editor — expands the modal to ~2x width */}
-        {!isNew && (
+        {/* Approval-route (slot) editor — expands the modal to ~2x width. Also
+            available while creating; the PUT happens after the POST returns an id. */}
+        {(
           <div className="border-t border-white/30 pt-4">
             <button
               type="button"
@@ -809,7 +943,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
             {slotsOpened && (
               <div className={showSlots ? 'mt-4' : 'hidden'}>
                 <UserSlotsEditor
-                  userId={user!.id}
+                  userId={user?.id ?? null}
                   allUsers={allUsers}
                   departments={departments}
                   onPayloadChange={setSlotPayload}
@@ -927,13 +1061,46 @@ export default function UsersTab({ showToast }: {
     : ROLES.map((r) => ({ value: r, label: ROLE_MAP[r as Role]?.label ?? r }));
 
   const createUser = useMutation({
-    mutationFn: async (data: Record<string, any>) => (await apiClient.post('/admin/users', data)).data,
+    /* One "保存" builds the whole profile. The account has to exist before its
+       capability rows, route slots and notification prefs can be written, so those
+       three go out right after the POST, using the id it returns.
+       Sequential, not Promise.all: if the POST fails there is nothing to attach to,
+       and if an attachment fails the account still exists — so the error names which
+       part is missing instead of silently leaving a half-configured user. */
+    mutationFn: async ({ cap_overrides, slots, notify_email, notify_gchat, gchat_webhook_url, ...data }:
+                       Record<string, any>) => {
+      const step = async (label: string, fn: () => Promise<unknown>) => {
+        try { await fn(); } catch (e: any) {
+          throw new Error(`${label}: ${e.response?.data?.error ?? e.message}`);
+        }
+      };
+      const { id } = (await apiClient.post('/admin/users', data)).data as { id: string };
+      if (cap_overrides?.length) {
+        await step('権限', () =>
+          apiClient.put(`/admin/users/${id}/capability-overrides`, { capabilities: cap_overrides }));
+      }
+      if (slots?.length) {
+        await step('承認ルート', () => apiClient.put(`/admin/users/${id}/approval-slots`, { slots }));
+      }
+      /* Notifications are a separate endpoint; the create POST ignores these fields,
+         so without this call a webhook typed into the create form was thrown away. */
+      await step('通知設定', () => apiClient.patch(`/admin/users/${id}/notifications`, {
+        notify_email, notify_gchat, gchat_webhook_url: gchat_webhook_url || null,
+      }));
+      return { id };
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['admin', 'users'] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'user-overrides'] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'user-slots'] });
+      queryClient.invalidateQueries({ queryKey: ['admin', 'approval-slots'] });
       setEditUser(null);
       showToast('ユーザーを作成しました');
     },
-    onError: (err: any) => showToast(`作成失敗: ${err.message}`, 'error'),
+    /* The account may already exist when a later step failed, so the message says
+       which part did not apply rather than implying nothing was created. */
+    onError: (err: any) => showToast(
+      `作成失敗: ${err.response?.data?.error ?? err.message}`, 'error'),
   });
 
   const updateUser = useMutation({
@@ -954,7 +1121,6 @@ export default function UsersTab({ showToast }: {
       // modal re-opened showing the OLD toggles even though the save succeeded, which
       // looked exactly like "it never saved".
       queryClient.invalidateQueries({ queryKey: ['admin', 'user-overrides'] });
-      queryClient.invalidateQueries({ queryKey: ['permissions'] });
       setEditUser(null);
       showToast('ユーザーを更新しました');
     },
@@ -1218,7 +1384,10 @@ export default function UsersTab({ showToast }: {
             <thead>
               <tr>
                 <th>{t('admin_col_user')}</th>
-                <th>{t('admin_field_role')}</th>
+                {/* ロール column removed (ロールの廃止): a role no longer decides pay or
+                    permissions, so a column for it was three characters of noise on every
+                    row. Admin is what a reader actually scans for, so that badge moved
+                    next to the name. The role itself is still editable in ユーザー設定. */}
                 <th>{t('admin_field_dept')}</th>
                 <th>{t('admin_col_status')}</th>
                 <th></th>
@@ -1235,19 +1404,18 @@ export default function UsersTab({ showToast }: {
                     <div className="flex items-center gap-3 min-w-0">
                       <UserAvatar name={u.full_name} avatarUrl={u.avatar_url} />
                       <div className="min-w-0">
-                        <p className="font-semibold text-warmgray-800 truncate">{u.full_name}</p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="font-semibold text-warmgray-800 truncate">{u.full_name}</p>
+                          {/* Kept from the removed ロール column: admin is the one thing on that
+                              row worth spotting at a glance, and it is not a role. */}
+                          {u.is_admin && (
+                            <span className="shrink-0 inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-ringo-50 text-ringo-700 border border-ringo-200">
+                              Admin
+                            </span>
+                          )}
+                        </div>
                         <p className="text-[11px] text-warmgray-400 truncate">{u.email}</p>
                       </div>
-                    </div>
-                  </td>
-                  <td data-label={t('admin_field_role')}>
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <RoleBadge role={u.role} />
-                      {u.is_admin && (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-ringo-50 text-ringo-700 border border-ringo-200">
-                          Admin
-                        </span>
-                      )}
                     </div>
                   </td>
                   <td data-label={t('admin_field_dept')} className="text-warmgray-500 text-xs">{u.department_name ?? '—'}</td>

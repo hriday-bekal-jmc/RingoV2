@@ -4,7 +4,7 @@ import path from 'path';
 import { z } from 'zod';
 import { query, withTransaction } from '../config/db';
 import { isAdminUser, requireAuth } from '../middlewares/authMiddleware';
-import { canRoleSettle } from '../services/rolePermissionsCache';
+import { can } from '../services/capabilities';
 import { insertOutboxEvent } from '../services/eventOutbox';
 import { computeApplicationRecipients } from '../services/eventRecipients';
 import { invalidateDashboardCache } from '../services/dashboardCache';
@@ -45,14 +45,13 @@ const CsvExportSchema = z.object({
 const router = Router();
 router.use(requireAuth);
 
-// Dynamic settle guard — reads can_settle from role_permissions table (Redis-cached, 60s TTL).
-// Admin flag (is_admin) always passes. No hardcoded role list.
+/* 精算管理 guard. Goes through the one resolver like every other capability check.
+   It used to call canRoleSettle(role, isAdmin, capOverrides) — which read the ROLE's
+   flag and, worse, took only the ALLOW list: a per-user DENY on can_settle did not
+   close this page. Passing the whole actor is exactly why can() takes one. */
 async function requireAccounting(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const role         = req.user?.role          ?? '';
-  const isAdmin      = isAdminUser(req.user);
-  const capOverrides = req.user?.cap_overrides ?? [];
   try {
-    const allowed = await canRoleSettle(role, isAdmin, capOverrides);
+    const allowed = await can(req.user, 'can_settle');
     if (!allowed) {
       res.status(403).json({ error: 'この機能は精算管理権限を持つユーザーのみ利用できます' });
       return;
@@ -60,7 +59,7 @@ async function requireAccounting(req: Request, res: Response, next: NextFunction
     next();
   } catch (err) {
     // DB/Redis failure — fall back to admin-only to avoid silently opening access
-    if (isAdmin) { next(); return; }
+    if (isAdminUser(req.user)) { next(); return; }
     res.status(403).json({ error: 'この機能は精算管理権限を持つユーザーのみ利用できます' });
   }
 }

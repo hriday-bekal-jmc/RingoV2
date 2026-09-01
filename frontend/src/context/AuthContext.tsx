@@ -12,6 +12,8 @@ export interface User {
   department_name?: string;
   avatar_url?: string | null;
   daily_allowance_rate?: number | null;
+  /** Pages this user may open (users.nav_pages). Drives the sidebar. */
+  nav_pages?: string[] | null;
   // Notification preferences
   notify_email:      boolean;
   notify_gchat:      boolean;
@@ -52,6 +54,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Fingerprint = role + department_id. Change → all React Query caches stale.
   const fingerprintRef = useRef<string>('');
 
+  /* What, if it changes, means the cached data for this user may be wrong. Now
+     includes the capability rows and the page list: since ロールの廃止 those ARE the
+     permissions, and a grant that lands without flushing leaves the previous
+     answers (dashboard counts, approval lists) painted on screen. */
+  const fingerprint = (u: User | null): string => [
+    u?.role ?? '', u?.is_admin ? '1' : '0', u?.department_id ?? '',
+    (u?.cap_overrides ?? []).join(','), (u?.cap_denies ?? []).join(','),
+    (u?.nav_pages ?? []).join(','),
+  ].join('|');
+
   const fetchMe = useCallback(async (isFirstLoad = false) => {
     try {
       // Cold start: index.html kicks off /auth/me in parallel with the JS
@@ -66,7 +78,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const early = await pre;
         if (early !== null) {
           const fresh: User | null = early.ok ? (early.body?.user ?? null) : null;
-          fingerprintRef.current = `${fresh?.role ?? ''}|${fresh?.is_admin ? '1' : '0'}|${fresh?.department_id ?? ''}`;
+          fingerprintRef.current = fingerprint(fresh);
           setUser(fresh);
           return;
         }
@@ -75,11 +87,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       const res = await apiClient.get('/auth/me');
       const fresh: User | null = res.data.user ?? null;
-      const fp = `${fresh?.role ?? ''}|${fresh?.is_admin ? '1' : '0'}|${fresh?.department_id ?? ''}`;
+      const fp = fingerprint(fresh);
 
       if (!isFirstLoad && fingerprintRef.current && fingerprintRef.current !== fp) {
-        // Role or department changed while user was logged in.
-        // Flush all React Query caches so dept/role-filtered data refetches.
+        // Something that scopes this user's data changed while they were logged in
+        // (department, admin flag, capability rows, page access).
+        // Flush all React Query caches so the filtered data refetches.
         queryClient.invalidateQueries();
       }
 

@@ -23,6 +23,9 @@ import TransportationDetail from '../forms/TransportationDetail';
 import { FieldValueContent, isLongField } from '../forms/FieldValueDisplay';
 import FileThumb from '../common/FileThumb';
 import { fieldColSpanClass, flattenFieldGroups } from '../forms/fieldLayout';
+import DetailTableView from '../forms/DetailTableView';
+import ViewModeToggle, { useDetailViewMode } from '../forms/ViewModeToggle';
+import type { DetailViewMode } from '../forms/detailView';
 import PatternBadge from '../common/PatternBadge';
 import CollapsibleComment from '../common/CollapsibleComment';
 import { ActedForBox } from '../common/ActedAs';
@@ -199,6 +202,12 @@ export default function AdminAppDetailModal({ appId, onClose }: Props) {
     staleTime: 30_000,
   });
 
+  /* 表形式 — resolved once for the whole modal so 稟議フォーム and 精算フォーム never disagree.
+     Keyed on template_name, the same key the detail page and the approval modal use, so a
+     reader who switched a form to a table sees it that way wherever they open it. */
+  const { mode: viewMode, setMode: setViewMode, available: tableViewAvailable } =
+    useDetailViewMode(data?.application.schema_definition, data?.application.template_name);
+
   return createPortal(
     <div className="fixed inset-0 z-[70] flex items-center justify-center p-2 md:p-4">
       <div className="absolute inset-0 bg-warmgray-900/60 backdrop-blur-sm" onClick={onClose} />
@@ -307,6 +316,10 @@ export default function AdminAppDetailModal({ appId, onClose }: Props) {
                   schema={data.application.schema_definition}
                   files={data.files}
                   lang={lang}
+                  view={viewMode}
+                  toggle={tableViewAvailable
+                    ? <ViewModeToggle mode={viewMode} onChange={setViewMode} dense />
+                    : null}
                 />
               )}
               {data.application.settlement_data && (
@@ -317,6 +330,7 @@ export default function AdminAppDetailModal({ appId, onClose }: Props) {
                   schema={data.application.settlement_schema}
                   files={data.files}
                   lang={lang}
+                  view={viewMode}
                 />
               )}
               <TimelineCard steps={data.steps} lang={lang} dateLocale={dateLocale} />
@@ -470,13 +484,19 @@ function parseFileValue(
   });
 }
 
-function FormDataCard({ title, accent, data, schema, files, lang }: {
+function FormDataCard({ title, accent, data, schema, files, lang, view = 'fields', toggle }: {
   title:  string;
   accent: 'ringo' | 'teal';
   data:   Record<string, unknown>;
   schema: { fields: FormField[] } | null;
   files:  FileRow[];
   lang:   'ja' | 'en';
+  /** 表形式. This modal has its OWN field renderer (admin-only file tiles carrying
+   *  uploaded_files metadata), so it cannot just be DetailFieldGrid — the table mode
+   *  delegates to the shared DetailTableView instead of growing a third table. */
+  view?:  DetailViewMode;
+  /** Header slot. Passed to the FIRST card only, so one switch drives both cards. */
+  toggle?: React.ReactNode;
 }) {
   const fields = flattenFieldGroups(schema?.fields ?? []);
   const entries = fields.length > 0
@@ -496,7 +516,11 @@ function FormDataCard({ title, accent, data, schema, files, lang }: {
       <div className="flex items-center gap-2 pb-2 border-b border-white/30">
         <span className={`w-1 h-4 rounded-full ${accent === 'teal' ? 'bg-teal-500' : 'bg-ringo-500'}`} />
         <p className="text-sm font-bold text-warmgray-800">{title}</p>
+        {toggle && <div className="ml-auto">{toggle}</div>}
       </div>
+      {view === 'table' ? (
+        <DetailTableView schemaFields={schema?.fields} data={data} dense />
+      ) : (
       <dl className="grid grid-cols-1 md:grid-cols-12 gap-x-4 gap-y-3">
         {entries.map((f) => {
           const isFile = f.type === 'file';
@@ -550,6 +574,7 @@ function FormDataCard({ title, accent, data, schema, files, lang }: {
           );
         })}
       </dl>
+      )}
     </div>
   );
 }

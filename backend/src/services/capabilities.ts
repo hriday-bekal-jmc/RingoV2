@@ -12,18 +12,26 @@
  *   1. is_admin              → true for every capability. Absolute on purpose — a
  *                              partially-denied admin would be incoherent; drop the
  *                              admin flag itself to restrict someone.
- *   2. per-user DENY         → false, even if the role grants it (migration 089).
- *                              This is the "everyone in this role except her" case.
+ *   2. per-user DENY         → false. Kept even though nothing below it grants any
+ *                              more: a DENY row is an explicit statement, and
+ *                              deleting the tier would make every stored DENY
+ *                              silently equivalent to "no row".
  *   3. per-user ALLOW        → true
- *   4. role_permissions flag → the role's default
- *   5. otherwise             → false
+ *   4. otherwise             → false
+ *
+ * THE ROLE TIER IS GONE (ロールの廃止). role_permissions no longer grants anything;
+ * permissions are per user, edited in ユーザー設定. Migration 104 materialised every
+ * role grant as an explicit ALLOW row first, so this change moved nobody's access —
+ * its proof query lists any user it would have. Deploying this code BEFORE running
+ * 104 would leave every non-admin with nothing, so run the migration first.
+ *
+ * The role survives as a label: an org-chart tile, and the value that ROLE_IN /
+ * ROLE_NOT_IN approval conditions match on (migration 101). It grants no access.
  *
  * Scope vs capability: a capability says WHAT actions are allowed; it does not by
  * itself decide WHICH records are visible. Record scope lives in authz.ts
  * (assertCanReadApp) — keep the two separate.
  */
-import { getRolePermissions } from './rolePermissionsCache';
-
 export type Capability =
   | 'can_submit'
   | 'can_approve'      // eligible to be assigned as an approver (see 088)
@@ -50,10 +58,7 @@ export async function can(actor: CapActor | null | undefined, cap: Capability): 
   if (!actor) return false;
   if (isSuperAdmin(actor)) return true;                  // 1. admin = superset
   if (actor.cap_denies?.includes(cap)) return false;     // 2. explicit deny wins
-  if (actor.cap_overrides?.includes(cap)) return true;   // 3. per-user grant
-  const map = await getRolePermissions();                // 4. role default (cached)
-  const entry = map[actor.role ?? ''];
-  return entry ? Boolean(entry[cap]) : false;
+  return Boolean(actor.cap_overrides?.includes(cap));    // 3. per-user grant, else false
 }
 
 /** Resolve several at once — one cache read instead of N. */
@@ -64,12 +69,9 @@ export async function capsOf(
   const out = {} as Record<Capability, boolean>;
   if (!actor) { for (const c of caps) out[c] = false; return out; }
   if (isSuperAdmin(actor)) { for (const c of caps) out[c] = true; return out; }
-  const map = await getRolePermissions();
-  const entry = map[actor.role ?? ''];
   for (const c of caps) {
-    out[c] = actor.cap_denies?.includes(c)
-      ? false                                            // explicit deny wins
-      : (actor.cap_overrides?.includes(c) || Boolean(entry?.[c]));
+    out[c] = !actor.cap_denies?.includes(c)              // explicit deny wins
+             && Boolean(actor.cap_overrides?.includes(c));
   }
   return out;
 }

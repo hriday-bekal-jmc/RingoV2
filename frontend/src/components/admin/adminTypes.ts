@@ -13,6 +13,10 @@ export interface User {
   notify_email:      boolean;
   notify_gchat:      boolean;
   gchat_webhook_url: string | null;
+  /** 日当 (yen/day), set per user. Falls back to the role's rate when null. */
+  daily_allowance_rate?: number | null;
+  /** Pages this user may open. Per user, not per role (migration 104). */
+  nav_pages?: string[] | null;
 }
 
 export interface Department { id: string; name: string; code: string }

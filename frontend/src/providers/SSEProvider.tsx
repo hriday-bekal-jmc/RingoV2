@@ -158,10 +158,13 @@ const ADMIN_REF_KEYS: Record<string, KeyList> = {
   // a reminder that "I mapped departments" is not the same as "I mapped every department key".
   departments:   [['admin', 'departments'], ['admin', 'departments-list'],
                   ['admin', 'users']],                              // users show dept names
-  roles:         [['admin', 'roles'], ['admin-role-permissions'], ['allowance-rates']],
+  roles:         [['admin', 'roles'], ['admin-role-permissions']],
   permissions:   [['admin-role-permissions'], ['permissions'], ['admin', 'users']],
   notifications: [['admin', 'notification-templates'], ['admin', 'notify-var-defs']],
-  allowance:     [['allowance-rates']],
+  /* 'allowance' scope kept as a no-op target: the server still names it when a role
+     is deleted, and an unknown scope must not throw. Nothing queries role rates now
+     — 日当 rides on ['admin','users'] with the rest of the user record. */
+  allowance:     [['admin', 'users']],
   templates:     [['admin', 'templates'], ['form-templates'], ['templates'], ['template']],
   routes:        [['admin', 'approval-patterns'], ['admin', 'approval-slots'],
                   ['admin', 'template-patterns'], ['admin', 'template-conditions'],

@@ -1278,7 +1278,11 @@ function RepeatGroupInput({
       return lang === 'en' ? `Add at least ${minRows} row(s).` : `${minRows}行以上追加してください。`;
     }
     for (const [rowIndex, row] of storedRows.entries()) {
-      for (const child of childFields) {
+      /* Only the children this row actually SHOWS. A child hidden by an unmet condition cannot
+         be filled in, so requiring it is a submit the applicant can never satisfy: a 代休=無 row
+         demanded 代休取得予定日, which is not on screen for that row. The render filter alone was
+         not enough — this validator is the second place that has to agree with the condition. */
+      for (const child of rowVisibleChildren(childFields, row)) {
         if (!child.required) continue;
         if (isEmptyValue(row[child.name])) {
           return `${localizedLabel(child, lang)} ${lang === 'en' ? `is required in row ${rowIndex + 1}.` : `は${rowIndex + 1}行目で必須です。`}`;

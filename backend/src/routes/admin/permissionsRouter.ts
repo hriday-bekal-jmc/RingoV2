@@ -2,7 +2,6 @@ import { Router, Request, Response } from 'express';
 import { withTransaction, pool } from '../../config/db';
 import { insertOutboxEvent } from '../../services/eventOutbox';
 import { invalidateAdminReferenceCache } from '../../services/adminReferenceCache';
-import { invalidateRolePermissionsCache } from '../../services/rolePermissionsCache';
 import { validateBody } from '../../middlewares/validate';
 import { updatePermissionsSchema, type UpdatePermissionsBody } from '../../schemas/adminSchemas';
 import type pg from 'pg';
@@ -96,7 +95,6 @@ router.patch('/role-permissions/:role', requireSuperAdmin, validateBody(updatePe
       return updateRes.rows[0];
     });
 
-    invalidateRolePermissionsCache();
     // Also push: PERMISSIONS_UPDATED only refreshes the viewer's own effective
     // permissions, not another admin's open permissions table.
     void invalidateAdminReferenceCache('permissions');

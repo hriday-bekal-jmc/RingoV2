@@ -97,6 +97,28 @@ function stageFilterFor(routeStage: ApprovalStage, patternId: number): SlotType[
 //   5. Last `computed: true` number field (any)
 //   6. First plain number field
 //   7. 0 (no numeric fields found)
+/**
+ * The applicant's own 日当, for `_daily_rate` in settlement formulas
+ * (e.g. BUSINESS_TRIP's daily_allowance_total = daily_allowance_days_total*_daily_rate).
+ *
+ * EVERY settlement recompute must pass this. applyComputedFormData OVERWRITES computed
+ * fields, so a call that omits it does not merely skip the 日当 — it rewrites
+ * daily_allowance_total to 0, and every total that references it (settlement_total is
+ * the amount_field, i.e. what accounting pays) collapses with it. That was the case on
+ * 精算の再提出 after a 差し戻し: the first submission was correct and the resubmission
+ * silently zeroed the whole settlement.
+ *
+ * Migration 103 made the column NOT NULL DEFAULT 2000, so a missing row means the user
+ * is gone, not that a default is needed.
+ */
+export async function applicantDailyRate(client: pg.PoolClient, applicantId: string): Promise<number> {
+  const r = await client.query(
+    `SELECT daily_allowance_rate::int AS daily_rate FROM users WHERE id = $1`,
+    [applicantId],
+  );
+  return (r.rows[0]?.daily_rate as number | undefined) ?? 0;
+}
+
 interface AmountField {
   name: string; type: string;
   computed?: boolean; sum_target?: string; formula?: string; amount_field?: boolean;
@@ -648,17 +670,17 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
         throw Object.assign(new Error('このテンプレートは精算に対応していません'), { status: 422 });
       }
       const settlementSchema = tmplRes.rows[0]?.settlement_schema;
-      // Read applicant's daily rate fresh from allowance_rates (not the cached users column)
-      // so any admin changes to rates are reflected immediately without waiting for re-login.
-      const rateRes = await client.query(
-        `SELECT COALESCE(ar.daily_rate_yen, u.daily_allowance_rate, 3000)::int AS daily_rate
-         FROM users u
-         LEFT JOIN allowance_rates ar ON ar.role = u.role
-         WHERE u.id = $1`,
-        [applicant_id],
-      );
-      const dailyRate: number = rateRes.rows[0]?.daily_rate ?? 3000;
-      const normalizedSettlementData = applyComputedFormData(settlementSchema, { _daily_rate: dailyRate, ...settlement_data });
+      /* The applicant's OWN 日当 — the only source (migration 103 makes the column
+         NOT NULL DEFAULT 2000, so there is nothing to fall back to). This used to
+         read allowance_rates FIRST, which made the per-user value unreachable for
+         settlement money: every role had a rate, so the COALESCE never fell through.
+         A personal 日当 changed what the screen showed while the amount actually paid
+         stayed on the role's rate. */
+      const dailyRate = await applicantDailyRate(client, applicant_id);
+      /* The rate goes in the CONTEXT argument, never in the payload: a client-supplied
+         `_daily_rate` cannot outrank it whatever the object literal looks like. */
+      const normalizedSettlementData = applyComputedFormData(
+        settlementSchema, settlement_data, { _daily_rate: dailyRate });
       if (settlementSchema) {
         const errors = validateFormData(settlementSchema, normalizedSettlementData);
         if (errors.length > 0) {
@@ -695,13 +717,18 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
       const expectedAmount = parseFloat(String(originalFormData?.expected_amount ?? 0)) || 0;
       const actualAmount = detectSettlementAmount(settlementSchema ?? null, normalizedSettlementData);
       await client.query(
-        `INSERT INTO settlements (application_id, expected_amount, actual_amount, settlement_data, status)
-         VALUES ($1, $2, $3, $4::jsonb, 'PENDING_VERIFICATION')
+        /* daily_rate_applied: the 日当 単価 this settlement was actually computed with
+           (migration 105). Written at submission and never revised — a later change to
+           the user's 日当 must not silently reinterpret money already claimed. */
+        `INSERT INTO settlements (application_id, expected_amount, actual_amount, settlement_data, status,
+                                  daily_rate_applied)
+         VALUES ($1, $2, $3, $4::jsonb, 'PENDING_VERIFICATION', $5)
          ON CONFLICT (application_id) DO UPDATE SET
-           actual_amount    = EXCLUDED.actual_amount,
-           settlement_data  = EXCLUDED.settlement_data,
-           updated_at       = CURRENT_TIMESTAMP`,
-        [req.params.id, expectedAmount, actualAmount, JSON.stringify(normalizedSettlementData)],
+           actual_amount      = EXCLUDED.actual_amount,
+           settlement_data    = EXCLUDED.settlement_data,
+           daily_rate_applied = EXCLUDED.daily_rate_applied,
+           updated_at         = CURRENT_TIMESTAMP`,
+        [req.params.id, expectedAmount, actualAmount, JSON.stringify(normalizedSettlementData), dailyRate],
       );
 
       // Clear any stale settlement steps (idempotent — safe to resubmit settlement)
@@ -836,7 +863,10 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
         [template_id, template_version_id],
       );
       const settlementSchema = schemaRes.rows[0]?.settlement_schema;
-      const normalizedSettlementData = applyComputedFormData(settlementSchema, settlement_data);
+      const settlementRate = await applicantDailyRate(client, applicant_id);
+      const normalizedSettlementData = applyComputedFormData(
+        settlementSchema, settlement_data, { _daily_rate: settlementRate },
+      );
       // Skip schema validation only for custom-renderer forms (transportation etc.).
       // Admin-built pattern_id=2 forms ARE validated against schema.
       if (settlementSchema && !skipValidation) {
@@ -908,10 +938,13 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
         // (same fix as the direct branch; not a hardcoded actual_amount key).
         const actualAmount = detectSettlementAmount(settlementSchema, normalizedSettlementData);
         await client.query(
+          /* Re-stamped: a resubmission after 差し戻し is a fresh submission, computed
+             with the rate read moments ago, so the record must say that rate. */
           `UPDATE settlements
-           SET actual_amount = $2, settlement_data = $3::jsonb, updated_at = CURRENT_TIMESTAMP
+           SET actual_amount = $2, settlement_data = $3::jsonb, daily_rate_applied = $4,
+               updated_at = CURRENT_TIMESTAMP
            WHERE application_id = $1`,
-          [req.params.id, actualAmount, JSON.stringify(normalizedSettlementData)],
+          [req.params.id, actualAmount, JSON.stringify(normalizedSettlementData), settlementRate],
         );
       }
 
@@ -1334,7 +1367,15 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
               t.component_type,
               u.full_name AS applicant_name,
               u.avatar_url AS applicant_avatar,
-              COALESCE(ar.daily_rate_yen, u.daily_allowance_rate, 3000)::int AS applicant_daily_rate,
+              /* The applicant's own 日当 — same single source the settlement calculation
+                 uses. A display that disagrees with what is paid is worse than none. */
+              u.daily_allowance_rate::int AS applicant_daily_rate,
+              /* The rate this settlement was actually computed with (migration 105).
+                 Differs from applicant_daily_rate whenever the user's 日当 changed
+                 after submission — that difference is the whole point of storing it,
+                 so read money from THIS one and the current rate only as a default
+                 for a settlement not yet submitted. NULL = submitted before 105. */
+              s.daily_rate_applied AS settlement_daily_rate,
               s.transfer_date, s.transfer_proof_url, s.accounting_note,
               s.expected_amount,
               COALESCE(s.adjusted_amount, s.actual_amount) AS settled_actual_amount,
@@ -1346,7 +1387,6 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
        JOIN form_templates t ON a.template_id = t.id
        LEFT JOIN form_template_versions v ON v.id = a.template_version_id
        LEFT JOIN users u ON a.applicant_id = u.id
-       LEFT JOIN allowance_rates ar ON ar.role = u.role
        LEFT JOIN settlements s ON s.application_id = a.id
        LEFT JOIN users adj_u ON adj_u.id = s.adjusted_by
        WHERE a.id = $1`,

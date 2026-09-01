@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import Layout from '../components/common/Layout';
@@ -19,11 +19,45 @@ export default function Profile() {
   const [name, setName] = useState(user?.full_name ?? '');
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
 
-  // Notification settings — typed properly now that User interface includes these fields
+  /* Notification settings.
+     These are SEEDED, not derived, so they must be seeded from a user object that
+     actually carries them. /auth/login used to return a hand-built object without
+     notify_email / notify_gchat / gchat_webhook_url, so straight after signing in
+     this page fell back to its defaults — email on, Chat off, webhook blank — and
+     showed settings the user had never chosen. Pressing 保存する then WROTE those
+     defaults over the real ones, turning Chat notifications off and wiping the
+     webhook. That is the admin-screen-vs-profile mismatch, and it was destructive.
+     Login returns the full profile now; the effect below covers the remaining case
+     where /auth/me resolves after this component has already mounted. */
   const [notifyEmail,   setNotifyEmail]  = useState<boolean>(user?.notify_email  ?? true);
   const [notifyGchat,   setNotifyGchat]  = useState<boolean>(user?.notify_gchat  ?? false);
   const [webhookUrl,    setWebhookUrl]   = useState<string>(user?.gchat_webhook_url ?? '');
   const [notifStatus,   setNotifStatus]  = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+
+  /* Re-seed whenever the SERVER's copy changes — an admin editing this user's
+     notification settings now pushes user-state-changed over SSE, AuthContext
+     refetches /auth/me, and this page has to follow or the two screens disagree
+     again.
+
+     Compared against the last SERVER snapshot, not against the current inputs. That
+     distinction is the whole trick: a background refresh that carries the same values
+     we last seeded is a no-op (so edits in progress survive), while genuinely new
+     values from the server do land. Seeding only once per user id would have frozen
+     this page against the admin's change; re-seeding on every render of `user` would
+     have wiped a half-typed webhook. */
+  const lastServerSnapshot = useRef<string | null>(null);
+  useEffect(() => {
+    if (!user?.id) return;
+    if (user.notify_email === undefined && user.notify_gchat === undefined) return;
+    const snapshot = JSON.stringify([
+      user.id, user.notify_email, user.notify_gchat, user.gchat_webhook_url ?? '',
+    ]);
+    if (lastServerSnapshot.current === snapshot) return;
+    lastServerSnapshot.current = snapshot;
+    setNotifyEmail(user.notify_email ?? true);
+    setNotifyGchat(user.notify_gchat ?? false);
+    setWebhookUrl(user.gchat_webhook_url ?? '');
+  }, [user?.id, user?.notify_email, user?.notify_gchat, user?.gchat_webhook_url]);
 
   const webhookValid = !webhookUrl || webhookUrl.startsWith('https://chat.googleapis.com/');
 
@@ -40,6 +74,11 @@ export default function Profile() {
       const saved = res.data.notifications as {
         notify_email: boolean; notify_gchat: boolean; gchat_webhook_url: string | null;
       };
+      /* Keep the snapshot in step with what we just saved, so the /auth/me that
+         follows is recognised as "same as ours" and does not re-seed over the top. */
+      lastServerSnapshot.current = JSON.stringify([
+        user?.id, saved.notify_email, saved.notify_gchat, saved.gchat_webhook_url ?? '',
+      ]);
       setUser((prev) => prev ? { ...prev, ...saved } : prev);
       setNotifStatus('saved');
       setTimeout(() => setNotifStatus('idle'), 2500);
@@ -47,7 +86,7 @@ export default function Profile() {
       setNotifStatus('error');
       setTimeout(() => setNotifStatus('idle'), 3000);
     }
-  }, [notifyEmail, notifyGchat, webhookUrl, webhookValid, setUser]);
+  }, [notifyEmail, notifyGchat, webhookUrl, webhookValid, setUser, user?.id]);
   const [avatarStatus, setAvatarStatus] = useState<'idle' | 'uploading' | 'saved' | 'error'>('idle');
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);

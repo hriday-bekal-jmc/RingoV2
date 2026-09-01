@@ -152,6 +152,64 @@ UPDATE form_template_versions ftv
    AND NOT EXISTS (SELECT 1 FROM applications a WHERE a.template_version_id = ftv.id);
 
 
+/* ── When the active version is LOCKED to applications, publish a new one ──────
+   The refresh above deliberately skips any version an application points at: that
+   version IS the schema those applications were submitted under. But skipping it
+   leaves the form in a worse state than either outcome — the canonical row gains
+   部数 while the version every NEW submission is built from does not, so the field
+   simply never appears on the form.
+
+   So: if the active version is out of step with the canonical row AND something is
+   locked to it, deactivate it and publish the canonical schema as the next version.
+   History keeps its own copy, new submissions get the current form.
+
+   Idempotent: once the active version matches the canonical row this does nothing,
+   so re-running the file cannot pile up versions.                              */
+DO $$
+DECLARE
+  tpl        UUID;
+  canon      JSONB;
+  canon_settle JSONB;
+  act_id     UUID;
+  act_schema JSONB;
+  next_no    INT;
+BEGIN
+  SELECT id, schema_definition, settlement_schema
+    INTO tpl, canon, canon_settle
+    FROM form_templates WHERE code = 'COLOR_PRINT';
+  IF tpl IS NULL THEN RETURN; END IF;
+
+  SELECT id, schema_definition INTO act_id, act_schema
+    FROM form_template_versions
+   WHERE template_id = tpl AND is_active = TRUE
+   LIMIT 1;
+  IF act_id IS NULL THEN RETURN; END IF;
+
+  /* Already current — nothing to publish. */
+  IF act_schema = canon THEN RETURN; END IF;
+
+  /* Free to edit in place, and the UPDATE above already did. */
+  IF NOT EXISTS (SELECT 1 FROM applications WHERE template_version_id = act_id) THEN
+    RETURN;
+  END IF;
+
+  SELECT COALESCE(MAX(version_number), 0) + 1 INTO next_no
+    FROM form_template_versions WHERE template_id = tpl;
+
+  UPDATE form_template_versions SET is_active = FALSE WHERE template_id = tpl;
+
+  INSERT INTO form_template_versions
+    (template_id, version_number, schema_definition, settlement_schema, is_active, notes)
+  VALUES
+    (tpl, next_no, canon, canon_settle, TRUE,
+     '部数を追加 / 件名を編集可に（097 再実行。旧版は申請が参照しているため保持）');
+
+  RAISE NOTICE
+    '097: v% を新しい有効バージョンとして発行しました（旧版 v% は申請が参照しているため保持）。',
+    next_no, (SELECT version_number FROM form_template_versions WHERE id = act_id);
+END $$;
+
+
 /* ── Approval route: 「稟議のみ（総務要承認）」 ───────────────────────────────
    Fails LOUDLY if the pattern is missing. A 稟議のみ form with no approval
    pattern resolves to ZERO steps, and zero steps means

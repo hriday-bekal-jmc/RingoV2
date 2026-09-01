@@ -3,8 +3,9 @@ import argon2 from 'argon2';
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
-import { query } from '../config/db';
+import { query, withTransaction } from '../config/db';
 import {
+  AUTH_PROFILE_PREFIX,
   cacheUserState,
   invalidateUserStateCache,
   loadUserState,
@@ -15,6 +16,9 @@ import { authLimiter } from '../middlewares/rateLimit';
 import { env, SUPER_ADMIN_EMAILS } from '../config/env';
 import { downloadGoogleAvatar } from './avatarRoutes';
 import { getJsonCache, setJsonCache } from '../services/cache';
+import { isValidGChatWebhook } from '../services/gchatService';
+import { invalidateAdminReferenceCache } from '../services/adminReferenceCache';
+import { insertOutboxEvent } from '../services/eventOutbox';
 
 const router = Router();
 const AUTH_PROFILE_TTL_SEC = 5 * 60;
@@ -62,7 +66,7 @@ async function issueToken(
 }
 
 async function loadAuthProfile(userId: string): Promise<Record<string, unknown> | null> {
-  const key = `auth_profile:${userId}`;
+  const key = `${AUTH_PROFILE_PREFIX}:${userId}`;
   const cached = await getJsonCache<Record<string, unknown>>(key);
   if (cached) return cached;
 
@@ -73,12 +77,12 @@ async function loadAuthProfile(userId: string): Promise<Record<string, unknown> 
     const [profileRes, overridesRes] = await Promise.all([
       query(
         `SELECT u.id, u.full_name, u.email, u.role, u.is_admin, u.department_id, u.avatar_url,
-                COALESCE(u.daily_allowance_rate, ar.daily_rate_yen) AS daily_allowance_rate,
+                u.daily_allowance_rate AS daily_allowance_rate,
+                u.nav_pages,
                 d.name AS department_name,
                 u.notify_email, u.notify_gchat, u.gchat_webhook_url
          FROM users u
          LEFT JOIN departments d ON u.department_id = d.id
-         LEFT JOIN allowance_rates ar ON ar.role = u.role
          WHERE u.id = $1 AND u.is_active = TRUE`,
         [userId],
       ),
@@ -165,16 +169,20 @@ router.post('/login', authLimiter, async (req: Request, res: Response): Promise<
     if (!valid) { res.status(401).json({ error: 'メールアドレスまたはパスワードが正しくありません' }); return; }
 
     const token = await issueToken(user);
-    await loadAuthProfile(user.id);
+    /* Return the SAME shape /auth/me does — this used to hand-assemble six fields and
+       omit department_name, nav_pages, daily_allowance_rate and the capability lists.
+       Anything reading those was wrong until the next /auth/me: the 参加者 picker lost
+       its 所属部署 option (it keys off department_name) for a whole session, and the
+       sidebar fell back to the dashboard-only default. One loader, one shape. */
+    const profile = await loadAuthProfile(user.id);
     res.cookie('token', token, COOKIE_OPTS);
     res.json({
       user: {
-        id: user.id,
-        full_name: user.full_name,
-        email: user.email,
-        role: user.role,
+        ...(profile ?? {}),
+        /* SUPER_ADMIN_EMAILS is an env-level override the profile query does not know
+           about. Keep OR-ing it here so a configured super admin is not demoted by the
+           column alone. */
         is_admin: Boolean(user.is_admin) || SUPER_ADMIN_EMAILS.has(user.email.toLowerCase()),
-        department_id: user.department_id,
       },
     });
   } catch (err) {
@@ -213,7 +221,11 @@ router.patch('/me/notifications', requireAuth, async (req: Request, res: Respons
   };
 
   // Validate webhook URL if provided and non-empty
-  if (gchat_webhook_url && !gchat_webhook_url.startsWith('https://chat.googleapis.com/')) {
+  /* Parsed hostname check, the same one the admin route uses. This path had only a
+     startsWith test, so a user could save https://chat.googleapis.com@evil.com/... —
+     prefix matches, hostname is evil.com — and have their own approval notifications
+     posted to a server they control. */
+  if (gchat_webhook_url && !isValidGChatWebhook(gchat_webhook_url)) {
     res.status(400).json({ error: 'Google Chat Webhook URLが無効です' }); return;
   }
 
@@ -222,18 +234,44 @@ router.patch('/me/notifications', requireAuth, async (req: Request, res: Respons
       `UPDATE users
        SET notify_email      = COALESCE($1, notify_email),
            notify_gchat      = COALESCE($2, notify_gchat),
-           gchat_webhook_url = CASE WHEN $3::text IS NOT NULL THEN $3 ELSE gchat_webhook_url END,
+           /* $5 says whether the caller SENT the field at all, which is the only way
+              to tell "leave it alone" from "clear it". Keyed on $3 IS NOT NULL, an
+              empty box could never be saved: '' became NULL, NULL meant untouched,
+              and the old webhook came straight back. */
+           gchat_webhook_url = CASE WHEN $5::boolean THEN $3 ELSE gchat_webhook_url END,
            updated_at        = NOW()
        WHERE id = $4 AND is_active = TRUE
        RETURNING id, notify_email, notify_gchat, gchat_webhook_url`,
       [
         notify_email ?? null,
         notify_gchat ?? null,
-        gchat_webhook_url !== undefined ? (gchat_webhook_url || null) : null,
+        gchat_webhook_url ? gchat_webhook_url : null,
         req.user!.id,
+        gchat_webhook_url !== undefined,
       ],
     );
     if (r.rows.length === 0) { res.status(404).json({ error: 'ユーザーが見つかりません' }); return; }
+
+    /* The cached /auth/me profile is now wrong — it holds the OLD notification
+       settings for up to its 5-minute TTL, which is why a save here did not show up
+       on the admin screen (or on this user's next page load) until the cache aged
+       out. Drop it, then tell the admin screens: their user list is server-cached
+       too, and ADMIN_REF_UPDATED is what refreshes it live. */
+    await invalidateUserStateCache(req.user!.id);
+    void invalidateAdminReferenceCache('users');
+    /* Also push to THIS user's other sessions — a second tab, or their phone. The
+       tab that saved already has the values; the others would sit on the old ones
+       until focus or the 30-minute backstop poll. Emitting here makes the rule
+       uniform: every write to notification settings pushes, whoever made it. */
+    await withTransaction(async (client) => {
+      await insertOutboxEvent(client, {
+        event_type:         'user-state-changed',
+        entity_type:        'user',
+        entity_id:          req.user!.id,
+        recipient_user_ids: [req.user!.id],
+        payload:            { reason: 'notifications-updated' },
+      });
+    });
     res.json({ notifications: r.rows[0] });
   } catch {
     res.status(500).json({ error: '通知設定の更新に失敗しました' });

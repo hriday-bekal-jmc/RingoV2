@@ -8,15 +8,17 @@ import NotificationTemplatesTab   from '../components/admin/NotificationTemplate
 import PatternsTab                from '../components/admin/PatternsTab';
 import UsersTab                   from '../components/admin/UsersTab';
 import ApplicationsTab            from '../components/admin/ApplicationsTab';
-import PermissionsTab             from '../components/admin/PermissionsTab';
-import AllowanceTab               from '../components/admin/AllowanceTab';
 import AuditLogsTab               from '../components/admin/AuditLogsTab';
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
 
-type Tab = 'users' | 'patterns' | 'applications' | 'forms' | 'allowance' | 'notifications' | 'permissions' | 'audit';
+/* 'allowance' removed: 日当 is set per user in ユーザー設定 (ロールの廃止), so a tab for
+   editing rates per ROLE would edit a value nothing reads any more. */
+/* 権限 tab removed with ロールの廃止: it edited role_permissions, which no longer
+   grants anything. Permissions and page access are per user, in ユーザー設定. */
+type Tab = 'users' | 'patterns' | 'applications' | 'forms' | 'notifications' | 'audit';
 
-const VALID_TABS: Tab[] = ['users', 'patterns', 'applications', 'forms', 'allowance', 'notifications', 'permissions', 'audit'];
+const VALID_TABS: Tab[] = ['users', 'patterns', 'applications', 'forms', 'notifications', 'audit'];
 
 export default function Admin() {
   const [searchParams] = useSearchParams();
@@ -39,9 +41,7 @@ export default function Admin() {
     { key: 'patterns',     label: 'パターン設定',             icon: '🔀' },
     { key: 'applications', label: t('admin_apps_tab'),    icon: '📋' },
     { key: 'forms',        label: t('admin_forms_tab'),   icon: '📝' },
-    { key: 'allowance',    label: '日当レート',             icon: '💴' },
     { key: 'notifications', label: lang === 'ja' ? '通知テンプレート' : 'Notifications', icon: '🔔' },
-    { key: 'permissions',  label: t('admin_perms_tab'),   icon: '🛡️' },
     { key: 'audit',        label: lang === 'ja' ? '監査ログ' : 'Audit Log', icon: '🧾' },
   ];
 
@@ -75,8 +75,6 @@ export default function Admin() {
           {tab === 'users'        && <UsersTab showToast={showToast} />}
           {tab === 'applications' && <ApplicationsTab showToast={showToast} />}
           {tab === 'forms'        && <FormsTab showToast={showToast} />}
-          {tab === 'permissions'  && <PermissionsTab showToast={showToast} />}
-          {tab === 'allowance'     && <AllowanceTab showToast={showToast} />}
           {tab === 'notifications' && <NotificationTemplatesTab showToast={showToast} />}
           {tab === 'audit'         && <AuditLogsTab showToast={showToast} />}
         </div>

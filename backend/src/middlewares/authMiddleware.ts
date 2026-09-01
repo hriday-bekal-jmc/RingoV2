@@ -43,7 +43,11 @@ export interface UserState {
 }
 
 const USER_STATE_TTL_SEC = 60;
-const AUTH_PROFILE_PREFIX = 'auth_profile';
+/* Version suffix: /auth/me gained nav_pages, and entries cached under the old key
+   have no such field — for the 5-minute TTL after a deploy every signed-in user's
+   sidebar would fall back to just the dashboard. Bump this whenever the cached
+   profile SHAPE changes; it is cheaper and more reliable than a FLUSHDB. */
+export const AUTH_PROFILE_PREFIX = 'auth_profile:v2';
 const userStateInflight = new Map<string, Promise<UserState | null>>();
 
 export async function cacheUserState(userId: string, state: UserState): Promise<void> {
@@ -178,16 +182,4 @@ export function requireSuperAdmin(req: Request, res: Response, next: NextFunctio
   next();
 }
 
-export function requireRole(...roles: string[]) {
-  return (req: Request, res: Response, next: NextFunction): void => {
-    if (!req.user) {
-      res.status(401).json({ error: 'Not authenticated' });
-      return;
-    }
-    if (!roles.includes(req.user.role)) {
-      res.status(403).json({ error: 'Insufficient permissions' });
-      return;
-    }
-    next();
-  };
-}
+

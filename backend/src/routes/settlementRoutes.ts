@@ -7,6 +7,7 @@ import { computeApplicationRecipients } from '../services/eventRecipients';
 import { skipStepsThroughApplicant, type ResolvedStep } from '../services/approvalStepService';
 import { resolveChainFromUserSlots } from '../services/approvalChainService';
 import { applyComputedFormData, validateFormData } from '../services/formValidation';
+import { applicantDailyRate } from './applicationRoutes';
 import { claimFilesForApplication } from '../services/fileCleanup';
 import { notifyApplicationEvent }                 from '../services/notificationService';
 import type pg from 'pg';
@@ -71,7 +72,14 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
         [app.template_id, app.template_version_id],
       );
       const settlementSchema = schemaRes.rows[0]?.settlement_schema;
-      const normalizedSettlementData = applyComputedFormData(settlementSchema, settlement_data);
+      /* The rate must be supplied or applyComputedFormData rewrites every 日当-derived
+         computed field to 0 — including the amount_field the accounting page pays from.
+         Same helper as applicationRoutes so the three settlement entry points cannot
+         drift apart again. */
+      const settlementRate = await applicantDailyRate(client, applicant_id);
+      const normalizedSettlementData = applyComputedFormData(
+        settlementSchema, settlement_data, { _daily_rate: settlementRate },
+      );
       if (settlementSchema) {
         const errors = validateFormData(settlementSchema, normalizedSettlementData);
         if (errors.length > 0) {
@@ -81,10 +89,11 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
       const normalizedActualAmount = Number(normalizedSettlementData.actual_amount ?? actual_amount) || 0;
 
       const settleRes = await client.query(
-        `INSERT INTO settlements (application_id, actual_amount, settlement_data, status)
-         VALUES ($1, $2, $3::jsonb, 'PENDING_VERIFICATION')
+        `INSERT INTO settlements (application_id, actual_amount, settlement_data, status,
+                                  daily_rate_applied)
+         VALUES ($1, $2, $3::jsonb, 'PENDING_VERIFICATION', $4)
          RETURNING id`,
-        [application_id, normalizedActualAmount, JSON.stringify(normalizedSettlementData)],
+        [application_id, normalizedActualAmount, JSON.stringify(normalizedSettlementData), settlementRate],
       );
       await claimFilesForApplication(client, application_id, applicant_id, normalizedSettlementData);
 

@@ -8,7 +8,6 @@ import {
   adminRefCacheKey,
   invalidateAdminReferenceCache,
 } from '../../services/adminReferenceCache';
-import { invalidateRolePermissionsCache } from '../../services/rolePermissionsCache';
 import {
   createRoleSchema, type CreateRoleBody,
   updateRoleSchema, type UpdateRoleBody,
@@ -103,7 +102,6 @@ router.post('/roles', validateBody(createRoleSchema), async (req: Request, res: 
       [req.user!.id, code, JSON.stringify({ label_ja })],
     );
     void invalidateAdminReferenceCache('roles');
-    invalidateRolePermissionsCache();
     res.status(201).json({ ...result, user_count: 0 });
   } catch (err: unknown) {
     const e = err as { code?: string };
@@ -166,7 +164,6 @@ router.delete('/roles/:code', async (req: Request, res: Response): Promise<void>
       await client.query(`DELETE FROM roles WHERE code = $1`, [req.params.code]);
     });
     void invalidateAdminReferenceCache('roles');
-    invalidateRolePermissionsCache();
     res.json({ message: 'ロールを削除しました' });
   } catch (err) {
     console.error('[admin] role delete failed:', err);

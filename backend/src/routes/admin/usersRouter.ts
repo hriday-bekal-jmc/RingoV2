@@ -32,8 +32,13 @@ async function hasOtherActiveAdmin(userId: string): Promise<boolean> {
 
 // Must match the CHECK constraint in migration 088 and Capability in
 // services/capabilities.ts.
+/* All six. can_submit was missing, so the endpoint answered
+   400 Invalid capabilities: can_submit even after the DB constraint allowed it
+   (migration 104) — the capability lived only on the role and could not be
+   expressed per user at all. Page access is on users.nav_pages, handled by the
+   user PATCH rather than here, because it is a list and not a tri-state. */
 const VALID_CAPABILITIES = new Set([
-  'can_approve', 'can_settle', 'can_admin', 'can_view_all', 'can_approve_all',
+  'can_submit', 'can_approve', 'can_settle', 'can_admin', 'can_view_all', 'can_approve_all',
 ]);
 
 // ─── Users ────────────────────────────────────────────────────────────────────
@@ -46,6 +51,7 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
              u.is_active, u.department_id,
              u.avatar_url,
              u.notify_email, u.notify_gchat, u.gchat_webhook_url,
+             u.daily_allowance_rate, u.nav_pages,
              d.name AS department_name
       FROM users u
       LEFT JOIN departments d ON u.department_id = d.id
@@ -72,24 +78,33 @@ function blockedAdminFlagChange(req: Request, res: Response, wants: boolean | un
 }
 
 router.post('/users', validateBody(createUserSchema), async (req: Request, res: Response): Promise<void> => {
-  const { full_name, email, role, is_admin, department_id, password, is_active } = req.body as CreateUserBody;
+  const { full_name, email, role, is_admin, department_id, password, is_active,
+          daily_allowance_rate, nav_pages } = req.body as CreateUserBody;
   if (is_admin && blockedAdminFlagChange(req, res, is_admin)) return;
   try {
     const hash = password ? await argon2.hash(password) : null;
-    const rateRow = await query(
-      `SELECT daily_rate_yen FROM allowance_rates WHERE role = $1 LIMIT 1`,
-      [role],
-    );
-    const dailyRate: number | null = rateRow.rows[0]?.daily_rate_yen ?? null;
+    /* 日当 comes from the form. Omitting it falls to the column DEFAULT (2000,
+       migration 103) rather than to the role's rate — the role has no say in pay
+       any more, and the column is NOT NULL so there is no NULL to worry about. */
+    const dailyRate: number = daily_allowance_rate ?? 2000;
 
-    await query(
+    /* RETURNING id: the create modal now also sets capability overrides, the
+       approval route and notification prefs, and each of those is its own
+       :id-scoped endpoint. Without the id the client had to refetch the user list
+       and match on email to find the row it had just made. */
+    const created = await query(
       `INSERT INTO users (full_name, email, role, is_admin, department_id, password_hash, is_active,
-                          daily_allowance_rate)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [full_name, email.toLowerCase().trim(), role, is_admin ?? false, department_id ?? null, hash, is_active ?? true, dailyRate],
+                          daily_allowance_rate, nav_pages)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id`,
+      /* A new account with no pages would log in to an empty app, so an unspecified
+         list falls back to the dashboard — the floor every role in this database
+         already grants. Not the role's page list: the role is a label now. */
+      [full_name, email.toLowerCase().trim(), role, is_admin ?? false, department_id ?? null, hash,
+       is_active ?? true, dailyRate, nav_pages ?? ['/dashboard']],
     );
     void invalidateAdminReferenceCache('users', 'routes');
-    res.status(201).json({ message: 'ユーザーを作成しました' });
+    res.status(201).json({ id: created.rows[0].id as string, message: 'ユーザーを作成しました' });
   } catch (err: unknown) {
     const e = err as { code?: string; message?: string };
     if (e.code === '23505') { res.status(409).json({ error: 'このメールアドレスは既に使用されています' }); return; }
@@ -101,7 +116,8 @@ router.post('/users', validateBody(createUserSchema), async (req: Request, res: 
 
 router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, res: Response): Promise<void> => {
   const { id } = req.params;
-  const { full_name, email, role, is_admin, department_id, password, is_active } = req.body as UpdateUserBody;
+  const { full_name, email, role, is_admin, department_id, password, is_active,
+          daily_allowance_rate, nav_pages } = req.body as UpdateUserBody;
   if (blockedAdminFlagChange(req, res, is_admin)) return;
 
   try {
@@ -151,6 +167,19 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
       is_active ?? before.is_active,
     ];
     let q = `UPDATE users SET full_name=$1, email=$2, role=$3, is_admin=$4, department_id=$5, is_active=$6`;
+    /* Only written when the caller actually sent it, so a PATCH that touches the
+       name cannot blank someone's 日当 by omission. */
+    if (daily_allowance_rate !== undefined) {
+      params.push(daily_allowance_rate);
+      q += `, daily_allowance_rate=$${params.length}`;
+    }
+    /* Page access. Same omission rule: absent means "leave it alone", NOT "revoke
+       every page" — a PATCH that renames someone must not lock them out of the app.
+       An explicit empty array is a real instruction and is honoured. */
+    if (nav_pages !== undefined) {
+      params.push(nav_pages);
+      q += `, nav_pages=$${params.length}`;
+    }
     if (passwordHash) {
       params.push(passwordHash);
       q += `, password_hash=$${params.length}`;
@@ -174,14 +203,15 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
           }
         }
         await client.query(q, params);
-        if (roleChanged) {
-          await client.query(
-            `UPDATE users u SET daily_allowance_rate = ar.daily_rate_yen
-             FROM allowance_rates ar WHERE ar.role = $1 AND u.id = $2`,
-            [role ?? before.role, id],
-          );
-        }
-        if (bumpTokenVersion) {
+        /* A role change used to overwrite daily_allowance_rate from allowance_rates,
+           which silently threw away a per-user 日当 the admin had just set. Now that
+           the rate is edited per user, the role has no say in it. */
+        /* Page access changed → push, even when nothing bumped the token. nav_pages
+           is not in the JWT; it reaches the client through /auth/me, and the client
+           only refetches that on this event (otherwise: tab focus, or the 30-minute
+           backstop poll). Without it an admin removes a page and the user keeps
+           seeing it in their sidebar until they switch tabs. */
+        if (bumpTokenVersion || nav_pages !== undefined) {
           await insertOutboxEvent(client, {
             event_type:         'user-state-changed',
             entity_type:        'user',
@@ -317,20 +347,42 @@ router.patch('/users/:id/notifications', async (req: Request, res: Response): Pr
       `UPDATE users
        SET notify_email      = COALESCE($1, notify_email),
            notify_gchat      = COALESCE($2, notify_gchat),
-           gchat_webhook_url = CASE WHEN $3::text IS NOT NULL THEN $3 ELSE gchat_webhook_url END,
+           /* $5 says whether the caller SENT the field at all, which is the only way
+              to tell "leave it alone" from "clear it". Keyed on $3 IS NOT NULL, an
+              empty box could never be saved: '' became NULL, NULL meant untouched,
+              and the old webhook came straight back. */
+           gchat_webhook_url = CASE WHEN $5::boolean THEN $3 ELSE gchat_webhook_url END,
            updated_at        = NOW()
        WHERE id = $4 AND deleted_at IS NULL
        RETURNING id, notify_email, notify_gchat, gchat_webhook_url`,
       [
         notify_email ?? null,
         notify_gchat ?? null,
-        gchat_webhook_url !== undefined ? (gchat_webhook_url || null) : null,
+        gchat_webhook_url ? gchat_webhook_url : null,
         targetId,
+        gchat_webhook_url !== undefined,
       ],
     );
     if (r.rows.length === 0) {
       res.status(404).json({ error: 'ユーザーが見つかりません' }); return;
     }
+
+    /* Push it to the person whose settings these are. Their browser holds them in
+       AuthContext (from /auth/me) and had no way to learn they changed — the admin
+       screen and the user's own 通知設定 page showed different things until that
+       user happened to reload. The cache drop must come first, or the /auth/me the
+       event triggers just re-serves the stale copy. */
+    await invalidateUserStateCache(targetId);
+    void invalidateAdminReferenceCache('users');
+    await withTransaction(async (client) => {
+      await insertOutboxEvent(client, {
+        event_type:         'user-state-changed',
+        entity_type:        'user',
+        entity_id:          targetId,
+        recipient_user_ids: [targetId],
+        payload:            { reason: 'notifications-updated' },
+      });
+    });
     res.json(r.rows[0]);
   } catch (err) {
     console.error('[admin] user notification update failed:', err);
@@ -389,6 +441,17 @@ router.put('/users/:id/capability-overrides', requireSuperAdmin, async (req: Req
           [req.params.id, req.user!.id, ...parsed.flatMap((c) => [c.capability, c.effect])],
         );
       }
+      /* These rows ARE the permissions now (the role tier is gone), so the client's
+         menus, nav and buttons all derive from them via /auth/me. Push, or the user
+         keeps the old UI until their next tab focus. Server-side is already correct:
+         invalidateUserStateCache below drops the cached state. */
+      await insertOutboxEvent(client, {
+        event_type:         'user-state-changed',
+        entity_type:        'user',
+        entity_id:          String(req.params.id),
+        recipient_user_ids: [String(req.params.id)],
+        payload:            { reason: 'permissions-updated' },
+      });
     });
     await invalidateUserStateCache(String(req.params.id));
     res.json({ capabilities: parsed });

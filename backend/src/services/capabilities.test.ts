@@ -2,36 +2,25 @@
  * Self-check for the capability resolver. Security logic, so it gets a test.
  * Run: npx tsx src/services/capabilities.test.ts   (exits non-zero on failure)
  *
- * Stubs the role map so it needs no DB/Redis.
+ * Needs no DB/Redis: nothing in the resolver reads either any more.
  */
 import assert from 'node:assert/strict';
-import Module from 'node:module';
-
-// ── Stub rolePermissionsCache before capabilities.ts resolves it ──────────────
-const ROLES = {
-  MEMBER:  { can_submit: true, can_approve: false, can_settle: false, can_admin: false, can_view_all: false, can_approve_all: false },
-  MANAGER: { can_submit: true, can_approve: true,  can_settle: false, can_admin: false, can_view_all: false, can_approve_all: false },
-  ADMIN:   { can_submit: true, can_approve: true,  can_settle: true,  can_admin: true,  can_view_all: true,  can_approve_all: true  },
-};
-const origResolve = (Module as any)._resolveFilename;
-const origLoad = (Module as any)._load;
-(Module as any)._load = function (request: string, parent: unknown, isMain: boolean) {
-  if (request.includes('rolePermissionsCache')) {
-    return { getRolePermissions: async () => ROLES };
-  }
-  return origLoad.apply(this, [request, parent, isMain]);
-};
 
 async function main(): Promise<void> {
   const { can, capsOf, isSuperAdmin } = await import('./capabilities');
 
   const member  = { role: 'MEMBER',  is_admin: false, cap_overrides: [] };
-  const manager = { role: 'MANAGER', is_admin: false, cap_overrides: [] };
+  const manager = { role: 'MANAGER', is_admin: false, cap_overrides: ['can_approve', 'can_submit'] };
   const admin   = { role: 'ADMIN',   is_admin: true,  cap_overrides: [] };
 
-  // 1. Role defaults are honoured.
+  // 1. THE ROLE GRANTS NOTHING (ロールの廃止). It used to be tier 4 of the resolver;
+  //    permissions are per user now, and the role is a label. A user with no rows
+  //    has no capabilities no matter how senior the role sounds.
+  const seniorNoRows = { role: 'MANAGER', is_admin: false, cap_overrides: [] };
+  assert.equal(await can(seniorNoRows, 'can_approve'), false, 'the role must grant nothing');
+  assert.equal(await can(seniorNoRows, 'can_submit'),  false, 'not even can_submit');
   assert.equal(await can(member,  'can_approve'), false, 'MEMBER must not approve');
-  assert.equal(await can(manager, 'can_approve'), true,  'MANAGER approves via role');
+  assert.equal(await can(manager, 'can_approve'), true,  'MANAGER approves via its ALLOW row');
   assert.equal(await can(manager, 'can_settle'),  false, 'MANAGER has no settle');
 
   // 2. is_admin is a superset of EVERY capability — the whole point of the flag.
@@ -45,11 +34,11 @@ async function main(): Promise<void> {
   assert.equal(await can(settleUser, 'can_settle'),  true,  'override must grant');
   assert.equal(await can(settleUser, 'can_admin'),   false, 'override must not leak to others');
 
-  // 4. An ALLOW override adds without disturbing what the role already grants.
-  //    (Revoking is a separate, explicit DENY — see checks 9-12.)
-  const oddManager = { role: 'MANAGER', is_admin: false, cap_overrides: ['can_settle'] };
-  assert.equal(await can(oddManager, 'can_approve'), true, 'role grant survives');
-  assert.equal(await can(oddManager, 'can_settle'),  true, 'override adds');
+  // 4. Several ALLOW rows coexist; each capability is independent.
+  const oddManager = { role: 'MANAGER', is_admin: false, cap_overrides: ['can_approve', 'can_settle'] };
+  assert.equal(await can(oddManager, 'can_approve'), true, 'first grant holds');
+  assert.equal(await can(oddManager, 'can_settle'),  true, 'second grant holds');
+  assert.equal(await can(oddManager, 'can_admin'),   false, 'and nothing else leaks in');
 
   // 5. New capabilities resolve from override alone (default false everywhere).
   const viewer = { role: 'MEMBER', is_admin: false, cap_overrides: ['can_view_all'] };
@@ -62,9 +51,12 @@ async function main(): Promise<void> {
   assert.equal(isSuperAdmin(delegated), false, 'can_admin must NOT satisfy isSuperAdmin');
   assert.equal(isSuperAdmin(admin), true);
 
-  // 7. Missing/unknown actor or role denies everything (fail closed).
+  // 7. Missing actor denies everything (fail closed). An unknown role is no longer
+  //    special — no role is: the value is never consulted.
   assert.equal(await can(null, 'can_approve'), false);
   assert.equal(await can({ role: 'NOPE', is_admin: false, cap_overrides: [] }, 'can_approve'), false);
+  assert.equal(await can({ is_admin: false, cap_overrides: ['can_approve'] }, 'can_approve'), true,
+               'a user with no role at all still has their own grants');
 
   // 8. capsOf matches can() for each capability (one cache read, same answers).
   const caps = await capsOf(settleUser, ['can_settle', 'can_admin', 'can_view_all']);
@@ -72,12 +64,16 @@ async function main(): Promise<void> {
   const adminCaps = await capsOf(admin, ['can_settle', 'can_view_all']);
   assert.deepEqual(adminCaps, { can_settle: true, can_view_all: true });
 
-  // 9. DENY beats a ROLE grant — the "everyone in this role except her" case.
-  const deniedManager = { role: 'MANAGER', is_admin: false, cap_overrides: [], cap_denies: ['can_approve'] };
-  assert.equal(await can(deniedManager, 'can_approve'), false, 'DENY must beat the role grant');
+  // 9. DENY still wins. Nothing below it grants any more, but a stored DENY is an
+  //    explicit statement and must not quietly become a no-op — migration 104 left
+  //    every pre-existing DENY row in place for exactly this reason.
+  const deniedManager = { role: 'MANAGER', is_admin: false,
+                          cap_overrides: ['can_approve'], cap_denies: ['can_approve'] };
+  assert.equal(await can(deniedManager, 'can_approve'), false, 'DENY must win');
 
   // 10. DENY is per-capability, not a blanket switch.
-  assert.equal(await can({ role: 'MANAGER', is_admin: false, cap_overrides: [], cap_denies: ['can_settle'] },
+  assert.equal(await can({ role: 'MANAGER', is_admin: false,
+                           cap_overrides: ['can_approve'], cap_denies: ['can_settle'] },
                          'can_approve'), true, 'denying one cap must not affect others');
 
   // 11. DENY beats an explicit ALLOW on the same capability (deny always wins).
@@ -90,11 +86,12 @@ async function main(): Promise<void> {
                          'can_settle'), true, 'is_admin must remain a superset');
 
   // 13. capsOf applies DENY identically to can().
-  const denyCaps = await capsOf(deniedManager, ['can_approve', 'can_submit']);
+  const denyCaps = await capsOf(
+    { role: 'MANAGER', is_admin: false, cap_overrides: ['can_approve', 'can_submit'], cap_denies: ['can_approve'] },
+    ['can_approve', 'can_submit']);
   assert.deepEqual(denyCaps, { can_approve: false, can_submit: true });
 
   console.log('capabilities: all 13 checks passed');
 }
 
-main().catch((err) => { console.error('FAILED:', err.message); process.exit(1); })
-  .finally(() => { (Module as any)._load = origLoad; (Module as any)._resolveFilename = origResolve; });
+main().catch((err) => { console.error('FAILED:', err.message); process.exit(1); });

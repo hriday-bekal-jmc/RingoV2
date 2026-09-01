@@ -145,4 +145,22 @@ assert.ok(viewPrefKey('OFFICE_OVERTIME') !== viewPrefKey('EXPENSE_CLAIM'));
   assert.equal([no].some((r) => conditionMet(cond, r)), false, 'column dropped when no row does');
 }
 
+// A row validator must ask the same question. Requiring a child the row does not show is a
+// submit nobody can satisfy — 代休=無 demanded 代休取得予定日 and the form could not be sent.
+{
+  const children = [
+    { name: 'compensatory_leave', required: true },
+    { name: 'compensatory_leave_date', required: true,
+      conditional_on: { field: 'compensatory_leave', equals: 'yes' } },
+  ];
+  const visible = (row: Record<string, unknown>) =>
+    children.filter((c) => !c.conditional_on || conditionMet(c.conditional_on, row)).map((c) => c.name);
+
+  assert.deepEqual(visible({ compensatory_leave: 'none' }), ['compensatory_leave'],
+    '代休=無: only 代休 is required, so the row can be submitted empty of a date');
+  assert.deepEqual(visible({ compensatory_leave: 'yes' }),
+    ['compensatory_leave', 'compensatory_leave_date'],
+    '代休=有: the date becomes required, so comp leave cannot be claimed without a date');
+}
+
 console.log('detailView: all checks passed');

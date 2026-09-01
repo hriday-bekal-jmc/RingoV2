@@ -134,8 +134,31 @@ export function validateFormData(schema: FormSchema, data: Record<string, unknow
   return errors;
 }
 
-export function applyComputedFormData(schema: FormSchema | null | undefined, data: Record<string, unknown>): Record<string, unknown> {
-  if (!schema?.fields) return data;
+/**
+ * Values the SERVER supplies to a formula — never the client.
+ *
+ * Formula variables used to arrive the only way anything could: as keys inside
+ * `data`, i.e. inside the request body. `_daily_rate` was even declared as a hidden
+ * schema field so it would survive whitelisting. That made the caller's spread order
+ * decide who won, and an applicant who posted `_daily_rate: 100000` in their
+ * settlement was paid on it — 出張伺い's settlement_total is the amount_field.
+ *
+ * Context is a separate argument for that reason. It is applied AFTER sanitising, so
+ * a client-supplied key of the same name is overwritten no matter how the caller
+ * builds the object, and the hazard cannot come back through a refactor.
+ */
+export interface ComputeContext {
+  /** The applicant's 日当 (yen/day), read from users.daily_allowance_rate. */
+  _daily_rate?: number;
+}
+
+export function applyComputedFormData(
+  schema:  FormSchema | null | undefined,
+  data:    Record<string, unknown>,
+  context: ComputeContext = {},
+): Record<string, unknown> {
+  const ctx = context as Record<string, unknown>;
+  if (!schema?.fields) return { ...data, ...ctx };
 
   // Flatten visual field_groups so computed/sum/formula/whitelist see children flat.
   const flatFields = flattenGroups(schema.fields);
@@ -143,7 +166,8 @@ export function applyComputedFormData(schema: FormSchema | null | undefined, dat
   // Custom entry-renderer forms (e.g. transportation) manage their own data shape
   // — they store an `entries` array + client-computed totals that aren't declared as
   // flat schema fields. Skip whitelisting/computation so that data is preserved verbatim.
-  if (flatFields.some((field) => field.entry_field === true)) return data;
+  // The context still overrides, so even here the client cannot state its own rate.
+  if (flatFields.some((field) => field.entry_field === true)) return { ...data, ...ctx };
 
   const computedTargets = new Set(
     flatFields.filter((field) => field.type === 'number' && field.computed).map((field) => field.name),
@@ -162,6 +186,9 @@ export function applyComputedFormData(schema: FormSchema | null | undefined, dat
   for (const key of Object.keys(data)) {
     if (allowedKeys.has(key)) sanitised[key] = data[key];
   }
+  /* AFTER the whitelist and after the client's own keys: the server's value for a
+     context variable is the only one that can reach a formula. */
+  Object.assign(sanitised, ctx);
 
   if (computedTargets.size === 0 && formulaFields.length === 0 && countFields.length === 0) return sanitised;
 
