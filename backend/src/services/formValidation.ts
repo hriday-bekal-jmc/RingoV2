@@ -3,6 +3,7 @@
 // cannot catastrophically backtrack (no ReDoS risk).
 import RE2 from 're2';
 import { evalFormula, formulaDeps } from './formulaEval';
+import { payPeriodLabel } from './payPeriod';
 //
 // Honours:
 //   - required (skipped when field is hidden via conditional_on)
@@ -24,6 +25,8 @@ export interface FormField {
   sum_target?: string;
   /** user_picker: sibling number field auto-set to the count of picked users (参加人数) */
   count_field?: string;
+  /** date field: name of the TEXT field to auto-fill with this date's 月度. */
+  pay_period_field?: string;
   /** marks a field as belonging to a custom entry-renderer form (e.g. transportation) */
   entry_field?: boolean;
   date_diff_from?: string;
@@ -177,6 +180,8 @@ export function applyComputedFormData(
   );
   // user_picker fields that auto-drive a sibling count field (参加人数 etc.)
   const countFields = flatFields.filter((field) => !!field.count_field);
+  // date fields that auto-fill a sibling with their 給与月度 (通勤変更届's 変更月度)
+  const periodFields = flatFields.filter((field) => !!field.pay_period_field);
 
   // Whitelist: only keep keys that exist in the schema + internal _seed marker.
   // Drops any unknown keys the client sends (prevents JSONB bloat / injection).
@@ -190,7 +195,8 @@ export function applyComputedFormData(
      context variable is the only one that can reach a formula. */
   Object.assign(sanitised, ctx);
 
-  if (computedTargets.size === 0 && formulaFields.length === 0 && countFields.length === 0) return sanitised;
+  if (computedTargets.size === 0 && formulaFields.length === 0
+      && countFields.length === 0 && periodFields.length === 0) return sanitised;
 
   const next: Record<string, unknown> = { ...sanitised };
   const totals = new Map<string, number>();
@@ -237,16 +243,40 @@ export function applyComputedFormData(
     }
   }
 
-  // Recalculate formula fields server-side — client value is untrusted.
-  for (const field of formulaFields) {
-    if (!field.formula) continue;
-    const deps = formulaDeps(field.formula);
-    const numValues: Record<string, number> = {};
-    for (const dep of deps) {
-      const v = next[dep];
-      numValues[dep] = typeof v === 'number' ? v : parseFloat(String(v ?? '0')) || 0;
+  /* Recalculate formula fields server-side — client value is untrusted.
+   *
+   * Repeated to a FIXED POINT, not once. This used to be a single pass in schema
+   * order, so a formula whose dependency was another formula declared LATER read it
+   * as 0 — silently, with no error, straight into whatever the field meant. 通勤変更届
+   * hit exactly that: 支給額 sits next to the day counts it divides by (where it
+   * belongs on screen) but divides the monthly figures computed two groups further
+   * down, so it always stored 0 — and it is the amount_field, so the approval chip
+   * and the accounting amount were 0 too.
+   *
+   * Ordering is the form builder's business, not a correctness requirement: an admin
+   * dragging a field must not be able to zero a money field by accident.
+   *
+   * Bounded by the number of formula fields — enough for any acyclic chain, since
+   * each pass settles at least one more field. A cycle simply stops at the cap with
+   * whatever it had; there is nothing better to do and it must not hang.
+   */
+  const evalFormulaFields = (): boolean => {
+    let changed = false;
+    for (const field of formulaFields) {
+      if (!field.formula) continue;
+      const deps = formulaDeps(field.formula);
+      const numValues: Record<string, number> = {};
+      for (const dep of deps) {
+        const v = next[dep];
+        numValues[dep] = typeof v === 'number' ? v : parseFloat(String(v ?? '0')) || 0;
+      }
+      const result = evalFormula(field.formula, numValues);
+      if (next[field.name] !== result) { next[field.name] = result; changed = true; }
     }
-    next[field.name] = evalFormula(field.formula, numValues);
+    return changed;
+  };
+  for (let pass = 0; pass < Math.max(1, formulaFields.length); pass++) {
+    if (!evalFormulaFields()) break;
   }
 
   // Recalculate user-picker count fields (参加人数 etc.) — count must always equal
@@ -261,6 +291,15 @@ export function applyComputedFormData(
       try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) len = parsed.length; } catch { /* malformed → 0 */ }
     }
     next[field.count_field] = len;
+  }
+
+  /* 給与月度 from a date — same "fill a sibling" shape as count_field above, and
+     recomputed here for the same reason: the client's value is a convenience, not
+     the record. 前月21日〜当月20日, so the 21st belongs to the next 月度. */
+  for (const field of periodFields) {
+    if (!field.pay_period_field) continue;
+    const label = payPeriodLabel(next[field.name]);
+    if (label) next[field.pay_period_field] = label;
   }
 
   return next;

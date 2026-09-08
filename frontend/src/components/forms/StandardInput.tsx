@@ -61,6 +61,7 @@ interface FormField {
   sum_field?:  string;   // child field name to aggregate inside repeat_group
   formula?:    string;   // safe math expression; implies computed
   count_field?: string;  // user_picker: auto-set sibling field with array length
+  pay_period_field?: string; // date: auto-set sibling field with this date's 月度
   unit?:       string;   // display unit suffix instead of ¥ prefix (e.g. "人" for counts)
   thousands_sep?: boolean; // number: comma separators in read views (default on)
   money?:      boolean;  // number: currency — ¥ prefix + live comma formatting while typing + ¥ in read view

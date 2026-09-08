@@ -3,6 +3,7 @@ import { useForm, useWatch, type Control, type UseFormSetValue } from 'react-hoo
 import StandardInput from './StandardInput';
 import { useLang } from '../../context/LanguageContext';
 import { evalFormula, formulaDeps } from '../../utils/formulaEval';
+import { payPeriodLabel } from '../../utils/payPeriod';
 import { fieldColSpanClass, flattenFieldGroups } from './fieldLayout';
 
 interface FormField {
@@ -20,6 +21,8 @@ interface FormField {
   sum_target?: string;
   sum_field?:  string;
   formula?:    string;
+  /** date field: sibling text field to fill with this date's 給与月度. */
+  pay_period_field?: string;
   computed?: boolean;
   placeholder?: string;
   helper_text?: string;
@@ -215,6 +218,30 @@ export default function DynamicForm({
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(externalValues)]);
+
+  /* 給与月度: a date field can name a sibling to fill with its 月度 (通勤変更届's
+     変更月度 from 変更(予定)日). Same "auto-fill a sibling" shape as user_picker's
+     count_field, and recomputed on the server on submit, so this is a live preview
+     rather than the record. 前月21日〜当月20日 — the 21st belongs to the next 月度. */
+  const periodSources = useMemo(
+    () => allLeaves.filter((f) => f.pay_period_field).map((f) => f.name),
+    [allLeaves],
+  );
+  const watchedPeriodDates = useWatch({
+    control, name: periodSources.length ? periodSources : ['__noop_period__'],
+  });
+  useEffect(() => {
+    if (periodSources.length === 0) return;
+    periodSources.forEach((name, i) => {
+      const target = allLeaves.find((f) => f.name === name)?.pay_period_field;
+      if (!target) return;
+      const label = payPeriodLabel((watchedPeriodDates as unknown[])[i]);
+      /* Only write a real label. Clearing the date leaves the last 月度 visible
+         rather than blanking a field the user may have typed into by hand. */
+      if (label) setValue(target as never, label as never, { shouldDirty: false });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(watchedPeriodDates), periodSources.length]);
 
   const conditionalSources = useMemo(
     () => Array.from(new Set(allLeaves.map((f) => f.conditional_on?.field).filter(Boolean))) as string[],
