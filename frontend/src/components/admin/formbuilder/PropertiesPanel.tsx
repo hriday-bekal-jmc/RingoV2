@@ -714,6 +714,20 @@ export default function PropertiesPanel({
               </Box>
             )}
 
+            {/* date -> 給与月度 */}
+            {isDate && (
+              <Box tone="violet" title={en ? 'Pay period' : '給与月度'}>
+                <Field label={en ? 'Write 月度 into' : '月度の入力先'}
+                       hint={en
+                         ? 'The 月度 this date falls in is written into that field. The company month runs from the 21st, so the 21st onward counts as the NEXT month.'
+                         : 'この日付が属する月度を自動入力します。会社の月度は前月21日〜当月20日のため、21日以降は翌月度になります。'}>
+                  <FieldRef value={field.pay_period_field} onChange={(v) => onUpdate({ pay_period_field: v })}
+                    placeholder={en ? '— choose text field —' : '— テキスト項目を選択 —'}
+                    only={(f) => f.type === 'text'} />
+                </Field>
+              </Box>
+            )}
+
             {/* placeholder + helper (non-header) */}
             {!isHeader && (isText || isNumber || isDate || isTime) && (
               <Field label={en ? 'Placeholder' : 'プレースホルダー'} hint={en ? 'Faint example text shown inside the empty field.' : '空欄に薄く表示される例。'}>

@@ -672,7 +672,7 @@ export default function FormBuilderV2({
 
   // ── Render ──
   const modal = (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center sm:p-4 bg-warmgray-900/60 backdrop-blur-sm animate-fade-up" onClick={onClose}>
+    <div className="fixed inset-0 z-modal flex items-center justify-center sm:p-4 bg-warmgray-900/60 backdrop-blur-sm animate-fade-up" onClick={onClose}>
       <div
         className="relative bg-surface-50 sm:rounded-2xl shadow-2xl w-full h-full sm:h-auto sm:max-w-6xl sm:max-h-[92vh] overflow-hidden flex flex-col border border-white/80"
         onClick={(e) => e.stopPropagation()}

@@ -518,7 +518,9 @@ export default function TransportationForm({
                 <div key={route.id} className="flex flex-col gap-1.5">
                   {/* Mode selector row (only when show_mode: true; falls back to TRANSPORT_MODE_OPTIONS) */}
                   {f.show_mode && (
-                    <div className="flex items-center gap-2">
+                    /* flex-wrap for the same reason as the leg row below: the select is
+                       w-full on a phone, so 「その他」's text input had no room beside it. */
+                    <div className="flex flex-wrap items-center gap-2">
                       <CustomSelect
                         value={route.mode ?? ''}
                         onChange={(val) => updateRoute(ri, { ...route, mode: val, mode_custom: val !== 'other' ? undefined : route.mode_custom })}
@@ -535,13 +537,20 @@ export default function TransportationForm({
                           onChange={(e) => updateRoute(ri, { ...route, mode_custom: e.target.value })}
                           placeholder={lang === 'en' ? 'Specify transport' : '交通手段を入力'}
                           disabled={busy}
-                          className="input flex-1 text-xs"
+                          className="input w-full sm:flex-1 min-w-0 text-xs"
                         />
                       )}
                     </div>
                   )}
-                  {/* From / swap / to / fare / delete */}
-                  <div className="flex items-center gap-1.5 md:gap-2">
+                  {/* From / swap / to, then fare / delete.
+
+                      Wraps to two lines below `sm`. As one row it did not fit a phone:
+                      the swap button, the fare box and the gaps are ~150px of fixed
+                      width, leaving the two station inputs about 42px each at 320px —
+                      one character wide. Giving the fare the full width on its own
+                      line is also what makes a long amount readable. */}
+                  <div className="flex flex-wrap items-center gap-1.5 md:gap-2">
+                    <div className="flex w-full items-center gap-1.5 md:gap-2 min-w-0 sm:w-auto sm:flex-1">
                     <input
                       type="text"
                       value={route.from_station}
@@ -569,7 +578,9 @@ export default function TransportationForm({
                       disabled={busy}
                       className="input flex-1 min-w-0 text-sm"
                     />
-                    <div className="relative shrink-0 w-20 md:w-24">
+                    </div>
+                    <div className="flex w-full items-center gap-1.5 md:gap-2 sm:w-auto">
+                    <div className="relative flex-1 min-w-0 sm:flex-none sm:w-24 md:w-28">
                       <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-warmgray-400 pointer-events-none">¥</span>
                       <input
                         type="number"
@@ -599,6 +610,7 @@ export default function TransportationForm({
                         </svg>
                       </button>
                     )}
+                    </div>{/* /fare + delete */}
                   </div>
                   {/* 片道 / 往復 toggle — 往復 doubles this route's fare */}
                   {f.show_round_trip && (
@@ -679,7 +691,9 @@ export default function TransportationForm({
               {fieldLabel}
               {f.required && <span className="text-red-500 ml-0.5">*</span>}
             </label>
-            <div className="relative w-36">
+            {/* Full width on a phone so a long amount is readable; capped from `sm` up
+                so a lone money field does not stretch across a desktop form. */}
+            <div className="relative w-full sm:w-36">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-warmgray-400 pointer-events-none">¥</span>
               <input
                 type="number"
@@ -1024,7 +1038,11 @@ export default function TransportationForm({
               }`}
             >
               <p className="text-[11px] text-warmgray-500 mb-1">{label}</p>
-              <p className={`text-base font-bold tabular-nums ${accent ? 'text-ringo-700' : 'text-warmgray-800'}`}>
+              {/* break-all so a long total wraps inside its tile rather than widening
+                  the grid and pushing the row off screen. The figure is never
+                  truncated — an amount the user cannot fully read is worse than one
+                  that takes two lines. */}
+              <p className={`text-base font-bold tabular-nums break-all ${accent ? 'text-ringo-700' : 'text-warmgray-800'}`}>
                 {yen(value)}
               </p>
             </div>

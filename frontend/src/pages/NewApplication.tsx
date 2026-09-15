@@ -34,6 +34,8 @@ interface RoutePreview {
   all_patterns: { id: string; name: string; is_default: boolean }[];
   department_has_route: boolean;
   unassigned_slots?: { slot_code: string; label: string; slot_type: string }[];
+  /** An AMOUNT condition exists that this response could not decide yet. */
+  amount_dependent?: boolean;
 }
 
 // RoutePreviewCard and ChevronRight replaced by RouteTimeline component
@@ -97,14 +99,25 @@ export default function NewApplication() {
   // Reset selected pattern when template changes
   useEffect(() => { setSelectedPatternId(''); }, [template?.id]);
 
+  /* The headline amount as typed, debounced by DynamicForm. Feeds the route preview so
+     AMOUNT conditions resolve live — 「1万円未満なら5以降不要」 greys out 承認5-6 while
+     the figure is being entered instead of after submitting. */
+  const [routeAmount, setRouteAmount] = useState<number | null>(null);
+
   const { data: routePreview, isLoading: routeLoading } = useQuery<RoutePreview>({
-    queryKey: ['route-preview', template?.id, selectedPatternId],
+    queryKey: ['route-preview', template?.id, selectedPatternId, routeAmount],
     queryFn: async (): Promise<RoutePreview> => {
-      const url = `/applications/route-preview?template_id=${template.id}${selectedPatternId ? `&pattern_id=${selectedPatternId}` : ''}`;
+      const url = `/applications/route-preview?template_id=${template.id}`
+        + (selectedPatternId ? `&pattern_id=${selectedPatternId}` : '')
+        + (routeAmount != null ? `&amount=${routeAmount}` : '');
       return (await apiClient.get(url)).data as RoutePreview;
     },
     enabled: !!template?.id,
     staleTime: 0,
+    /* Hold the route already on screen while the new one loads. Without this the
+       timeline unmounts on every amount change and the card collapses to a loader,
+       which reads as the page glitching under the cursor. */
+    placeholderData: (prev) => prev,
   });
 
   // Set default pattern on first load (only when selectedPatternId is still empty)
@@ -252,7 +265,18 @@ export default function NewApplication() {
                       originLabel={t('route_applicant_node')}
                       doneLabel={t('route_done_node')}
                       accent={template.pattern_id === 2 ? 'teal' : 'ringo'}
+                      lang={lang}
                     />
+                    {/* Says so instead of implying the drawn route is final. Shown only
+                        while an AMOUNT rule is still undecided — once the amount is in,
+                        the greying above IS the answer and this would contradict it. */}
+                    {routePreview?.amount_dependent && (
+                      <p className="mt-2 text-[11px] text-warmgray-500">
+                        {lang === 'en'
+                          ? 'Some approvals may be skipped depending on the amount entered.'
+                          : '金額により、一部の承認が省略される場合があります。'}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -348,6 +372,7 @@ export default function NewApplication() {
             isSettlementPhase={template.pattern_id === 2}
             disabled={routePreview?.department_has_route === false}
             initialValues={copyInitialValues}
+            onAmountChange={setRouteAmount}
           />
         )}
       </div>

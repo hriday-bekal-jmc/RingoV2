@@ -24,25 +24,42 @@ export async function invalidateRoutePreviews(templateId: string): Promise<void>
   await invalidateCachePattern(`route-preview:${templateId}:*`);
 }
 
-// Route-preview cache key — FIXED 3-segment schema `chain-preview:<user>:<template>:<pattern>`
-// so each dimension sits in a known position and a single glob invalidates it
-// reliably (no id-in-any-segment guessing).
+/* Route-preview cache key — FIXED 4-segment schema
+   `chain-preview:v<shape>:<user>:<template>:<pattern>` so each dimension sits in a
+   known position and a single glob invalidates it reliably.
+
+   THE VERSION SEGMENT is not decoration. Redis outlives a deploy, so when the shape
+   of this payload changes the old entries are still there and still served — for the
+   whole TTL, to everyone. That is what happened when steps gained `inactive`: the
+   route kept rendering without the greying because the answer came from an entry
+   written by the previous build. Bump this whenever the response shape changes; it
+   costs one cold recompute and removes an entire class of "it works locally".
+
+   v2: steps carry `inactive` / `inactive_reason`, and the response carries
+       `amount_dependent` (conditional route greying). */
+const CHAIN_PREVIEW_SHAPE = 'v2';
+
 export const chainPreviewKey = (userId: string, templateId: string, patternId?: string): string =>
-  `chain-preview:${userId}:${templateId}:${patternId ?? 'all'}`;
+  `chain-preview:${CHAIN_PREVIEW_SHAPE}:${userId}:${templateId}:${patternId ?? 'all'}`;
 
 /** Invalidate every cached route preview for one applicant (slot-assignment change). */
 export async function invalidateUserChainPreviews(userId: string): Promise<void> {
-  await invalidateCachePattern(`chain-preview:${userId}:*`);
+  /* Matches the CURRENT key layout only. Entries written by a previous shape version
+     sit in a different segment layout and are not matched — they are orphaned by the
+     bump and expire on their own inside the 5-minute TTL, which is why the TTL is
+     short. Verified: a `chain-preview:<user>:…` key from before the version segment
+     is NOT matched by this glob. */
+  await invalidateCachePattern(`chain-preview:*:${userId}:*`);
 }
 
 /** Invalidate every cached route preview that used one pattern (pattern definition change). */
 export async function invalidatePatternChainPreviews(patternId: string): Promise<void> {
-  await invalidateCachePattern(`chain-preview:*:*:${patternId}`);
+  await invalidateCachePattern(`chain-preview:*:*:*:${patternId}`);
 }
 
 /** Invalidate every cached route preview for one template (its pattern assignment changed). */
 export async function invalidateTemplateChainPreviews(templateId: string): Promise<void> {
-  await invalidateCachePattern(`chain-preview:*:${templateId}:*`);
+  await invalidateCachePattern(`chain-preview:*:*:${templateId}:*`);
 }
 
 /**
@@ -214,20 +231,31 @@ async function insertApprovalSteps(
 // Returns the chain this user would see for the given template + pattern.
 // Chain is per-user (slot assignments differ per person), cached 5 min.
 router.get('/route-preview', async (req: Request, res: Response): Promise<void> => {
-  const { template_id, pattern_id } = req.query as { template_id?: string; pattern_id?: string };
+  const { template_id, pattern_id, amount } = req.query as
+    { template_id?: string; pattern_id?: string; amount?: string };
   const applicantId = req.user!.id;
 
   if (!template_id) { res.status(400).json({ error: 'template_id required' }); return; }
 
+  /* `amount` lets the preview resolve AMOUNT_LT / AMOUNT_GTE conditions while the user
+     is still typing, so a route that shortens at 1万円 shortens on screen as they enter
+     the figure. It is intentionally NOT part of the cache key: keying on it would mint a
+     Redis entry per keystroke-settled value and evict everything else. Instead a request
+     that carries an amount bypasses the cache and recomputes — a handful of indexed
+     selects — while the plain, far more frequent amount-less call stays cached for 5 min.
+     The client debounces, so this is a couple of requests per form, not per character. */
+  const liveAmount = amount != null && amount !== '' && Number.isFinite(Number(amount))
+    ? Number(amount)
+    : null;
   const cacheKey = chainPreviewKey(applicantId, template_id, pattern_id);
 
   try {
-    const cached = await getJsonCache(cacheKey);
+    const cached = liveAmount == null ? await getJsonCache(cacheKey) : null;
     if (cached) { res.json(cached); return; }
 
     const client = await pool.connect();
     try {
-      const preview = await previewChainForUser(client, applicantId, template_id, pattern_id);
+      const preview = await previewChainForUser(client, applicantId, template_id, pattern_id, liveAmount);
 
       const applicantTrim = skipStepsThroughApplicant(preview.steps, applicantId);
       const result = {
@@ -241,8 +269,12 @@ router.get('/route-preview', async (req: Request, res: Response): Promise<void> 
         all_patterns:        preview.all_patterns,
         department_has_route: preview.steps.length > 0 || preview.all_patterns.length > 0,
         unassigned_slots:    preview.unassigned_slots,
+        /* An AMOUNT rule exists that this response could not decide — the UI says so
+           rather than implying the drawn route is final. */
+        amount_dependent:    preview.amount_dependent,
       };
-      void setJsonCache(cacheKey, result, 300); // 5 min — user-specific, refreshes quickly
+      /* Only the amount-less answer is cacheable; see the note on liveAmount above. */
+      if (liveAmount == null) void setJsonCache(cacheKey, result, 300);
       res.json(result);
     } finally {
       client.release();

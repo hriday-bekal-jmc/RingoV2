@@ -161,7 +161,7 @@ function PatternEditor({ pattern, slots: initialSlots, onClose, showToast }: {
           backdrop-filter becomes a containing block for `fixed`, trapping the
           modal inside the page's scroll instead of the viewport. */}
       {createPortal(
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="fixed inset-0 z-modal flex items-center justify-center p-4">
         <div className="absolute inset-0 bg-warmgray-900/40 backdrop-blur-sm" onClick={onClose} />
 
         <div className="relative glass rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl animate-scale-in">
@@ -248,7 +248,7 @@ function SlotDeleteConfirm({ usage, onConfirm, onCancel }: {
 }) {
   const hasImpact = usage.user_assignments > 0 || usage.pattern_count > 0 || usage.condition_count > 0;
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-dialog flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={onCancel} />
       <div className="relative glass rounded-2xl shadow-2xl w-full max-w-sm p-5 space-y-4 animate-scale-in">
         <p className="text-base font-bold text-warmgray-800">スロットを削除しますか？</p>
@@ -762,7 +762,7 @@ function ReplaceApproverSection({ users, showToast }: {
       </button>
 
       {confirming && fromUser && createPortal(
-        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-dialog flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={() => !loading && setConfirming(false)} />
           <div className="relative glass rounded-2xl shadow-2xl w-full max-w-md p-5 space-y-4 animate-scale-in">
             <p className="text-base font-bold text-warmgray-800">承認者を置き換えますか？</p>

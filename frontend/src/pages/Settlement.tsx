@@ -176,6 +176,8 @@ interface ApprovalRoute {
 interface RoutePreview {
   routes: ApprovalRoute[];
   department_has_route: boolean;
+  /** An AMOUNT condition exists that this response could not decide yet. */
+  amount_dependent?: boolean;
 }
 
 // ChevronRight and SettlementRoutePreviewCard replaced by RouteTimeline component
@@ -217,19 +219,28 @@ export default function Settlement() {
     staleTime: 60_000,
   });
 
+  /* Headline settlement amount as typed (debounced inside DynamicForm). */
+  const [routeAmount, setRouteAmount] = useState<number | null>(null);
+
   // Fetch SETTLEMENT routes for this template
   const { data: routePreview, isLoading: routeLoading } = useQuery<RoutePreview>({
     // Must stay 'route-preview-settle' — that is the exact string keysForRouteChanged
     // invalidates. It was 'settle-route-preview', which no handler matched, so a route change
     // never reached this preview. Same shape as the accountingApps/accountingSettlements bug.
-    queryKey: ['route-preview-settle', app?.template_id],
+    /* routeAmount in the key so an AMOUNT condition resolves as the figure is typed —
+       the settlement route is the one most often cut by an amount rule. */
+    queryKey: ['route-preview-settle', app?.template_id, routeAmount],
     queryFn: async (): Promise<RoutePreview> => {
       const res = await apiClient.get(
-        `/applications/route-preview?template_id=${app!.template_id}&stage=SETTLEMENT`,
+        `/applications/route-preview?template_id=${app!.template_id}&stage=SETTLEMENT`
+        + (routeAmount != null ? `&amount=${routeAmount}` : ''),
       );
       return res.data as RoutePreview;
     },
     enabled: !!app?.template_id && app.status === 'APPROVED' && app.has_settlement,
+    /* Keep the drawn route on screen while the next one loads — otherwise the card
+       drops to a loader on every amount change. */
+    placeholderData: (prev) => prev,
   });
 
   useEffect(() => {
@@ -423,6 +434,7 @@ export default function Settlement() {
               isSettlementPhase={true}
               initialValues={copiedValues ?? undefined}
               externalValues={{ _daily_rate: authUser?.daily_allowance_rate ?? 3000 }}
+              onAmountChange={setRouteAmount}
               onSubmit={async (data) => {
                 const settlementData = (data?.form_data ?? data) as Record<string, unknown>;
                 await mutation.mutateAsync(settlementData);

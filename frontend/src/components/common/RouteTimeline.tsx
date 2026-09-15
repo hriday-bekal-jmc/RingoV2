@@ -5,6 +5,7 @@
  */
 
 import { useState, useRef, useEffect, Fragment } from 'react';
+import { createPortal } from 'react-dom';
 import UserAvatar from './UserAvatar';
 import { ActedAsPill, isOverride } from './ActedAs';
 
@@ -29,6 +30,10 @@ interface RouteStep {
   acted_as?:       string | null;
   /** Who actually acted, when that differs from the assigned approver. */
   actor_name?:     string | null;
+  /** PREVIEW ONLY: an approval condition cuts this step off — it will not run. */
+  inactive?:       boolean;
+  /** Why, phrased for display. Shown on hover. */
+  inactive_reason?: { ja: string; en: string };
 }
 
 /** The four route phases, in the order they run. 精算管理 is its own phase (migration 090),
@@ -69,9 +74,53 @@ interface RouteTimelineProps {
   lang?: string;
 }
 
-function ArrowIcon() {
+/**
+ * Hover card for a cut step.
+ *
+ * Portalled to <body> with FIXED coordinates, not absolutely positioned inside the
+ * node. The timeline scrolls horizontally, and `overflow-x-auto` is enough to clip
+ * it: when one axis is not `visible`, the other computes to `auto` too, so a card
+ * placed above the node was cut off by the card's own top edge and appeared to
+ * overlap the row above.
+ *
+ * Anchored on measurement rather than CSS so it also survives the band boxes, the
+ * modal backdrops (which are `backdrop-filter` containing blocks) and the page
+ * scroll position.
+ */
+function CutTooltip({ anchor, text }: { anchor: DOMRect; text: string }) {
+  const MAX_W = 220;
+  /* Clamp inside the viewport so a node near either edge does not push the card
+     off-screen — the reason is the whole point of the hover. */
+  const half = MAX_W / 2;
+  const left = Math.min(Math.max(anchor.left + anchor.width / 2, half + 8), window.innerWidth - half - 8);
+  /* Above the node by default; below it when there is no room above. */
+  const above = anchor.top > 96;
+  return createPortal(
+    <div
+      role="tooltip"
+      className="pointer-events-none fixed z-tooltip -translate-x-1/2 w-max rounded-lg bg-warmgray-800
+                 text-white text-[11px] leading-snug font-medium px-2.5 py-1.5 shadow-lg
+                 animate-fade-in whitespace-normal text-center"
+      style={{
+        left,
+        top: above ? anchor.top - 10 : anchor.bottom + 10,
+        maxWidth: MAX_W,
+        transform: above ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
+      }}
+    >
+      {text}
+      <span
+        className="absolute left-1/2 -translate-x-1/2 w-2 h-2 bg-warmgray-800 rotate-45"
+        style={above ? { top: '100%', marginTop: -4 } : { bottom: '100%', marginBottom: -4 }}
+      />
+    </div>,
+    document.body,
+  );
+}
+
+function ArrowIcon({ dim = false }: { dim?: boolean }) {
   return (
-    <div className="flex items-center self-start mt-[22px] shrink-0 px-1">
+    <div className={`flex items-center self-start mt-[22px] shrink-0 px-1 ${dim ? 'opacity-40' : ''}`}>
       <svg className="w-5 h-5 text-surface-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
       </svg>
@@ -92,6 +141,8 @@ function Node({
   lang = 'ja',
   isCurrent = false,
   isDone: isCompleted = false,
+  inactive = false,
+  inactiveReason,
 }: {
   label?: string;
   name: string;
@@ -105,6 +156,9 @@ function Node({
   actedAs?: string | null;
   actorName?: string | null;
   lang?: string;
+  /** A condition cuts this step off: render it as context, not as a participant. */
+  inactive?: boolean;
+  inactiveReason?: { ja: string; en: string };
 }) {
   const isOrigin  = variant === 'origin';
   const isDoneNode = variant === 'done';
@@ -115,11 +169,69 @@ function Node({
   const tone: Tone = accent === 'mustard' || accent === 'amber' ? accent : (isConfirm ? 'amber' : accent);
   const badgeBg = TONE[tone].badge;
 
+  /* A cut step is still part of the picture — the applicant needs to see that 専務 and
+     社長 exist in this route and that a condition stops the chain before them. Drawn
+     down rather than out: colour drained to warmgray, opacity lowered, saturation
+     killed so an avatar photo goes grey too, and the whole node non-interactive so it
+     cannot read as something to act on. `group/cut` drives the hover card below. */
+  /* The dim classes go on an INNER wrapper, never on the element that owns the
+     tooltip. `[&_*]:!text-warmgray-400` matches every descendant, so with the card
+     inside this subtree its text was greyed to the same value as its own background
+     and became unreadable. */
+  const dim = inactive
+    ? 'opacity-55 grayscale [&_*]:!text-warmgray-400'
+    : '';
+  const reasonText = inactiveReason
+    ? (lang === 'en' ? inactiveReason.en : inactiveReason.ja)
+    : (lang === 'en' ? 'An approval condition stops the route before this step.'
+                     : '承認条件により、このステップは実行されません。');
+
+  const [hoverRect, setHoverRect] = useState<DOMRect | null>(null);
+  const nodeRef = useRef<HTMLDivElement>(null);
+  const showTip = () => { if (inactive && nodeRef.current) setHoverRect(nodeRef.current.getBoundingClientRect()); };
+  const hideTip = () => setHoverRect(null);
+
+  /* The card is positioned from a measurement, so any movement invalidates it —
+     scrolling the timeline strip with the wheel while hovering would otherwise leave
+     it pinned where the node used to be. Dismiss instead of re-measuring on every
+     frame; the pointer is still there, so re-entering re-shows it. */
+  useEffect(() => {
+    if (!hoverRect) return;
+    const drop = () => setHoverRect(null);
+    window.addEventListener('scroll', drop, true);   // capture: catches inner scrollers
+    window.addEventListener('resize', drop);
+    return () => {
+      window.removeEventListener('scroll', drop, true);
+      window.removeEventListener('resize', drop);
+    };
+  }, [hoverRect]);
+
   return (
-    <div className="relative flex flex-col items-center" style={{ minWidth: 76 }} data-current={isCurrent ? 'true' : undefined}>
+    <div
+      ref={nodeRef}
+      className={`relative flex flex-col items-center ${inactive ? 'cursor-help' : ''}`}
+      style={{ minWidth: 76 }}
+      data-current={isCurrent ? 'true' : undefined}
+      aria-disabled={inactive || undefined}
+      /* No `title` — the browser's own box would appear alongside this card. The
+         reason is in aria-label instead, so assistive tech still reads it. */
+      aria-label={inactive ? reasonText : undefined}
+      onMouseEnter={showTip}
+      onMouseLeave={hideTip}
+      /* Keyboard + touch reach it too: a route an applicant cannot explain is not
+         much better than one they cannot see. */
+      onFocus={showTip}
+      onBlur={hideTip}
+      tabIndex={inactive ? 0 : undefined}
+    >
+      {inactive && hoverRect && <CutTooltip anchor={hoverRect} text={reasonText} />}
+
+      <div className={`flex flex-col items-center w-full ${dim}`}>
+
       {/* Step number badge */}
       {!isOrigin && !isDoneNode ? (
-        <span className={`mb-1.5 inline-flex items-center justify-center w-4 h-4 rounded-full text-[9px] font-black ring-1 ${badgeBg}`}>
+        <span className={`mb-1.5 inline-flex items-center justify-center w-4 h-4 rounded-full text-[9px] font-black ring-1 ${
+          inactive ? 'bg-warmgray-100 text-warmgray-400 ring-warmgray-200' : badgeBg}`}>
           {index}
         </span>
       ) : (
@@ -202,8 +314,19 @@ function Node({
         </span>
       )}
 
+      {/* Says it in place, so the state survives a printed page and a glance. Replaces
+          the 確認 pill rather than stacking with it — a step that will not run has no
+          action to advertise. */}
+      {inactive && (
+        <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded-full bg-warmgray-100 text-warmgray-500 text-[8px] font-bold ring-1 ring-warmgray-200 leading-none">
+          対象外
+        </span>
+      )}
+
+      </div>{/* /dimmed content — everything above is drained when the step is cut */}
+
       {/* CONFIRM type pill — tinted with the band's own tone */}
-      {isConfirm && (
+      {isConfirm && !inactive && (
         <span className={`mt-1 inline-flex items-center px-1.5 py-0.5 rounded-full ${TONE[tone].pill} text-[8px] font-bold ring-1 leading-none`}>
           確認
         </span>
@@ -292,7 +415,10 @@ export default function RouteTimeline({
   };
   const bands = PHASES
     .map((phase) => ({ phase, list: steps.filter((s) => phaseOf(s) === phase) }))
-    .filter((b) => b.list.length > 0);
+    .filter((b) => b.list.length > 0)
+    /* A phase where nothing runs is drained as a whole — its coloured box would
+       otherwise still announce 稟議 as an active stage of a route that skips it. */
+    .map((b) => ({ ...b, allCut: b.list.every((s) => s.inactive) }));
 
   // Always use the boxed band layout — even a single-phase route (ringi-only or
   // settlement-only) gets its labelled box, matching multi-phase routes.
@@ -300,7 +426,9 @@ export default function RouteTimeline({
     const renderSteps = (list: RouteStep[], acc: Tone) =>
       list.map((step) => (
         <div key={step.step_order} className="flex items-start">
-          <ArrowIcon />
+          {/* The arrow INTO a cut step fades too, so the chain visibly stops flowing
+              rather than appearing to continue into a greyed node. */}
+          <ArrowIcon dim={step.inactive} />
           <Node
             label={step.label ?? ''}
             name={step.approver_name ?? step.approver_role ?? step.label ?? `Step ${step.step_order}`}
@@ -314,6 +442,8 @@ export default function RouteTimeline({
             lang={lang}
             isCurrent={currentStep !== undefined && step.step_order === currentStep}
             isDone={currentStep !== undefined && step.step_order < currentStep}
+            inactive={step.inactive}
+            inactiveReason={step.inactive_reason}
           />
         </div>
       ));
@@ -333,8 +463,15 @@ export default function RouteTimeline({
                     </svg>
                   </div>
                 )}
-                <div className={`rounded-2xl border ${style.box} px-3 pt-1.5 pb-2`}>
-                  <p className={`text-[10px] font-bold uppercase tracking-widest ${style.text} mb-1 ml-1`}>{style.label}</p>
+                {/* Whole phase skipped → drained box + a 通過なし note on the label, so
+                    it is legible as "this stage does not happen" at a glance. */}
+                <div className={`rounded-2xl border px-3 pt-1.5 pb-2 ${
+                  band.allCut ? 'border-warmgray-200 bg-warmgray-50/60' : style.box}`}>
+                  <p className={`text-[10px] font-bold uppercase tracking-widest mb-1 ml-1 ${
+                    band.allCut ? 'text-warmgray-400' : style.text}`}>
+                    {style.label}
+                    {band.allCut && <span className="ml-1.5 font-semibold normal-case tracking-normal">（通過なし）</span>}
+                  </p>
                   <div className="flex items-start">
                     {isFirst && <Node name={originLabel} variant="origin" />}
                     {renderSteps(band.list, style.accent)}
@@ -373,7 +510,7 @@ export default function RouteTimeline({
               {shouldCollapse && i === HEAD && hiddenCount > 0 && (
                 <CollapsedSteps count={hiddenCount} onExpand={() => setExpanded(true)} />
               )}
-              <ArrowIcon />
+              <ArrowIcon dim={step.inactive} />
               <Node
                 label={step.label ?? ''}
                 name={step.approver_name ?? step.approver_role ?? step.label ?? `Step ${realIndex}`}
@@ -387,6 +524,8 @@ export default function RouteTimeline({
                 lang={lang}
                 isCurrent={isStepCurrent}
                 isDone={isStepDone}
+                inactive={step.inactive}
+                inactiveReason={step.inactive_reason}
               />
             </div>
           );

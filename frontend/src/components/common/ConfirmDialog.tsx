@@ -44,7 +44,7 @@ export default function ConfirmDialog({
   // ancestor using backdrop-filter (.glass) becomes the containing block for `fixed`, which
   // would trap the dialog inside that panel instead of covering the viewport.
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-dialog flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={onCancel} />
       <div className="relative glass rounded-3xl shadow-2xl w-full max-w-sm p-7 space-y-5 animate-scale-in">
         <div className="flex items-start gap-4">

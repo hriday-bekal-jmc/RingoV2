@@ -71,7 +71,7 @@ function UnsettledDrawer({ onClose }: { onClose: () => void }) {
   const items = data?.items ?? [];
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" onClick={onClose}>
+    <div className="fixed inset-0 z-modal flex items-end sm:items-center justify-center" onClick={onClose}>
       <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" />
       <div className="relative z-10 w-full sm:max-w-xl bg-surface-50 rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col" style={{ maxHeight: '85dvh' }} onClick={(e) => e.stopPropagation()}>
         <div className="px-5 py-4 border-b border-white/40 flex items-center justify-between gap-3 shrink-0">
@@ -435,7 +435,7 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
   };
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-start justify-center pt-12 px-4" onClick={onClose}>
+    <div className="fixed inset-0 z-modal flex items-start justify-center pt-12 px-4" onClick={onClose}>
       <div className="absolute inset-0 bg-black/30 backdrop-blur-sm" />
       <div
         className="relative z-10 w-full max-w-2xl bg-surface-50 rounded-3xl shadow-2xl flex flex-col overflow-hidden"

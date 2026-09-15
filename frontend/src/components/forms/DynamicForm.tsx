@@ -128,6 +128,17 @@ interface DynamicFormProps {
   externalValues?: Record<string, unknown>;
   /** One-shot copy from ringi — triggers a form reset merging over schema defaults */
   initialValues?: Record<string, unknown>;
+  /**
+   * The schema's headline amount (`amount_field`) as the user types it, DEBOUNCED.
+   *
+   * Exists so the route preview can resolve AMOUNT_LT / AMOUNT_GTE conditions live —
+   * a route that stops at 承認3 below 1万円 should stop on screen as the figure is
+   * entered, not come as a surprise after submitting. Debounced here rather than in
+   * each caller so one policy covers every surface, and fired only when the settled
+   * value actually differs: a keystroke that does not change the number must not
+   * trigger a request.
+   */
+  onAmountChange?: (amount: number | null) => void;
 }
 
 export default function DynamicForm({
@@ -139,6 +150,7 @@ export default function DynamicForm({
   defaultValues,
   submitLabel,
   externalValues,
+  onAmountChange,
   initialValues,
 }: DynamicFormProps) {
   const { t, lang } = useLang();
@@ -243,6 +255,30 @@ export default function DynamicForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(watchedPeriodDates), periodSources.length]);
 
+  /* The field the admin marked as this phase's headline amount. One per schema by
+     construction (the builder makes it single-select), so the last one wins if a
+     hand-edited schema ever carries two. */
+  const amountFieldName = useMemo(
+    () => allLeaves.filter((f) => f.type === 'number' && (f as { amount_field?: boolean }).amount_field)
+                   .map((f) => f.name).pop() ?? null,
+    [allLeaves],
+  );
+  const watchedAmount = useWatch({ control, name: amountFieldName ?? '__noop_amount__' });
+  const lastSentAmountRef = useRef<number | null | undefined>(undefined);
+  useEffect(() => {
+    if (!onAmountChange || !amountFieldName) return;
+    const n = Number(watchedAmount);
+    const next = Number.isFinite(n) && String(watchedAmount ?? '').trim() !== '' ? n : null;
+    /* 600ms: long enough that typing 35980 is one request rather than five, short
+       enough that the route has changed by the time the eye moves to it. */
+    const t = setTimeout(() => {
+      if (lastSentAmountRef.current === next) return;
+      lastSentAmountRef.current = next;
+      onAmountChange(next);
+    }, 600);
+    return () => clearTimeout(t);
+  }, [watchedAmount, amountFieldName, onAmountChange]);
+
   const conditionalSources = useMemo(
     () => Array.from(new Set(allLeaves.map((f) => f.conditional_on?.field).filter(Boolean))) as string[],
     [allLeaves],
@@ -286,10 +322,43 @@ export default function DynamicForm({
   // its `required` rule. Unregister every leaf that's currently condition-hidden
   // so RHF stops validating it; it re-registers when its condition becomes true.
   // (Fields hidden only via `hidden:true` stay active — e.g. computed totals.)
+  //
+  // keepDefaultValue MUST stay true. A conditional field is hidden at mount (its
+  // condition is off), so this effect unregistered it immediately — and with
+  // keepDefaultValue:false that threw away the 初期値 seeded from the schema. The
+  // field then appeared EMPTY the moment its condition turned on, which read as
+  // "テンプレートで初期値を入力しても反映されない". Dropping the VALUE is still right
+  // (a hidden field is not applicable, so it must not submit a stale entry); it is
+  // the DEFAULT that has to survive, because the default is the schema's, not the
+  // user's.
   useEffect(() => {
     const inactive = allLeaves.filter((f) => f.conditional_on && !activeNameSet.has(f.name));
-    if (inactive.length) unregister(inactive.map((f) => f.name) as never, { keepValue: false, keepDefaultValue: false });
+    if (inactive.length) unregister(inactive.map((f) => f.name) as never, { keepValue: false, keepDefaultValue: true });
   }, [activeNameSet, allLeaves, unregister]);
+
+  /* ...and re-seed on the way back in, rather than trusting RHF to restore the
+     default on re-register. This is the observable half: when a conditional field
+     becomes visible and holds nothing, its schema 初期値 is written in.
+
+     Guarded on "holds nothing" so it can never overwrite a real value — e.g. one
+     restored from a draft, or copied from the 稟議. Hiding clears the value
+     (keepValue:false above), so in practice a field that is hidden and shown again
+     comes back with its default, which is the same thing a fresh form shows. */
+  const seededOnShowRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    allLeaves.forEach((f) => {
+      if (!f.conditional_on || f.default_value == null) return;
+      if (!activeNameSet.has(f.name)) { seededOnShowRef.current.delete(f.name); return; }
+      if (seededOnShowRef.current.has(f.name)) return;
+      seededOnShowRef.current.add(f.name);
+      const current = getValues(f.name as never) as unknown;
+      if (current === undefined || current === null || current === '') {
+        const val = f.default_value === '__today__' ? today : f.default_value;
+        setValue(f.name as never, val as never, { shouldDirty: false });
+      }
+    });
+  }, [activeNameSet, allLeaves, getValues, setValue]);
 
   const sumSources = useMemo<SumSource[]>(() => {
     const computedTargets = new Set(

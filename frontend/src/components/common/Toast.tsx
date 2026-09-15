@@ -24,7 +24,7 @@ export default function Toast({ message, type, onDismiss }: ToastProps) {
   // through the body escapes that so top-right is always visible, at any scroll.
   return createPortal(
     <div
-      className={`fixed top-6 right-6 z-[70] animate-scale-in flex items-center gap-3
+      className={`fixed top-6 right-6 z-toast animate-scale-in flex items-center gap-3
         px-5 py-3.5 rounded-2xl shadow-xl text-sm font-semibold max-w-sm cursor-pointer
         ${COLORS[type]}`}
       onClick={onDismiss}

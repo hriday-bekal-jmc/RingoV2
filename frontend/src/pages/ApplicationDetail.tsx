@@ -203,6 +203,7 @@ function RoutePreviewCard({
   routeLoading: boolean;
   t: (k: any) => string;
 }) {
+  const { lang } = useLang();
   const selectedRoute = routePreview?.routes?.find((r: any) => r.id === selectedRouteId) ?? routePreview?.routes?.[0];
 
   // Build options for CustomSelect
@@ -260,6 +261,7 @@ function RoutePreviewCard({
           doneLabel={t('route_done_node')}
           emptyMessage={t('route_no_steps') ?? 'ステップなし'}
           accent="ringo"
+          lang={lang}
         />
       )}
     </div>
@@ -276,10 +278,19 @@ function SettlementReturnEditor({ app, onSuccess }: { app: ApplicationDetail; on
   const { user: authUser } = useAuth();
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
 
+  /* Headline amount as typed (debounced inside DynamicForm) so an AMOUNT condition
+     resolves live in the route card above the form. */
+  const [routeAmount, setRouteAmount] = useState<number | null>(null);
+
   const { data: routePreview, isLoading: routeLoading } = useQuery({
-    queryKey: ['route-preview-settle', app.template_id],
+    queryKey: ['route-preview-settle', app.template_id, routeAmount],
     queryFn: async () =>
-      (await apiClient.get(`/applications/route-preview?template_id=${app.template_id}&stage=SETTLEMENT`)).data,
+      (await apiClient.get(
+        `/applications/route-preview?template_id=${app.template_id}&stage=SETTLEMENT`
+        + (routeAmount != null ? `&amount=${routeAmount}` : ''),
+      )).data,
+    /* Hold the current route while the next loads, so the card does not blink. */
+    placeholderData: (prev: unknown) => prev,
   });
 
   useEffect(() => {
@@ -365,6 +376,7 @@ function SettlementReturnEditor({ app, onSuccess }: { app: ApplicationDetail; on
           onSubmit={handleSubmit}
           disabled={resubmitSettlement.isPending}
           submitLabel={t('btn_correct_resend')}
+          onAmountChange={setRouteAmount}
         />
       )}
     </div>

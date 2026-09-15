@@ -228,18 +228,43 @@ export function MoneyInput({
     onChange(num);
   };
 
+  /* An <input> cannot wrap, so a figure longer than the box is simply cut off — and
+     the box is as wide as its grid column, which on a phone or in a narrow cell is
+     not wide enough for a large amount. Measured rather than guessed from digit
+     count: the same scrollWidth-vs-clientWidth check TruncateTooltip and the table
+     cells use, so it reacts to the real column width at any breakpoint. When it does
+     not fit, the full formatted amount is echoed underneath — nothing is hidden. */
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [clipped, setClipped] = useState(false);
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    const check = () => setClipped(el.scrollWidth > el.clientWidth + 1);
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text]);
+
   return (
     <div className="relative">
       <input
+        ref={inputRef}
         type="text"
         inputMode="numeric"
         value={text}
         onChange={(e) => handle(e.target.value)}
         placeholder={placeholder}
         disabled={disabled}
+        title={clipped ? `¥${text}` : undefined}
         className="input pr-8 tabular-nums"
       />
       <span className="absolute right-3 top-1/2 -translate-y-1/2 text-warmgray-400 pointer-events-none text-sm">円</span>
+      {clipped && (
+        <p className="mt-1 text-[11px] font-semibold text-warmgray-500 tabular-nums break-all leading-snug">
+          ¥{text}
+        </p>
+      )}
     </div>
   );
 }
@@ -1080,7 +1105,11 @@ function RouteEntryInput({
   const renderLeg = (gi: number, l: Leg, li: number) => (
     <div key={l.id} className="flex flex-col gap-1.5">
       {field.show_mode && (
-        <div className="flex items-center gap-2">
+        /* flex-wrap: the select is w-full on a phone, so with 「その他」 selected its
+           sibling text input was squeezed into whatever was left of the row — a few
+           pixels. Wrapped, each takes a full line on a phone and they sit side by side
+           from `sm` up. */
+        <div className="flex flex-wrap items-center gap-2">
           <CustomSelect
             value={l.mode ?? ''}
             onChange={(val) => updateLeg(gi, li, { mode: val, mode_custom: val !== 'other' ? undefined : l.mode_custom })}
@@ -1090,32 +1119,44 @@ function RouteEntryInput({
           />
           {l.mode === 'other' && (
             <input type="text" value={l.mode_custom ?? ''} onChange={(e) => updateLeg(gi, li, { mode_custom: e.target.value })}
-              placeholder={lang === 'en' ? 'Specify transport' : '交通手段を入力'} className="input flex-1 text-xs" />
+              placeholder={lang === 'en' ? 'Specify transport' : '交通手段を入力'} className="input w-full sm:flex-1 min-w-0 text-xs" />
           )}
         </div>
       )}
-      <div className="flex items-center gap-1.5">
-        <input type="text" value={l.from_station} onChange={(e) => updateLeg(gi, li, { from_station: e.target.value })}
-          placeholder={lang === 'ja' ? '出発地' : 'From'} className="input flex-1 min-w-0 text-sm" />
-        <button type="button" onClick={() => swapLeg(gi, li)} title={lang === 'ja' ? '乗降駅を入替' : 'Swap stations'}
-          className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg border border-warmgray-200 bg-white text-warmgray-400 hover:text-ringo-600 hover:border-ringo-300 transition-colors">
-          <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
-          </svg>
-        </button>
-        <input type="text" value={l.to_station} onChange={(e) => updateLeg(gi, li, { to_station: e.target.value })}
-          placeholder={lang === 'ja' ? '到着地' : 'To'} className="input flex-1 min-w-0 text-sm" />
-        <div className="relative shrink-0 w-20">
-          <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-warmgray-400 pointer-events-none">¥</span>
-          <input type="number" min={0} step={1} value={l.fare || ''} onChange={(e) => updateLeg(gi, li, { fare: Number(e.target.value) || 0 })} className="input pl-5 text-sm" />
-        </div>
-        {totalLegs > 1 && (
-          <button type="button" onClick={() => removeLeg(gi, li)} className="shrink-0 text-warmgray-300 hover:text-red-400 transition-colors">
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+        {/* Two lines on a phone, one on a desktop.
+
+            This was a single non-wrapping row: [from flex-1][swap 32px][to flex-1]
+            [fare w-20][x]. At 320px the fixed parts take ~150px of it, so the two
+            station inputs were left about 42px each — wide enough for one character.
+            Wrapping puts the stations on their own full-width line and the fare on
+            the next, which is also what makes a long fare readable: it gets the whole
+            width instead of 80px. */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex w-full items-center gap-1.5 min-w-0 sm:w-auto sm:flex-1">
+          <input type="text" value={l.from_station} onChange={(e) => updateLeg(gi, li, { from_station: e.target.value })}
+            placeholder={lang === 'ja' ? '出発地' : 'From'} className="input flex-1 min-w-0 text-sm" />
+          <button type="button" onClick={() => swapLeg(gi, li)} title={lang === 'ja' ? '乗降駅を入替' : 'Swap stations'}
+            className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg border border-warmgray-200 bg-white text-warmgray-400 hover:text-ringo-600 hover:border-ringo-300 transition-colors">
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" />
             </svg>
           </button>
-        )}
+          <input type="text" value={l.to_station} onChange={(e) => updateLeg(gi, li, { to_station: e.target.value })}
+            placeholder={lang === 'ja' ? '到着地' : 'To'} className="input flex-1 min-w-0 text-sm" />
+        </div>
+        <div className="flex w-full items-center gap-1.5 sm:w-auto">
+          <div className="relative flex-1 min-w-0 sm:flex-none sm:w-24 md:w-28">
+            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-warmgray-400 pointer-events-none">¥</span>
+            <input type="number" min={0} step={1} value={l.fare || ''} onChange={(e) => updateLeg(gi, li, { fare: Number(e.target.value) || 0 })} className="input w-full pl-5 text-sm tabular-nums" />
+          </div>
+          {totalLegs > 1 && (
+            <button type="button" onClick={() => removeLeg(gi, li)} className="shrink-0 text-warmgray-300 hover:text-red-400 transition-colors">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          )}
+        </div>
       </div>
       {field.show_round_trip && (
         <div className="flex items-center gap-2">
@@ -1175,7 +1216,11 @@ function RouteEntryInput({
             {lang === 'ja' ? '復路コピー' : 'Copy return'}
           </button>
         )}
-        <span className="ml-auto text-xs font-semibold text-warmgray-600 tabular-nums">
+        {/* min-w-0 + break-all: a long figure WRAPS instead of pushing past the card.
+            Without min-w-0 a flex item refuses to shrink below its content, so
+            ¥3,434,234,324,234 simply overflowed the container — on desktop as well as
+            on a phone. The whole number stays readable; only the line breaks. */}
+        <span className="ml-auto min-w-0 text-xs font-semibold text-warmgray-600 tabular-nums text-right break-all">
           {lang === 'ja' ? '合計' : 'Total'}: ¥{total.toLocaleString('ja-JP')}
         </span>
       </div>

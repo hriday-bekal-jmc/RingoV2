@@ -3,7 +3,29 @@
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+    <!--
+      Home-screen / installed-app identity.
+
+      iOS does not read the SVG favicon for a home-screen icon and has no manifest
+      support worth relying on, so without apple-touch-icon it saves a SCREENSHOT of
+      the page as the tile. The PNG is a real raster of ringo-mark.svg, inset ~68% so
+      iOS's own rounded mask does not clip the leaf and arrow (it applies its own
+      corners, hence a square image with no rounding of our own).
+
+      viewport-fit=cover + apple-mobile-web-app-status-bar-style let the app draw
+      under the notch when launched from the home screen; the safe-area insets are
+      already honoured in the layout (see Approvals' sticky bar).
+    -->
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#B82820" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="RINGO" />
+    <meta name="mobile-web-app-capable" content="yes" />
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>RINGO</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />

@@ -20,6 +20,19 @@ export interface ResolvedStep {
   approver_name?:   string;
   approver_avatar?: string | null;
   /**
+   * PREVIEW ONLY. Set when an approval condition cuts this step off, so the route
+   * can be shown complete with the unreachable part greyed out instead of silently
+   * omitted. An applicant seeing 6 approvers where 4 will run cannot tell whether
+   * their route is configured correctly; seeing 2 of them crossed out, with the
+   * reason, is the difference between a route they can check and one they cannot.
+   *
+   * Never persisted: buildChain still DROPS these for a real submit, so no
+   * approval_steps row is ever created for a cut step.
+   */
+  inactive?:        boolean;
+  /** Why it is cut, already phrased for display (ja / en). */
+  inactive_reason?: { ja: string; en: string };
+  /**
    * The originating slot's type — RINGI | SETTLEMENT | SETTLE_MGR | CONFIRM. Groups the route by
    * phase in the UI, and is persisted to approval_steps.slot_type, where it decides 代理承認
    * authority (a 確認必須 step confers none). buildChain sets it from slot.slot_type, so a slot

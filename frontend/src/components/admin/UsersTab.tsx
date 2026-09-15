@@ -92,7 +92,7 @@ function DepartmentsPanel({ departments, onClose, showToast }: {
   const submitNew = () => { if (newName.trim()) createMutation.mutate(); };
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-modal flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-warmgray-900/40 backdrop-blur-sm" onClick={onClose} />
       <div className="relative glass rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl animate-scale-in">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/40 shrink-0">
@@ -230,7 +230,7 @@ function RolesPanel({ roles, onClose, showToast }: {
   const submitNew = () => { if (newJa.trim()) createMutation.mutate(); };
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-modal flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-warmgray-900/40 backdrop-blur-sm" onClick={onClose} />
       <div className="relative glass rounded-3xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl animate-scale-in">
         <div className="flex items-center justify-between px-6 py-4 border-b border-white/40 shrink-0">
@@ -640,7 +640,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
   // otherwise make `fixed inset-0` resolve against the nearest glass parent
   // instead of the viewport — causing offset placement + no proper scroll).
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-warmgray-900/50 backdrop-blur-sm px-3 md:px-4 overflow-y-auto [scrollbar-gutter:stable] py-6">
+    <div className="fixed inset-0 z-modal flex items-center justify-center bg-warmgray-900/50 backdrop-blur-sm px-3 md:px-4 overflow-y-auto [scrollbar-gutter:stable] py-6">
       <div className={`glass rounded-3xl w-full p-5 md:p-8 space-y-5 shadow-2xl animate-scale-in my-auto ${showSlots ? 'max-w-4xl' : 'max-w-lg'}`}>
         <div className="flex items-center gap-3">
           {!isNew && <UserAvatar name={form.full_name || '?'} avatarUrl={user?.avatar_url} size={10} />}
@@ -968,7 +968,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
       {/* Discard-changes confirm — app-styled, portaled to body so its fixed
           positioning escapes the modal backdrop's backdrop-filter containing block. */}
       {confirmDiscard && createPortal(
-        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-dialog flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={() => setConfirmDiscard(false)} />
           <div className="relative glass rounded-2xl shadow-2xl w-full max-w-sm p-5 space-y-4 animate-scale-in">
             <div className="flex items-start gap-3">
@@ -1283,7 +1283,7 @@ export default function UsersTab({ showToast }: {
       </div>
 
       {routeConflict && createPortal(
-        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-dialog flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={() => setRouteConflict(null)} />
           <div className="relative glass rounded-2xl shadow-2xl w-full max-w-sm p-5 animate-scale-in">
             <div className="flex items-start gap-3">

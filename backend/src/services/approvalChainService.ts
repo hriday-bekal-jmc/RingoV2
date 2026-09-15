@@ -98,17 +98,36 @@ export async function resolveChainFromUserSlots(
   return { steps, patternId };
 }
 
-// ── Preview (no condition evaluation — for route-preview UI) ─────────────────
+/* ── Preview ──────────────────────────────────────────────────────────────────
+   Conditions ARE evaluated here, and the steps they cut are returned FLAGGED
+   rather than dropped.
+
+   It used to pass an empty stops map with the note "so user sees all approvers
+   that run" — but that is precisely what it did not show: an applicant whose route
+   is cut at 承認3 saw all six approvers and had no way to know two of them were
+   never going to act. The route is the thing they are being asked to check.
+
+   WHICH conditions can be decided here:
+     DEPT_IN / DEPT_NOT_IN / ROLE_IN / ROLE_NOT_IN / ALWAYS — yes. They depend only
+     on the applicant, which is known before a single field is filled in.
+     AMOUNT_LT / AMOUNT_GTE — only once an amount exists. `liveAmount` carries the
+     value the user has typed so far; without it those rules are LEFT OUT rather
+     than evaluated against 0, because AMOUNT_LT(10000) matches at 0 and would grey
+     out approvers who are certainly going to act. Fail toward showing more
+     approval, the same direction matchesCondition fails.                        */
 export async function previewChainForUser(
   client:      pg.PoolClient,
   applicantId: string,
   templateId:  string,
   patternId?:  string,
+  liveAmount?: number | null,
 ): Promise<{
   steps:        ResolvedStep[];
   pattern_name: string;
   pattern_id:   string;
   all_patterns: Array<{ id: string; name: string; is_default: boolean }>;
+  /** True when an AMOUNT rule could still shorten this route once a value is entered. */
+  amount_dependent: boolean;
   // Active slots for the resolved pattern that have NO approver for this applicant
   // (neither personal nor dept). Drives the actionable "assign these slots" message
   // instead of a blank "contact admin" — tells the admin exactly what's missing.
@@ -153,8 +172,19 @@ export async function previewChainForUser(
     .filter((a) => !a.approver_id)
     .map((a) => ({ slot_code: a.slot_code, label: a.label_ja, slot_type: a.slot_type }));
 
-  // Preview shows the in-phase chain (no conditions) so user sees all approvers that run
-  const steps = buildChain(assignments, new Map(), null);
+  /* Conditions that can be decided from the applicant alone, plus the AMOUNT rules
+     only when a live amount was supplied. */
+  const { stops, amountDependent } = await previewStops(client, ctx, resolvedPatternId, liveAmount);
+
+  const steps = buildChain(assignments, stops, null, {
+    reason: (phase) => {
+      const label = PHASE_LABEL[phase] ?? phase;
+      return {
+        ja: `承認条件により、この${label}ステップは実行されません。`,
+        en: `An approval condition stops the ${label} phase before this step, so it will not run.`,
+      };
+    },
+  });
 
   // Enrich with actual approver names + avatars — single batch query
   if (steps.length > 0) {
@@ -179,6 +209,7 @@ export async function previewChainForUser(
     pattern_id:   resolvedPatternId,
     all_patterns: allPatternsRes.rows as Array<{ id: string; name: string; is_default: boolean }>,
     unassigned_slots,
+    amount_dependent: amountDependent,
   };
 }
 
@@ -261,6 +292,63 @@ async function loadUserSlotAssignments(
  * tie is resolved toward more approval, never less. A rule scoped to this specific
  * applicant (user_id set) always beats a global rule for its phase, however.
  */
+/** Phase names as they read on the timeline — the reason text is shown to applicants. */
+const PHASE_LABEL: Record<string, string> = {
+  RINGI: '稟議', SETTLEMENT: '精算', SETTLE_MGR: '精算管理', CONFIRM: '確認',
+};
+
+/**
+ * Stops for the PREVIEW, plus whether an amount rule could still change the answer.
+ *
+ * Deliberately a separate function from evaluateConditions rather than a flag on it:
+ * that one runs at submit, where every rule must be evaluated against real form data
+ * and any shortcut is a wrong approval chain. This one is allowed to say "not yet
+ * known", and the two must not be able to drift into each other.
+ */
+async function previewStops(
+  client:     pg.PoolClient,
+  ctx:        ChainContext,
+  patternId:  string,
+  liveAmount: number | null | undefined,
+): Promise<{ stops: PhaseStops; amountDependent: boolean }> {
+  const res = await client.query(
+    `SELECT ac.condition_type, ac.condition_value, ac.stop_at_slot_id, ac.user_id,
+            ac.skip_phase, ac.amount_field_name, ac.dept_scope,
+            s.slot_type  AS stop_slot_type,
+            s.sort_order AS stop_sort_order
+       FROM approval_conditions ac
+       LEFT JOIN approval_slots s ON s.id = ac.stop_at_slot_id
+      WHERE ac.template_id = $1
+        AND (ac.pattern_id IS NULL OR ac.pattern_id = $2)
+        AND (ac.user_id IS NULL OR ac.user_id = $3)`,
+    [ctx.templateId, patternId, ctx.applicantId],
+  );
+  const rules = res.rows as ConditionRule[];
+  if (rules.length === 0) return { stops: new Map(), amountDependent: false };
+
+  const amountRules = rules.filter((r) => r.condition_type.startsWith('AMOUNT'));
+  const hasAmount   = Number.isFinite(liveAmount as number);
+
+  /* No amount yet → drop the amount rules entirely. resolvePhaseStops would compare
+     against 0 otherwise, and 0 satisfies every AMOUNT_LT threshold. */
+  const usable = hasAmount ? rules : rules.filter((r) => !r.condition_type.startsWith('AMOUNT'));
+
+  /* One amount for every AMOUNT rule regardless of amount_field_name: the caller sends
+     the value of the schema's headline field, which is what those rules read by default.
+     A rule naming a different field is reported as amount-dependent but not applied —
+     guessing which field the client meant would be worse than saying "not yet known". */
+  const amounts = new Map<string, number>();
+  if (hasAmount) {
+    for (const r of amountRules) {
+      if (r.amount_field_name == null) amounts.set('', Number(liveAmount));
+    }
+  }
+
+  const stops = resolvePhaseStops(usable, amounts, ctx.departmentId, ctx.applicantRole ?? null);
+  const amountDependent = amountRules.some((r) => !hasAmount || r.amount_field_name != null);
+  return { stops, amountDependent };
+}
+
 async function evaluateConditions(
   client:    pg.PoolClient,
   ctx:       ChainContext,
@@ -469,22 +557,49 @@ export function buildChain(
   assignments: SlotAssignment[],
   stops:       PhaseStops,
   stageFilter: SlotType | SlotType[] | null,
+  /**
+   * PREVIEW ONLY. When set, a step a condition cuts off is still returned, flagged
+   * `inactive` with the reason this function is handed, instead of being dropped.
+   *
+   * Submission must never pass this: a cut step must not become an approval_steps
+   * row, or it would sit in someone's 承認待ち forever. The default keeps the
+   * original behaviour, so every existing caller is unaffected.
+   */
+  keepCut?: { reason: (phase: SlotType) => { ja: string; en: string } },
 ): ResolvedStep[] {
   const steps: ResolvedStep[] = [];
   let order = 1;
   const allowed = stageFilter == null ? null : (Array.isArray(stageFilter) ? stageFilter : [stageFilter]);
   const closed = new Set<SlotType>();
 
-  // A rule with no stop slot skips its phase outright — not even the first approver runs.
-  for (const [phase, stop] of stops) if (stop.slotId === null) closed.add(phase);
-
   for (const slot of assignments) {
     // Skip slots that don't match the requested stage(s) (RINGI / SETTLEMENT / CONFIRM)
     if (allowed && !allowed.includes(slot.slot_type)) continue;
-    // This phase already hit its cut-off — skip the rest of it, keep processing the others.
-    if (closed.has(slot.slot_type)) continue;
     // NULL approver_id = admin left this slot empty for this user → silently skip
     if (!slot.approver_id) continue;
+
+    /* Is this slot past its phase's cut-off? Computed per slot rather than with the
+       running `closed` set used below, so a preview can answer it for EVERY slot —
+       including the ones after the cut, which the loop used to `continue` past. */
+    const stop = stops.get(slot.slot_type);
+    const phaseSkipped = stop != null && stop.slotId === null;
+    const pastStop     = closed.has(slot.slot_type);
+    const isCut        = phaseSkipped || pastStop;
+
+    if (isCut && !keepCut) continue;
+    if (isCut && keepCut) {
+      steps.push({
+        step_order:  order++,
+        approver_id: slot.approver_id,
+        label:       slot.label_ja,
+        action_type: (slot.slot_type === 'CONFIRM' || slot.slot_type === 'SETTLE_MGR')
+          ? 'CONFIRM' : 'APPROVE',
+        stage:       slot.slot_type,
+        inactive:        true,
+        inactive_reason: keepCut.reason(slot.slot_type),
+      });
+      continue;
+    }
 
     // 精算管理 + 確認必須 are acknowledge-only — never approve/return/reject.
     const actionType = (slot.slot_type === 'CONFIRM' || slot.slot_type === 'SETTLE_MGR')
@@ -497,8 +612,9 @@ export function buildChain(
       stage:       slot.slot_type,
     });
 
-    // Condition matched on this phase → this slot is the last one it runs.
-    if (stops.get(slot.slot_type)?.slotId === slot.slot_id) closed.add(slot.slot_type);
+    // Condition matched on this phase → this slot is the last one it runs. Everything
+    // after it in the same phase is cut (and, with keepCut, reported as such).
+    if (stop?.slotId === slot.slot_id) closed.add(slot.slot_type);
   }
 
   return steps;

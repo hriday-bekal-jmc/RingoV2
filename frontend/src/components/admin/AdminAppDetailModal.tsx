@@ -209,7 +209,7 @@ export default function AdminAppDetailModal({ appId, onClose }: Props) {
     useDetailViewMode(data?.application.schema_definition, data?.application.template_name);
 
   return createPortal(
-    <div className="fixed inset-0 z-[70] flex items-center justify-center p-2 md:p-4">
+    <div className="fixed inset-0 z-modal flex items-center justify-center p-2 md:p-4">
       <div className="absolute inset-0 bg-warmgray-900/60 backdrop-blur-sm" onClick={onClose} />
 
       <div className="relative glass rounded-none md:rounded-3xl shadow-2xl w-full max-w-5xl max-h-[100dvh] md:max-h-[92vh] flex flex-col animate-scale-in overflow-hidden">

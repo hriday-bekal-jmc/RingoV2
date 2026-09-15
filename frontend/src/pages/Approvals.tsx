@@ -242,7 +242,7 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
 
   // Portal — see AppDetailPanel comment above for rationale.
   return createPortal(
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 md:p-4">
+    <div className="fixed inset-0 z-modal flex items-center justify-center p-2 md:p-4">
       {/* Backdrop */}
       <div className="absolute inset-0 bg-warmgray-900/60 backdrop-blur-sm" onClick={onClose} />
 
@@ -438,7 +438,7 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
 
         {/* Whole-route view — the banded horizontal timeline, given the full width it needs. */}
         {showRoute && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+          <div className="fixed inset-0 z-dialog flex items-center justify-center p-4">
             <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={() => setShowRoute(false)} />
             <div className="relative glass rounded-3xl shadow-2xl w-full max-w-4xl p-6 space-y-4 animate-scale-in">
               <div className="flex items-center justify-between gap-3">

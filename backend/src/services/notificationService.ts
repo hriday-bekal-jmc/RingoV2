@@ -139,15 +139,84 @@ function renderTemplate(tmpl: string, vars: Record<string, string>): string {
   return tmpl.replace(/\{\{(\w+)\}\}/g, (_, key) => vars[key] ?? '');
 }
 
-function htmlToText(html: string): string {
+/* Marker for a link while the HTML is being flattened.
+   The final form is Chat's `<url|label>`, which cannot be emitted before the tag
+   stripper runs — it is angle-bracketed, so it would be stripped as markup and the
+   message would lose its link entirely. That is what 「申請を確認する →」 with nothing
+   behind it was. A VISIBLE sentinel rather than control characters: control chars in
+   source are invisible to a reader and a formatter can silently eat them.
+
+   Three separate markers, none of which is a regex metacharacter: a `|` separator
+   inside a template literal became `\|`, which a template literal reads as a plain
+   `|` — so the restore pattern turned into an ALTERNATION and matched the wrong
+   half, emitting `<undefined|…>`. Nothing here needs escaping. */
+const LINK_MARK  = '@@RINGO_LINK@@';
+const LINK_SEP   = '@@RINGO_SEP@@';
+const LINK_END   = '@@RINGO_END@@';
+
+/**
+ * Render the email body as a Google Chat message.
+ *
+ * The old version stripped every tag and squeezed `\n{3,}` — which never matched,
+ * because the templates are stored with CRLF, so the blank runs were `\n\r\n\r\n`
+ * and survived. That is the "too much spacing" in Chat. It also dropped every <a>,
+ * href and all, leaving 「承認画面を開く →」 as dead text with no link anywhere in the
+ * message.
+ *
+ * So: normalise line endings FIRST, turn anchors into Chat's own `<url|label>` link
+ * syntax BEFORE tags are stripped, fold each table row into `label: value`, and
+ * collapse whitespace per line as well as between lines.
+ */
+export function htmlToChatText(html: string): string {
   return html
+    /* CRLF first — every later collapse depends on runs being pure \n. */
+    .replace(/\r\n?/g, '\n')
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, '')
+    /* Anchors -> Chat's `<url|label>`, held as a PLACEHOLDER until the tags are
+       gone. Emitting the final syntax here does not survive: it is angle-bracketed,
+       so the generic tag stripper below removes it as if it were markup and the
+       message loses its link entirely — which is exactly what 「申請を確認する →」
+       with nothing behind it was. */
+    .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+      (_m, href: string, label: string) => {
+        const text = label.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+        return `${LINK_MARK}${href.trim()}${LINK_SEP}${text}${LINK_END}`;
+      })
     .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<\/(p|div|h[1-6])>/gi, '\n')
+    /* Tab as the cell separator so a row can be folded into label: value below —
+       two spaces could not be told apart from ordinary padding in the HTML. */
+    .replace(/<\/td>/gi, '\t')
     .replace(/<\/tr>/gi, '\n')
-    .replace(/<\/td>/gi, '  ')
     .replace(/<[^>]+>/g, '')
-    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ')
-    .replace(/\n{3,}/g, '\n\n')
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&#39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    /* Links back, now that nothing else will mistake them for markup. */
+    .replace(new RegExp(`${LINK_MARK}(.*?)${LINK_SEP}(.*?)${LINK_END}`, 'g'),
+      (_m, href: string, text: string) => (text ? `<${href}|${text}>` : `<${href}>`))
+    .split('\n')
+    .map((line) => {
+      const cells = line.split('\t').map((c) => c.replace(/\s+/g, ' ').trim()).filter(Boolean);
+      if (cells.length === 0) return '';
+      /* 「申請者 / 田中 太郎」 reads as 「申請者: 田中 太郎」; a single cell is a
+         heading or a sentence and is left alone. */
+      return cells.length === 1 ? cells[0] : `${cells[0]}: ${cells.slice(1).join(' ')}`;
+    })
+    /* Whitespace discipline: at most one blank line, none at the edges, and NONE
+       between two field rows. The templates put newlines around every <tr>, which
+       turned a 7-row detail block into 14 lines of alternating text and gaps — the
+       "too much spacing". Headings and sentences keep their breathing room. */
+    .reduce<string[]>((acc, line, i, arr) => {
+      if (line !== '') { acc.push(line); return acc; }
+      if (acc.length === 0 || acc[acc.length - 1] === '') return acc;
+      const isField = (t?: string) => !!t && /^[^:：]{1,24}[:：] /.test(t);
+      const next = arr.slice(i + 1).find((l) => l !== '');
+      if (isField(acc[acc.length - 1]) && isField(next)) return acc;
+      acc.push(line);
+      return acc;
+    }, [])
+    .join('\n')
     .trim();
 }
 
@@ -219,6 +288,11 @@ async function fetchAppContext(applicationId: string): Promise<Record<string, st
     return {
       ...(r.rows[0] as Record<string, string>),
       app_url: `${env.FRONTEND_ORIGIN}/applications/${applicationId}`,
+      /* The RINGO mark for the email header — white line art on transparent, so it
+         reads on the red bar. A public static asset, because an email client fetches
+         it as an anonymous third party: anything behind auth renders as a broken
+         image. Chat strips <img>, so there the header is just the wordmark. */
+      logo_url: `${env.FRONTEND_ORIGIN}/email-logo.png`,
     };
   } catch (err) {
     console.error('[notify] fetchAppContext failed:', err);
@@ -226,37 +300,86 @@ async function fetchAppContext(applicationId: string): Promise<Record<string, st
   }
 }
 
-interface StepRow {
+export interface StepRow {
   step_order: number;
   status:     string;
   label:      string;
+  /** 'APPROVE' gates the application; 'CONFIRM' is an acknowledgment that never does. */
+  action_type: string | null;
+  /** Phase group: 'RINGI' | 'SETTLEMENT' (NULL on very old rows = RINGI). */
+  stage:       string | null;
   approver_name: string | null;
 }
 
 async function fetchRouteProgress(applicationId: string): Promise<Record<string, string>> {
   try {
+    /* THE PHASE THIS IS ABOUT, derived from the steps themselves.
+
+       The query was hardcoded to `stage = 'RINGI'`, so a settlement notification
+       described the 稟議 route: 精算1/2/3 were invisible and the figure counted
+       approvals that had finished weeks earlier.
+
+       Derived rather than read from a column: `applications` has no current_stage —
+       the API computes it — and querying one would have thrown straight into the
+       catch below, which returns {} and would have silently emptied EVERY progress
+       variable in the message. The phase is the one holding the step being waited
+       on, or the furthest stage reached once nothing is pending. */
     const r = await pool.query<StepRow>(
-      `SELECT s.step_order, s.status, s.label,
+      /* action_type is the other half of the fix. 精算管理 and 確認必須 are
+         acknowledge-only: they never block, and they can sit WAITING long after the
+         phase is approved. Counting them made 「ステップ 3 / 4」 out of a route with
+         three approvals and one circulation — a number that could never reach 4/4 and
+         that overstated what was still owed. The count is of steps that GATE the
+         application; the acks are reported separately below. */
+      `SELECT s.step_order, s.status, s.label, s.action_type, s.stage,
               u.full_name AS approver_name
        FROM approval_steps s
        LEFT JOIN users u ON u.id = s.approver_id
        WHERE s.application_id = $1
          AND s.status != 'CANCELLED'
-         AND (s.stage = 'RINGI' OR s.stage IS NULL)
        ORDER BY s.step_order ASC`,
       [applicationId],
     );
-    const steps = r.rows;
-    if (steps.length === 0) return {};
+    return summarizeRouteProgress(r.rows);
+  } catch (err) {
+    console.error('[notify] fetchRouteProgress failed:', err);
+    return {};
+  }
+}
+
+/**
+ * The progress figures, as a pure function of the step rows.
+ *
+ * Split out so it can be checked without a database — see
+ * notificationProgress.test.ts. The query above is the only part that needs one.
+ */
+export function summarizeRouteProgress(rows: StepRow[]): Record<string, string> {
+    if (rows.length === 0) return {};
+
+    /* SETTLEMENT sorts after RINGI, which is also the order they run in. */
+    const stageOf = (s: StepRow): string => s.stage ?? 'RINGI';
+    const pendingAnywhere = rows.find((s) => s.status === 'PENDING');
+    const stage = pendingAnywhere
+      ? stageOf(pendingAnywhere)
+      : (rows.some((s) => stageOf(s) === 'SETTLEMENT') ? 'SETTLEMENT' : 'RINGI');
+
+    const all = rows.filter((s) => stageOf(s) === stage);
+    if (all.length === 0) return {};
 
     // Latest round only (highest floor(step_order/100))
-    const maxRound    = Math.max(...steps.map((s) => Math.floor(s.step_order / 100)));
-    const latest      = steps.filter((s) => Math.floor(s.step_order / 100) === maxRound);
+    const maxRound    = Math.max(...all.map((s) => Math.floor(s.step_order / 100)));
+    const round       = all.filter((s) => Math.floor(s.step_order / 100) === maxRound);
+    const latest      = round.filter((s) => s.action_type !== 'CONFIRM');
+    const acks        = round.filter((s) => s.action_type === 'CONFIRM');
     const total       = latest.length;
     const doneCount   = latest.filter((s) => s.status === 'APPROVED').length;
-    const pendingStep = latest.find((s) => s.status === 'PENDING');
+    /* The step actually being waited on — a pending ACK is not blocking anything, so
+       a blocking step is preferred when both exist. */
+    const pendingStep = latest.find((s) => s.status === 'PENDING')
+                     ?? acks.find((s) => s.status === 'PENDING');
 
-    // Unicode dot string: ● done, ◎ current/pending, ○ waiting, ✗ returned
+    // Unicode dot string: ● done, ◎ current/pending, ○ waiting, ✗ returned.
+    // Same set as the count — an ack dot in here would not match the "x / y".
     const dots = latest
       .map((s) =>
         s.status === 'APPROVED'                               ? '●' :
@@ -266,18 +389,20 @@ async function fetchRouteProgress(applicationId: string): Promise<Record<string,
       )
       .join('');
 
+    const remaining = Math.max(0, total - doneCount);
     return {
       route_progress:          `ステップ ${doneCount} / ${total}`,
       route_dots:              dots,
-      route_step_number:       String(doneCount + 1),
+      /* Clamped: with every step approved this was total + 1 — 「4 / 3」. */
+      route_step_number:       String(Math.min(doneCount + 1, total)),
       route_total_steps:       String(total),
+      route_remaining:         String(remaining),
+      /* Acks are stated, never folded into the approval count. */
+      route_ack_pending:       String(acks.filter((s) => s.status !== 'APPROVED').length),
+      route_phase:             stage === 'SETTLEMENT' ? '精算' : '稟議',
       current_step:            pendingStep?.label          ?? '',
       current_step_approver:   pendingStep?.approver_name  ?? '',
     };
-  } catch (err) {
-    console.error('[notify] fetchRouteProgress failed:', err);
-    return {};
-  }
 }
 
 async function fetchRecipients(userIds: string[]): Promise<RecipientRow[]> {
@@ -385,7 +510,7 @@ async function _dispatch(
     }
     if (r.notify_gchat && r.gchat_webhook_url) {
       console.info(`[notify] → gchat webhook for ${r.email}`);
-      const text = htmlToText(renderedBodyHtml);
+      const text = htmlToChatText(renderedBodyHtml);
       dispatches.push(sendGChat(r.gchat_webhook_url, `*${renderedSubject}*\n\n${text}`));
     } else if (r.notify_gchat && !r.gchat_webhook_url) {
       console.info(`[notify] ⊘ gchat skipped for ${r.email} (no webhook URL saved)`);

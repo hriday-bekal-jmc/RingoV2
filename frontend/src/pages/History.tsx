@@ -135,7 +135,7 @@ function Toast({ message, type }: { message: string; type: 'success' | 'error' }
   // Portal to <body> so position:fixed pins to the viewport, not a .glass card
   // ancestor whose backdrop-filter would otherwise trap it (see common/Toast).
   return createPortal(
-    <div className={`fixed top-6 right-6 z-[70] animate-scale-in flex items-center gap-3 px-5 py-3.5 rounded-2xl shadow-lg text-sm font-semibold
+    <div className={`fixed top-6 right-6 z-toast animate-scale-in flex items-center gap-3 px-5 py-3.5 rounded-2xl shadow-lg text-sm font-semibold
       ${type === 'success' ? 'bg-emerald-500 text-white' : 'bg-ringo-500 text-white'}`}>
       <span className="text-base">{type === 'success' ? '✓' : '✕'}</span>
       {message}

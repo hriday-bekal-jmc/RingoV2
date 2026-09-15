@@ -3,6 +3,32 @@ export default {
   content: ['./index.html', './src/**/*.{js,jsx,ts,tsx}'],
   theme: {
     extend: {
+      /* Stacking order, by ROLE rather than by number.
+       *
+       * Every overlay used to pick a number relative to whatever it happened to sit
+       * above: modals at 50/70/80, ConfirmDialog at 60, Toast at 70, the form builder
+       * at 100. So the form builder covered both the confirm dialog and the toast —
+       * "delete version" asked for confirmation behind the builder, and save errors
+       * were invisible. Bumping numbers only moves the collision, so the layers are
+       * named: anything that must sit above a modal uses `z-dialog`, and the thing
+       * that must sit above EVERYTHING uses `z-toast`.
+       *
+       * Rules:
+       *   z-modal   full-screen panels (form builder, user modal, detail modal)
+       *   z-dialog  confirms/popovers raised BY a modal — always above it
+       *   z-toast   notifications — above every overlay, never covered
+       * Leave a gap between tiers so a one-off can go between without a rename. */
+      zIndex: {
+        modal:  '100',
+        dialog: '200',
+        toast:  '300',
+        /* Above everything, including a toast: a hover card explains what is under the
+           cursor, so nothing may cover it. Rendered through a portal because an
+           absolutely-positioned tooltip is clipped by any scrolling ancestor — and
+           `overflow-x-auto` alone is enough, since a non-visible overflow on one axis
+           forces the other to `auto` too. */
+        tooltip: '400',
+      },
       colors: {
         // Apple red — primary brand color (#ED3A33, slightly deeper than coral)
         ringo: {

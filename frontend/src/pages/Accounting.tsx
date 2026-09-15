@@ -214,7 +214,7 @@ function AmountAdjuster({
       </button>
 
       {open && createPortal(
-        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-dialog flex items-center justify-center p-4">
           <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={() => { setOpen(false); reset(); }} />
           <div className="relative glass rounded-3xl shadow-2xl w-full max-w-sm p-6 space-y-5 animate-scale-in text-left">
             {/* Header */}
