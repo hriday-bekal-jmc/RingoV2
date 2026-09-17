@@ -12,6 +12,7 @@
  */
 import assert from 'node:assert/strict';
 import { htmlToChatText } from './notificationService';
+import { chatTextToCardHtml } from './gchatService';
 
 const URL = 'https://ringo.example.co.jp/applications/abc-123';
 
@@ -48,6 +49,21 @@ function main(): void {
     </table>`);
   assert.equal(table, '申請者: 古澤\n申請番号: OVT-2026-000003\n承認進捗: ◎○ ステップ 0 / 2');
 
+  /* A row whose VALUE is empty is dropped, not left as a naked label. Not every
+     event fills every variable — an unrendered {{step_name}} left 「ステップ」 alone on
+     its own line, reading as a missing value rather than an inapplicable row. */
+  const withEmpty = htmlToChatText(`
+    <table>
+      <tr><td>申請者</td><td>古澤</td></tr>
+      <tr><td>ステップ</td><td></td></tr>
+      <tr><td>日付</td><td>2026年9月8日</td></tr>
+    </table>`);
+  assert.equal(withEmpty, '申請者: 古澤\n日付: 2026年9月8日', `got ${JSON.stringify(withEmpty)}`);
+  assert.ok(!withEmpty.includes('ステップ'), 'the empty row must not appear at all');
+
+  /* ...but a genuine single-cell line is a heading and survives. */
+  assert.equal(htmlToChatText('<table><tr><td>見出しだけの行</td></tr></table>'), '見出しだけの行');
+
   /* A heading before the block keeps its blank line — the rule is about rows, not
      about removing all structure. */
   const mixed = htmlToChatText('<p>🔔 承認が必要です</p><table><tr><td>部署</td><td>総務部</td></tr></table>');
@@ -63,6 +79,25 @@ function main(): void {
 
   /* Entities are decoded, and script/style never leak into the message. */
   assert.equal(htmlToChatText('<style>p{color:red}</style><p>A&amp;B&nbsp;C</p>'), 'A&B C');
+
+  /* A CARD body is not a text message: Chat renders a small HTML subset there and
+     shows the `<url|label>` text syntax literally, angle brackets and all. The two
+     formats must not be confused — the card is what carries the logo. */
+  const card = chatTextToCardHtml(`見る: <${URL}|申請を確認する →>`);
+  assert.equal(card, `見る: <a href="${URL}">申請を確認する →</a>`);
+  assert.ok(!card.includes('&lt;a href'), 'the anchor must survive escaping');
+
+  /* A bare URL still becomes clickable. */
+  assert.equal(chatTextToCardHtml(`<${URL}>`), `<a href="${URL}">${URL}</a>`);
+
+  /* Everything else IS escaped — a value containing < or & must not inject markup
+     into the card. */
+  assert.equal(chatTextToCardHtml('金額: 5 < 10 & 上限'), '金額: 5 &lt; 10 &amp; 上限');
+
+  /* Newlines become <br>: a card paragraph collapses raw newlines otherwise, which
+     would run every detail row into one line. */
+  assert.equal(chatTextToCardHtml('a
+b'), 'a<br>b');
 
   console.log('chatMessage: all checks passed');
 }

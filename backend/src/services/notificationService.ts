@@ -16,7 +16,7 @@ import { pool }                    from '../config/db';
 import { env }                     from '../config/env';
 import { getNotificationTemplate } from './notificationCache';
 import { sendEmail }               from './emailService';
-import { sendGChat }               from './gchatService';
+import { sendGChat, type GChatMessage } from './gchatService';
 
 // ── Auto-resolve: source table whitelist + override cache ─────────────────────
 
@@ -155,6 +155,46 @@ const LINK_SEP   = '@@RINGO_SEP@@';
 const LINK_END   = '@@RINGO_END@@';
 
 /**
+ * Assemble the Chat card: headline, body, logo, and the primary link as a button.
+ *
+ * The link is LIFTED OUT of the body text — Chat renders a button far better than a
+ * URL sitting in prose, and leaving it in both places would show it twice. Only the
+ * first one moves; a template with several keeps the rest inline.
+ *
+ * The header lines go too: the card header already says RINGO and 稟議・精算管理
+ * システム, so repeating them in the body is the padding that made the message look
+ * bloated.
+ */
+function buildChatMessage(subject: string, bodyHtml: string): GChatMessage {
+  const text = htmlToChatText(bodyHtml);
+
+  const linkMatch = /<(https?:[^|>]+)\|([^>]*)>/.exec(text);
+  const kept = text.split('\n')
+    .filter((l) => l !== 'RINGO' && l !== '稟議・精算管理システム')
+    .filter((l) => !linkMatch || !l.includes(linkMatch[0]));
+
+  /* Collapse whatever gap the removals left behind. */
+  const body = kept
+    .reduce<string[]>((acc, l) => {
+      if (l === '' && (acc.length === 0 || acc[acc.length - 1] === '')) return acc;
+      acc.push(l);
+      return acc;
+    }, [])
+    .join('\n')
+    .trim();
+
+  return {
+    title:     subject,
+    text:      body,
+    /* Red mark on transparent: a Chat card is white in light mode and near-black in
+       dark mode, so the white email logo would vanish in one of them. */
+    logoUrl:   `${env.FRONTEND_ORIGIN}/chat-logo.png`,
+    linkUrl:   linkMatch?.[1],
+    linkLabel: linkMatch?.[2]?.trim() || undefined,
+  };
+}
+
+/**
  * Render the email body as a Google Chat message.
  *
  * The old version stripped every tag and squeezed `\n{3,}` — which never matched,
@@ -197,8 +237,20 @@ export function htmlToChatText(html: string): string {
       (_m, href: string, text: string) => (text ? `<${href}|${text}>` : `<${href}>`))
     .split('\n')
     .map((line) => {
-      const cells = line.split('\t').map((c) => c.replace(/\s+/g, ' ').trim()).filter(Boolean);
+      const raw = line.split('\t').map((c) => c.replace(/\s+/g, ' ').trim());
+      /* `</td>` always emits a tab, so every row ends with one empty slot. Drop just
+         that artifact before judging the row — otherwise a single-cell heading looks
+         identical to a label whose value is empty, and gets discarded with it. */
+      if (raw.length > 1 && raw[raw.length - 1] === '') raw.pop();
+      const cells = raw.filter(Boolean);
       if (cells.length === 0) return '';
+      /* A detail row whose VALUE is empty is dropped, not rendered as a bare label.
+         Not every event fills every variable — STEP_ACTION_REQUIRED passes step_name,
+         APP_APPROVED does not — and an unfilled {{var}} left 「ステップ」 sitting alone
+         on a line with nothing after it, which reads as a missing value rather than
+         an inapplicable row. Only a row that HAD a value column counts as a row:
+         a genuine single-cell line is a heading and is left alone. */
+      if (raw.length > 1 && cells.length === 1) return '';
       /* 「申請者 / 田中 太郎」 reads as 「申請者: 田中 太郎」; a single cell is a
          heading or a sentence and is left alone. */
       return cells.length === 1 ? cells[0] : `${cells[0]}: ${cells.slice(1).join(' ')}`;
@@ -500,6 +552,10 @@ async function _dispatch(
   const recipients = await fetchRecipients(recipientIds);
   if (recipients.length === 0) return;
 
+  /* Built once for all recipients — the body is identical and flattening it walks
+     the whole template. */
+  const chatMessage = buildChatMessage(renderedSubject, renderedBodyHtml);
+
   const dispatches: Promise<void>[] = [];
   for (const r of recipients) {
     if (r.notify_email) {
@@ -510,8 +566,7 @@ async function _dispatch(
     }
     if (r.notify_gchat && r.gchat_webhook_url) {
       console.info(`[notify] → gchat webhook for ${r.email}`);
-      const text = htmlToChatText(renderedBodyHtml);
-      dispatches.push(sendGChat(r.gchat_webhook_url, `*${renderedSubject}*\n\n${text}`));
+      dispatches.push(sendGChat(r.gchat_webhook_url, chatMessage));
     } else if (r.notify_gchat && !r.gchat_webhook_url) {
       console.info(`[notify] ⊘ gchat skipped for ${r.email} (no webhook URL saved)`);
     }

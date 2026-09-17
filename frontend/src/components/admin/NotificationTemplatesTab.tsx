@@ -50,11 +50,17 @@ const DUMMY_VARS: Record<string, string> = {
   template_name:         '出張申請',
   department_name:       '営業部',
   app_url:               'https://ringo.example.com/applications/123',
+  /* Served from the app's own origin so the PREVIEW shows the real mark. At send
+     time notificationService resolves this against FRONTEND_ORIGIN instead. */
+  logo_url:              '/email-logo.png',
   comment:               '金額の根拠を追記してください。',
   step_name:             'マネージャー承認',
   date:                  '2025年5月27日',
-  route_progress:        'ステップ 2 / 5',
-  route_dots:            '●●◎○○',
+  route_progress:        'ステップ 2 / 4',
+  /* Dots and figure describe the SAME set — 4 blocking steps, 2 done. They used to
+     disagree in the dummy data too (5 dots, "of 5"), which made a real mismatch
+     impossible to spot in the preview. */
+  route_dots:            '●●◎○',
   route_step_number:     '3',
   route_total_steps:     '5',
   current_step:          'マネージャー承認',
@@ -100,7 +106,13 @@ function buildEmailFromEasy(p: EasyParams): string {
   });
   if (p.showProgress) {
     infoRows.push(
-      `      <tr><td style="padding:4px 0;font-size:13px;color:#9e9589;width:120px;">承認進捗</td><td style="padding:4px 0;font-size:13px;color:#2d2d2d;">{{route_dots}} &nbsp;ステップ {{route_step_number}} / {{route_total_steps}}</td></tr>`,
+      /* {{route_progress}}, not route_step_number / route_total_steps.
+         Both render as 「ステップ X / Y」 but they mean different things — progress is
+         how many approvals are DONE, step_number is the one currently being waited
+         on, i.e. one higher. With the same wording on screen, regenerating a template
+         from this editor silently shifted every number by one. One definition, so the
+         dots and the figure can never disagree. */
+      `      <tr><td style="padding:4px 0;font-size:13px;color:#9e9589;width:120px;">承認進捗</td><td style="padding:4px 0;font-size:13px;color:#2d2d2d;">{{route_dots}} &nbsp;{{route_progress}}</td></tr>`,
     );
   }
   const infoTable = infoRows.length > 0
@@ -125,7 +137,7 @@ ${infoRows.join('\n')}
   <tr><td align="center">
     <table width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,0.08);">
       <tr><td style="background:${p.accentHex};padding:20px 32px;">
-        <span style="font-size:20px;font-weight:800;color:#ffffff;letter-spacing:-0.3px;">🍎 RINGO</span>
+        <img src="{{logo_url}}" width="24" height="24" alt="" style="vertical-align:middle;margin-right:8px;border:0;outline:none;text-decoration:none;" /><span style="font-size:20px;font-weight:800;color:#ffffff;letter-spacing:-0.3px;vertical-align:middle;">RINGO</span>
       </td></tr>
       <tr><td style="padding:32px;">
         <h1 style="margin:0 0 8px 0;font-size:19px;font-weight:700;color:#2d2a27;line-height:1.4;">${p.heading}</h1>
