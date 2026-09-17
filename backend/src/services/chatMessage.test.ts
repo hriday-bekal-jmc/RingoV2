@@ -96,8 +96,7 @@ function main(): void {
 
   /* Newlines become <br>: a card paragraph collapses raw newlines otherwise, which
      would run every detail row into one line. */
-  assert.equal(chatTextToCardHtml('a
-b'), 'a<br>b');
+  assert.equal(chatTextToCardHtml('a\nb'), 'a<br>b');
 
   console.log('chatMessage: all checks passed');
 }
