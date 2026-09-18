@@ -234,6 +234,10 @@
   .badge-mustard  { @apply badge bg-mustard-400/10 text-mustard-600 border border-mustard-400/30; }
   .badge-teal     { @apply badge bg-teal-100/80    text-teal-700   border border-teal-200/80    backdrop-blur-sm; }
   .badge-indigo   { @apply badge bg-indigo-100/80  text-indigo-700 border border-indigo-200/80  backdrop-blur-sm; }
+  /* 取り消し had been sharing `badge-draft` with 下書き — nearly opposite meanings in
+     the same grey pill. Struck through and outlined so it is unmistakable, while
+     staying grey: a cancelled application is finished, not an error to chase. */
+  .badge-cancelled { @apply badge bg-surface-100/80 text-warmgray-500 border border-warmgray-300 line-through decoration-warmgray-400; }
 
   /* ── Table ── */
   /* Desktop: clean table layout. Mobile: tables convert to a card list
@@ -325,9 +329,15 @@
     font-variant-numeric: tabular-nums;
     font-feature-settings: 'tnum';
   }
+  /* Route progress dots for list rows. Rendered by components/common/StepBar.
+     ONLY TWO COLOURS: emerald = approved, grey = not yet. So two green dots read as
+     "now on the third" without anyone decoding a legend.
+     CURRENT IS A LINE, NEVER A COLOUR. It used to be bg-ringo-500 — the brand red —
+     which at 8px is the same red as 却下, so an application progressing normally
+     looked rejected. Do not give this a fill colour again. */
   .step-dot          { @apply w-2 h-2 rounded-full; }
   .step-dot-done     { @apply step-dot bg-emerald-500; }
-  .step-dot-active   { @apply step-dot bg-ringo-500 ring-2 ring-ringo-300; }
+  .step-dot-active   { @apply step-dot bg-transparent border border-dashed border-warmgray-500; }
   .step-dot-waiting  { @apply step-dot bg-surface-300; }
 
   /* ── Gradient accent bars ── */
@@ -400,9 +410,15 @@
   50%      { box-shadow: 0 2px 22px rgba(154,46,34,0.55); }
 }
 
+/* This block is an ALLOWLIST, which is why Tailwind's own animate-pulse and
+   animate-ping had to be named explicitly — they were looping for users who asked
+   the OS for no motion. The "current step" cues are a static ring plus this pulse,
+   so switching the pulse off loses decoration, never the cue itself. */
 @media (prefers-reduced-motion: reduce) {
   .animate-fade-up, .animate-scale-in, .animate-fade-in,
-  .glow-breathe-ringo, .stagger > * {
+  .glow-breathe-ringo, .stagger > *,
+  .animate-slide-up, .animate-slide-right,
+  .animate-pulse, .animate-ping {
     animation: none !important;
   }
 }
@@ -495,4 +511,13 @@
 
   /* Keep a row and its values together across a page break. */
   tr, .card { break-inside: avoid; }
+
+  /* Paper has no frames. An animation printed whatever frame it happened to be on:
+     the current-step `animate-ping` halo came out as a large faint ring, or as
+     nothing at all, depending on timing. Every state cue is a static ring or pill,
+     so freezing animation loses no information and removes the randomness. */
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
 }

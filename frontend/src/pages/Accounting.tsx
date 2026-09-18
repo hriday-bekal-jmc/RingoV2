@@ -12,6 +12,7 @@ import { Sk } from '../components/common/Skeleton';
 import { ErrorPanel } from '../components/common/QueryState';
 import { useLang } from '../context/LanguageContext';
 import { useScrollLock } from '../hooks/useScrollLock';
+import { badgeClass, statusLabelKey } from '../utils/statusStyles';
 
 // File URLs are same-origin (vite proxy /api in dev, reverse proxy in prod) — no base prefix needed
 
@@ -48,12 +49,6 @@ interface Settlement {
 }
 
 // ── Status badge ──────────────────────────────────────────────────────────────
-const APP_STATUS_CLS: Record<string, string> = {
-  PENDING_SETTLEMENT: 'badge-mustard',
-  SETTLEMENT_APPROVED: 'badge-approved',
-  COMPLETED: 'badge-approved',
-};
-
 // ── Inline transfer date editor ────────────────────────────────────────────────
 function DateEditor({
   settlementId,
@@ -643,15 +638,6 @@ export default function Accounting() {
     }
   };
 
-  const STATUS_LABEL: Record<string, string> = {
-    PENDING_SETTLEMENT: t('status_pending_settle'),
-    SETTLEMENT_APPROVED: t('status_settle_approved'),
-    COMPLETED: t('status_completed'),
-    // Without these the `?? s.app_status` fallback prints the raw enum.
-    CANCELLED: t('status_cancelled'),
-    REJECTED:  t('status_rejected'),
-  };
-
   const fmt = (n: number | null | undefined) =>
     n != null ? `¥${Number(n).toLocaleString('ja-JP')}` : '—';
 
@@ -868,7 +854,7 @@ export default function Accounting() {
               </thead>
                 <tbody className="md:divide-y md:divide-white/20">
                   {filtered.map((s) => {
-                    const statusCls = APP_STATUS_CLS[s.app_status] ?? 'badge-draft';
+                    const statusCls = badgeClass(s.app_status);
                     const delta = s.actual_amount - s.expected_amount;
                     return (
                       <tr
@@ -946,7 +932,7 @@ export default function Accounting() {
 
                         <td data-label={t('accounting_col_status')}>
                           <span className={statusCls}>
-                            {STATUS_LABEL[s.app_status] ?? s.app_status}
+                            {t(statusLabelKey(s.app_status))}
                           </span>
                         </td>
 

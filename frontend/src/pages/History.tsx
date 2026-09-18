@@ -15,6 +15,8 @@ import { templateLabel } from '../config/templateLabels';
 import RingoLoader from '../components/common/RingoLoader';
 import Icon from '../components/common/Icon';
 import AmountPreview, { amountLegend } from '../components/common/AmountPreview';
+import StepBar from '../components/common/StepBar';
+import { badgeClass, rowDotClass, rowToneClass, isVoided, statusLabelKey } from '../utils/statusStyles';
 import { Sk } from '../components/common/Skeleton';
 
 interface RowTextPreview { label: string; label_en: string; value: string }
@@ -144,17 +146,6 @@ function Toast({ message, type }: { message: string; type: 'success' | 'error' }
   );
 }
 
-const STATUS_CLS: Record<string, string> = {
-  DRAFT:              'badge-draft',
-  PENDING_APPROVAL:   'badge-pending',
-  APPROVED:           'badge-approved',
-  REJECTED:           'badge-rejected',
-  RETURNED:           'badge-returned',
-  PENDING_SETTLEMENT: 'badge-mustard',
-  SETTLEMENT_APPROVED:'badge-approved',
-  COMPLETED:          'badge-approved',
-  CANCELLED:          'badge-draft',
-};
 
 // Status pills (order matches the spec):
 //   すべて / 下書き / 未精算 / 差し戻し / 進行中 / 精算承認済 / 完了
@@ -162,7 +153,8 @@ const STATUS_CLS: Record<string, string> = {
 //   UNSETTLED    = APPROVED (awaiting settlement input) + settlement-phase returns
 //   IN_PROGRESS  = 進行中 = PENDING_APPROVAL (ringi awaiting approval) OR
 //                  PENDING_SETTLEMENT (settlement awaiting approval)
-//   COMPLETED    = 完了 = COMPLETED (ringi-only 承認済 / 精算あり 振込日入力済) + CANCELLED (取り消し)
+//   COMPLETED    = 完了 = COMPLETED only (ringi-only 承認済 / 精算あり 振込日入力済).
+//                  取り消し is NOT included — it was never completed work.
 const ALL_STATUS_KEYS = ['ALL', 'DRAFT', 'UNSETTLED', 'RETURNED', 'IN_PROGRESS', 'SETTLEMENT_APPROVED', 'COMPLETED'];
 
 // Legacy deep-links (dashboard search/tiles) may still pass raw pending statuses —
@@ -180,17 +172,8 @@ export default function History() {
   const { t, lang } = useLang();
   const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
 
-  const STATUS_LABEL: Record<string, string> = {
-    DRAFT:              t('status_draft'),
-    PENDING_APPROVAL:   t('status_pending'),
-    APPROVED:           t('status_approved'),
-    REJECTED:           t('status_rejected'),
-    RETURNED:           t('status_returned'),
-    PENDING_SETTLEMENT: t('status_pending_settle'),
-    SETTLEMENT_APPROVED:t('status_settle_approved'),
-    COMPLETED:          t('status_completed'),
-    CANCELLED:          t('status_cancelled'),
-  };
+  /* Names come from the shared key map so every page says the same word. */
+  const statusLabel = (s: string) => t(statusLabelKey(s) as never);
 
   const [statusFilter, setStatusFilter] = useState(normalizeFilter(searchParams.get('filter') ?? 'ALL'));
   // Re-sync filter when URL changes (e.g. dashboard tile navigation)
@@ -282,7 +265,9 @@ export default function History() {
     // "awaiting approval" (needs the user to fix & resend) → excluded here, lives in 未精算.
     if (f === 'IN_PROGRESS') return (a.status === 'PENDING_APPROVAL' || a.status === 'PENDING_SETTLEMENT') && !a.settlement_returned;
     if (f === 'RETURNED')    return a.status === 'RETURNED' && !a.settlement_returned;
-    if (f === 'COMPLETED')   return a.status === 'COMPLETED' || a.status === 'CANCELLED'; // 完了 incl. 取り消し
+    /* 取り消し is NOT 完了 — it used to be folded in here, so a cancelled application
+       was counted and shown as finished work. It stays reachable under すべて. */
+    if (f === 'COMPLETED')   return a.status === 'COMPLETED';
     return a.status === f;
   };
   const matchesPhase = (a: Application, p: string): boolean => {
@@ -475,7 +460,7 @@ export default function History() {
                 const label = s === 'ALL' ? (lang === 'en' ? 'All' : 'すべて')
                   : s === 'UNSETTLED' ? (lang === 'en' ? 'Awaiting Settlement' : '未精算')
                   : s === 'IN_PROGRESS' ? (lang === 'en' ? 'In Progress' : '進行中')
-                  : (STATUS_LABEL[s] ?? s);
+                  : statusLabel(s);
                 return (
                   <button key={s} onClick={() => setStatusFilter(s)}
                     className={`px-2 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-semibold transition-all duration-150
@@ -601,8 +586,8 @@ export default function History() {
                 <ul key={statusFilter} className="divide-y divide-white/30">
                   {sorted.map((app, idx) => {
                     const isSettlementReturned = !!app.settlement_returned;
-                    const cls = STATUS_CLS[app.status] ?? 'badge-draft';
-                    const label = STATUS_LABEL[app.status] ?? app.status;
+                    const cls = badgeClass(app.status);
+                    const label = statusLabel(app.status);
                     const isDraft = app.status === 'DRAFT';
                     const isReturned = app.status === 'RETURNED';
                     const isSettleable = app.status === 'APPROVED' && app.has_settlement;
@@ -615,21 +600,15 @@ export default function History() {
                     return (
                       <li
                         key={app.id}
-                        className={`group list-virt relative grid ${GRID_COLS} gap-2 items-center px-4 py-3 hover:bg-white/40 transition-colors duration-100 animate-fade-up cursor-pointer${hasDiff ? ' border-l-[3px] border-amber-500' : ''}`}
+                        /* 取り消し rows recede: nothing about them is actionable, and at
+                           full contrast they competed with live work in the list. */
+                        className={`group list-virt relative grid ${GRID_COLS} gap-2 items-center px-4 py-3 hover:bg-white/40 transition-colors duration-100 animate-fade-up cursor-pointer ${rowToneClass(app.status)}${hasDiff ? ' border-l-[3px] border-amber-500' : ''}`}
                         style={{ animationDelay: `${Math.min(idx, 12) * 30}ms` }}
                         onClick={() => navigate(`/applications/${app.id}`)}
                       >
                         {/* Status */}
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <div className={`w-2 h-2 rounded-full shrink-0 ${
-                            isDraft ? 'bg-warmgray-400' :
-                            app.status === 'PENDING_APPROVAL' ? 'bg-amber-400' :
-                            app.status === 'PENDING_SETTLEMENT' ? 'bg-teal-400' :
-                            app.status === 'APPROVED' || app.status === 'COMPLETED' ? 'bg-emerald-400' :
-                            app.status === 'REJECTED' ? 'bg-red-400' :
-                            app.status === 'RETURNED' ? 'bg-amber-500' :
-                            'bg-warmgray-300'
-                          }`} />
+                          <div className={`w-2 h-2 rounded-full shrink-0 ${rowDotClass(app.status)}`} />
                           {isSettlementReturned
                             ? <span className="badge-returned text-[10px] truncate">↩ {t('unsettled_returned_badge')}</span>
                             : <span className={`${cls} text-[10px] truncate`}>{label}</span>}
@@ -637,7 +616,7 @@ export default function History() {
 
                         {/* Type — template name + application ID (one ID per application) */}
                         <div className="min-w-0">
-                          <p className="text-xs font-semibold text-warmgray-800 truncate">
+                          <p className={`text-xs font-semibold text-warmgray-800 truncate ${isVoided(app.status) ? 'line-through decoration-warmgray-400' : ''}`}>
                             {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
                           </p>
                           <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
@@ -672,13 +651,8 @@ export default function History() {
                             </p>
                           )}
                           {(app.status === 'PENDING_APPROVAL' || app.status === 'PENDING_SETTLEMENT') && app.current_step != null && app.total_steps ? (
-                            <div className="flex items-center gap-1 mt-0.5">
-                              {Array.from({ length: app.total_steps }).map((_, sidx) => {
-                                const n = sidx + 1;
-                                const cur = app.current_step!;
-                                return <span key={sidx} className={`w-1.5 h-1.5 rounded-full ${n < cur ? 'bg-emerald-400' : n === cur ? 'bg-ringo-500 ring-2 ring-ringo-200' : 'bg-surface-200'}`} />;
-                              })}
-                              <span className="text-[9px] text-warmgray-400 ml-1">{app.current_step}/{app.total_steps}</span>
+                            <div className="mt-0.5">
+                              <StepBar current={app.current_step} total={app.total_steps} />
                             </div>
                           ) : null}
                         </div>
@@ -779,8 +753,8 @@ export default function History() {
             <ul className="md:hidden space-y-2.5">
               {sorted.map((app, idx) => {
                 const isSettlementReturned = !!app.settlement_returned;
-                const cls = STATUS_CLS[app.status] ?? 'badge-draft';
-                const label = STATUS_LABEL[app.status] ?? app.status;
+                const cls = badgeClass(app.status);
+                const label = statusLabel(app.status);
                 const isDraft = app.status === 'DRAFT';
                 const isSettleable = app.status === 'APPROVED' && app.has_settlement;
                 const hasDiff = app.row_preview?.numbers.some((n) => n.is_different) ?? false;
@@ -802,20 +776,13 @@ export default function History() {
                 return (
                   <li
                     key={app.id}
-                    className={`card !p-4 space-y-2 animate-fade-up cursor-pointer active:scale-[0.99] transition-transform${hasDiff ? ' border-l-[3px] border-amber-500' : ''}`}
+                    className={`card !p-4 space-y-2 animate-fade-up cursor-pointer active:scale-[0.99] transition-transform ${rowToneClass(app.status)}${hasDiff ? ' border-l-[3px] border-amber-500' : ''}`}
                     style={{ animationDelay: `${Math.min(idx, 12) * 30}ms` }}
                     onClick={() => navigate(`/applications/${app.id}`)}
                   >
                     {/* Row 1: status + app no. + kebab */}
                     <div className="flex items-center gap-2">
-                      <div className={`w-2 h-2 rounded-full shrink-0 ${
-                        isDraft ? 'bg-warmgray-400' :
-                        app.status === 'PENDING_APPROVAL' ? 'bg-amber-400' :
-                        app.status === 'PENDING_SETTLEMENT' ? 'bg-teal-400' :
-                        app.status === 'APPROVED' || app.status === 'COMPLETED' ? 'bg-emerald-400' :
-                        app.status === 'REJECTED' ? 'bg-red-400' :
-                        app.status === 'RETURNED' ? 'bg-amber-500' : 'bg-warmgray-300'
-                      }`} />
+                      <div className={`w-2 h-2 rounded-full shrink-0 ${rowDotClass(app.status)}`} />
                       {isSettlementReturned
                         ? <span className="badge-returned text-[10px]">↩ {t('unsettled_returned_badge')}</span>
                         : <span className={`${cls} text-[10px]`}>{label}</span>}
@@ -825,7 +792,7 @@ export default function History() {
 
                     {/* Row 2: template + subject */}
                     <div className="min-w-0">
-                      <p className="text-sm font-bold text-warmgray-800 truncate">
+                      <p className={`text-sm font-bold text-warmgray-800 truncate ${isVoided(app.status) ? 'line-through decoration-warmgray-400' : ''}`}>
                         {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
                       </p>
                       {app.row_preview?.text?.value && (

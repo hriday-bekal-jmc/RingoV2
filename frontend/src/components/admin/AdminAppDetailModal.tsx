@@ -30,6 +30,7 @@ import PatternBadge from '../common/PatternBadge';
 import CollapsibleComment from '../common/CollapsibleComment';
 import { ActedForBox } from '../common/ActedAs';
 import { Sk } from '../common/Skeleton';
+import { badgeClass, statusLabelKey } from '../../utils/statusStyles';
 
 interface ApplicationDetail {
   id: string;
@@ -137,33 +138,9 @@ interface AdminAppDetailResponse {
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
-const STATUS_BADGE: Record<string, string> = {
-  DRAFT:               'bg-surface-100 text-warmgray-500 border border-surface-200',
-  PENDING_APPROVAL:    'bg-amber-100 text-amber-700 border border-amber-200',
-  APPROVED:            'bg-emerald-100 text-emerald-700 border border-emerald-200',
-  REJECTED:            'bg-red-100 text-red-700 border border-red-200',
-  RETURNED:            'bg-amber-100 text-amber-800 border border-amber-300',
-  CANCELLED:           'bg-surface-100 text-warmgray-500 border border-surface-200',
-  PENDING_SETTLEMENT:  'bg-mustard-100 text-mustard-700 border border-mustard-200',
-  SETTLEMENT_APPROVED: 'bg-teal-100 text-teal-700 border border-teal-200',
-  COMPLETED:           'bg-emerald-100 text-emerald-700 border border-emerald-200',
-};
-
-/* The status tag's words. This modal rendered `a.status` directly, so an admin saw the raw
-   enum — 「CANCELLED」 where the applicant's own screens say 「キャンセル」. Kept local and
-   ja/en rather than routed through i18n keys because every other label in this admin-only
-   component is written the same way. */
-const STATUS_LABEL: Record<string, { ja: string; en: string }> = {
-  DRAFT:               { ja: '下書き',        en: 'Draft' },
-  PENDING_APPROVAL:    { ja: '申請中',        en: 'Pending' },
-  APPROVED:            { ja: '稟議承認済',    en: 'Approved' },
-  REJECTED:            { ja: '却下',          en: 'Rejected' },
-  RETURNED:            { ja: '差し戻し',      en: 'Returned' },
-  PENDING_SETTLEMENT:  { ja: '精算承認待ち',  en: 'Settlement Pending' },
-  SETTLEMENT_APPROVED: { ja: '精算承認済',    en: 'Settlement Approved' },
-  COMPLETED:           { ja: '完了',          en: 'Completed' },
-  CANCELLED:           { ja: 'キャンセル',    en: 'Cancelled' },
-};
+/* The status pill's class and words come from `utils/statusStyles`. This modal used to
+   inline raw Tailwind and its own ja/en map, so an admin could see a different colour and
+   different wording for the same application than the applicant saw on 申請履歴. */
 
 const STEP_STATUS_DOT: Record<string, string> = {
   APPROVED:  'bg-emerald-500',
@@ -352,13 +329,16 @@ export default function AdminAppDetailModal({ appId, onClose }: Props) {
 
 function MetaCard({ d, lang, dateLocale }: { d: AdminAppDetailResponse; lang: 'ja' | 'en'; dateLocale: string }) {
   const a = d.application;
+  /* ponytail: the status pill's words come from i18n, and this card takes `lang` as a prop
+     rather than a translator, so read the translator straight from context. */
+  const { t } = useLang();
   return (
     <div className="card space-y-4">
       <div className="flex flex-col md:flex-row md:items-start justify-between gap-4 border-b border-white/40 pb-4">
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold ${STATUS_BADGE[a.status] ?? 'bg-surface-100 text-warmgray-500'}`}>
-              {STATUS_LABEL[a.status]?.[lang === 'en' ? 'en' : 'ja'] ?? a.status}
+            <span className={badgeClass(a.status)}>
+              {t(statusLabelKey(a.status))}
             </span>
             <PatternBadge patternId={a.pattern_id ?? undefined} size="sm" />
             <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-surface-100 text-warmgray-500 border border-surface-200">

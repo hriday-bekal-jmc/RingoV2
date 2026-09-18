@@ -8,6 +8,7 @@ import { useState, useRef, useEffect, Fragment } from 'react';
 import { createPortal } from 'react-dom';
 import UserAvatar from './UserAvatar';
 import { ActedAsPill, isOverride } from './ActedAs';
+import { routeNodeState } from '../../utils/routeNodeState';
 
 const COLLAPSE_AFTER = 5; // show this many steps before collapsing
 
@@ -26,6 +27,9 @@ interface RouteStep {
   stage?:          string;
   /** The slot the step came from: RINGI | SETTLEMENT | SETTLE_MGR | CONFIRM. */
   slot_type?:      string | null;
+  /** PENDING | APPROVED | REJECTED | RETURNED | WAITING | SKIPPED | CANCELLED.
+   *  Absent on route PREVIEWS, which are built from the pattern and have not run. */
+  status?:         string | null;
   /** Authority the actor used — SELF | PROXY | ADMIN | APPROVE_ALL (migration 092). */
   acted_as?:       string | null;
   /** Who actually acted, when that differs from the assigned approver. */
@@ -226,7 +230,12 @@ function Node({
     >
       {inactive && hoverRect && <CutTooltip anchor={hoverRect} text={reasonText} />}
 
-      <div className={`flex flex-col items-center w-full ${dim}`}>
+      {/* The current person gets a BOX. Neutral and a line, because colour now carries
+          meaning on its own: emerald = done, amber = 差し戻し, red = stopped. A red ring
+          here used to read as "this step was rejected". */}
+      <div className={`flex flex-col items-center w-full ${dim} ${isCurrent
+        ? 'rounded-2xl px-2 py-1.5 ring-2 ring-warmgray-700 animate-pulse motion-reduce:animate-none print:animate-none'
+        : ''}`}>
 
       {/* Step number badge */}
       {!isOrigin && !isDoneNode ? (
@@ -258,17 +267,13 @@ function Node({
               size={9}
               ring={
                 isCurrent
-                  ? 'ring-2 ring-offset-1 ring-ringo-500'
+                  ? 'ring-2 ring-offset-1 ring-warmgray-600'
                   : isCompleted
                     ? 'ring-2 ring-emerald-400/70'
                     : TONE[tone].ring
               }
               className={`shadow-[0_3px_10px_rgba(0,0,0,0.15)] ${isCompleted ? 'opacity-60' : ''}`}
             />
-            {/* Current step pulse ring */}
-            {isCurrent && (
-              <span className="absolute inset-0 rounded-full animate-ping opacity-30 bg-ringo-400" />
-            )}
             {/* Done checkmark overlay */}
             {isCompleted && (
               <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 flex items-center justify-center ring-1 ring-white">
@@ -292,7 +297,7 @@ function Node({
 
       {/* Name */}
       <span className={`mt-2 text-[10px] font-semibold text-center leading-tight max-w-[72px] ${
-        isOrigin ? 'text-warmgray-400' : isDoneNode ? 'text-teal-600' : isCurrent ? 'text-ringo-600' : 'text-warmgray-700'
+        isOrigin ? 'text-warmgray-400' : isDoneNode ? 'text-teal-600' : isCurrent ? 'text-warmgray-900' : 'text-warmgray-700'
       }`}>
         {name}
       </span>
@@ -334,8 +339,8 @@ function Node({
 
       {/* Current step indicator */}
       {isCurrent && (
-        <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded-full bg-ringo-100 text-ringo-700 text-[8px] font-bold ring-1 ring-ringo-200/60 leading-none">
-          ▶ 現在
+        <span className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded-full bg-white text-warmgray-700 text-[8px] font-bold ring-1 ring-warmgray-400 leading-none">
+          現在
         </span>
       )}
     </div>
@@ -403,6 +408,10 @@ export default function RouteTimeline({
   // raw numbers jump (…5, 102, 103…). Display sequential positions instead.
   const displayNo = new Map(steps.map((s, i) => [s.step_order, i + 1]));
 
+  /* Which node is "now" and which are behind us — see `utils/routeNodeState`, which holds
+     the reasoning (resubmit rounds, and the open-acknowledgment tiebreaker) and its check. */
+  const nodeState = (step: RouteStep) => routeNodeState(step, currentStep);
+
   // Multi-phase route: labeled, colour-coded bands so each phase reads as distinct.
   // Source of truth is slot_type (migration 091). Route previews carry it in `stage`
   // instead, since they come straight from buildChain. action_type is the last resort for
@@ -440,8 +449,7 @@ export default function RouteTimeline({
             actedAs={step.acted_as}
             actorName={step.actor_name}
             lang={lang}
-            isCurrent={currentStep !== undefined && step.step_order === currentStep}
-            isDone={currentStep !== undefined && step.step_order < currentStep}
+            {...nodeState(step)}
             inactive={step.inactive}
             inactiveReason={step.inactive_reason}
           />
@@ -501,8 +509,6 @@ export default function RouteTimeline({
 
         {visibleSteps.map((step, i) => {
           const realIndex = shouldCollapse && i >= HEAD ? steps.length : i + 1;
-          const isStepCurrent = currentStep !== undefined && step.step_order === currentStep;
-          const isStepDone    = currentStep !== undefined && step.step_order < currentStep;
 
           return (
             <div key={step.step_order} className="flex items-start">
@@ -522,8 +528,7 @@ export default function RouteTimeline({
                 actedAs={step.acted_as}
                 actorName={step.actor_name}
                 lang={lang}
-                isCurrent={isStepCurrent}
-                isDone={isStepDone}
+                {...nodeState(step)}
                 inactive={step.inactive}
                 inactiveReason={step.inactive_reason}
               />

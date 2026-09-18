@@ -13,6 +13,8 @@ import { templateLabel } from '../config/templateLabels';
 import { resolveTemplateIconTone } from '../config/templateTones';
 import apiClient from '../services/apiClient';
 import RingoLoader from '../components/common/RingoLoader';
+import StepBar from '../components/common/StepBar';
+import { badgeClass, rowDotClass, statusLabelKey } from '../utils/statusStyles';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 
 interface DashboardSummary {
@@ -161,25 +163,9 @@ function RecentAppsList({ apps, lang, dateLocale, t }: {
     status === 'PENDING_SETTLEMENT' || status === 'SETTLEMENT_APPROVED';
   const filtered = phaseFilter === 'ALL' ? apps
     : apps.filter(a => phaseFilter === 'SETTLEMENT' ? isSettlementPhase(a.status) : !isSettlementPhase(a.status));
-  const STATUS_CLS: Record<string, string> = {
-    DRAFT: 'badge-draft', PENDING_APPROVAL: 'badge-pending', APPROVED: 'badge-approved',
-    REJECTED: 'badge-rejected', RETURNED: 'badge-returned',
-    PENDING_SETTLEMENT: 'badge-mustard', SETTLEMENT_APPROVED: 'badge-teal', COMPLETED: 'badge-approved',
-    CANCELLED: 'badge-draft',
-  };
-  const STATUS_LABEL_MAP = (s: string): string => ({
-    DRAFT: t('status_draft'), PENDING_APPROVAL: t('status_pending'), APPROVED: t('status_approved'),
-    REJECTED: t('status_rejected'), RETURNED: t('status_returned'),
-    PENDING_SETTLEMENT: t('status_pending_settle'), SETTLEMENT_APPROVED: t('status_settle_approved'),
-    COMPLETED: t('status_completed'), CANCELLED: t('status_cancelled'),
-  }[s] ?? s);
-
-  const STATUS_DOT: Record<string, string> = {
-    DRAFT: 'bg-warmgray-400', PENDING_APPROVAL: 'bg-amber-400',
-    PENDING_SETTLEMENT: 'bg-teal-400', APPROVED: 'bg-emerald-400',
-    COMPLETED: 'bg-emerald-400', REJECTED: 'bg-red-400', RETURNED: 'bg-amber-500',
-    CANCELLED: 'bg-warmgray-400',
-  };
+  /* Badge, dot and label all come from utils/statusStyles now. This file used to hold
+     three copies of the map — one of which disagreed with 申請履歴 on two statuses. */
+  const STATUS_LABEL_MAP = (s: string): string => t(statusLabelKey(s) as never);
 
   const phaseBadge = (app: RecentApp): { text: string; cls: string } | null => {
     if (!app.has_settlement) return null;
@@ -219,7 +205,7 @@ function RecentAppsList({ apps, lang, dateLocale, t }: {
             <li key={app.id} className="animate-fade-up" style={{ animationDelay: `${i * 40}ms` }}>
               <Link to={`/applications/${app.id}`} className="flex items-center gap-3 px-5 py-3.5 hover:bg-white/40 transition-colors">
                 {/* Status dot — mirrors History.tsx */}
-                <div className={`w-2 h-2 rounded-full shrink-0 ${STATUS_DOT[app.status] ?? 'bg-warmgray-300'}`} />
+                <div className={`w-2 h-2 rounded-full shrink-0 ${rowDotClass(app.status)}`} />
 
                 <div className="flex-1 min-w-0">
                   {/* Row 1: name + badges */}
@@ -228,7 +214,7 @@ function RecentAppsList({ apps, lang, dateLocale, t }: {
                       {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
                     </p>
                     <PatternBadge patternId={app.pattern_id} />
-                    <span className={STATUS_CLS[app.status] ?? 'badge-draft'}>{STATUS_LABEL_MAP(app.status)}</span>
+                    <span className={badgeClass(app.status)}>{STATUS_LABEL_MAP(app.status)}</span>
                     {phase && <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${phase.cls}`}>{phase.text}</span>}
                   </div>
                   {/* Row 2: show_in_row subject */}
@@ -240,25 +226,8 @@ function RecentAppsList({ apps, lang, dateLocale, t }: {
                   )}
                   {/* Row 3: step dots for pending, else app number + date */}
                   {isPending && app.current_step != null && app.total_steps ? (
-                    <div className="flex items-center gap-1.5 mt-1">
-                      {(() => {
-                        const cur = app.current_step!; const total = app.total_steps!;
-                        const MAX_DOTS = 7;
-                        if (total <= MAX_DOTS) {
-                          return Array.from({ length: total }).map((_, idx) => {
-                            const n = idx + 1;
-                            return <span key={n} className={`w-2 h-2 rounded-full ${n < cur ? 'bg-emerald-400' : n === cur ? 'bg-ringo-500 ring-2 ring-ringo-200' : 'bg-surface-200'}`} />;
-                          });
-                        }
-                        const dots: React.ReactNode[] = [];
-                        for (let i = 1; i <= 3; i++) {
-                          dots.push(<span key={i} className={`w-2 h-2 rounded-full ${i < cur ? 'bg-emerald-400' : i === cur ? 'bg-ringo-500 ring-2 ring-ringo-200' : 'bg-surface-200'}`} />);
-                        }
-                        dots.push(<span key="ell" className="text-[9px] text-warmgray-300 leading-none">···</span>);
-                        dots.push(<span key={total} className={`w-2 h-2 rounded-full ${total < cur ? 'bg-emerald-400' : total === cur ? 'bg-ringo-500 ring-2 ring-ringo-200' : 'bg-surface-200'}`} />);
-                        return dots;
-                      })()}
-                      <span className="text-[10px] text-warmgray-400 ml-1">{app.current_step}/{app.total_steps}</span>
+                    <div className="mt-1">
+                      <StepBar current={app.current_step!} total={app.total_steps!} size="md" />
                     </div>
                   ) : (
                     <p className="text-[11px] text-warmgray-400 mt-0.5">
@@ -317,7 +286,7 @@ function StatCard({ label, value, icon, color, to }: {
 
 // ── Search drawer ─────────────────────────────────────────────────────────────
 function SearchDrawer({ onClose }: { onClose: () => void }) {
-  const { lang } = useLang();
+  const { t, lang } = useLang();
   const navigate = useNavigate();
   const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
   const [input, setInput] = useState('');
@@ -359,21 +328,11 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
       }).slice(0, 5)
     : [];
 
-  const STATUS_CLS: Record<string, string> = {
-    DRAFT: 'badge-draft', PENDING_APPROVAL: 'badge-pending',
-    APPROVED: 'badge-approved', REJECTED: 'badge-rejected',
-    RETURNED: 'badge-returned', PENDING_SETTLEMENT: 'badge-mustard',
-    SETTLEMENT_APPROVED: 'badge-teal', COMPLETED: 'badge-approved',
-    CANCELLED: 'badge-draft',
-  };
-
-  const STATUS_LABEL: Record<string, string> = lang === 'en'
-    ? { DRAFT: 'Draft', PENDING_APPROVAL: 'Pending Approval', APPROVED: 'Approved',
-        REJECTED: 'Rejected', RETURNED: 'Returned', PENDING_SETTLEMENT: 'Pending Settlement',
-        SETTLEMENT_APPROVED: 'Settlement Approved', COMPLETED: 'Completed', CANCELLED: 'Cancelled' }
-    : { DRAFT: '下書き', PENDING_APPROVAL: '承認待ち', APPROVED: '承認済み',
-        REJECTED: '却下', RETURNED: '差し戻し', PENDING_SETTLEMENT: '精算承認待ち',
-        SETTLEMENT_APPROVED: '精算承認済み', COMPLETED: '完了', CANCELLED: 'キャンセル' };
+  /* This block used to hold its own badge map AND its own hardcoded ja/en labels,
+     which had drifted in wording too — PENDING_APPROVAL read 「承認待ち」 here and
+     「申請中」 in 申請履歴, for the same status on two screens. Both now come from the
+     shared module and the i18n keys. */
+  const STATUS_LABEL = (st: string): string => t(statusLabelKey(st) as never);
 
   // Filter chips — clicking with no search text navigates directly to filtered history
   const FILTER_CHIPS = lang === 'en'
@@ -412,7 +371,7 @@ function SearchDrawer({ onClose }: { onClose: () => void }) {
             <p className={`text-sm font-semibold truncate ${archived ? 'text-warmgray-500' : 'text-warmgray-800'}`}>
               {templateLabel(app.template_code, lang, app.template_name, app.template_title_en)}
             </p>
-            <span className={STATUS_CLS[app.status] ?? 'badge-draft'}>{STATUS_LABEL[app.status] ?? app.status.replace(/_/g, ' ')}</span>
+            <span className={badgeClass(app.status)}>{STATUS_LABEL(app.status)}</span>
             {archived && <span className="badge-draft text-[10px]">{lang === 'en' ? 'Archived' : 'アーカイブ'}</span>}
           </div>
           {app.row_preview?.text && (

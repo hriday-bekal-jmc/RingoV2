@@ -13,6 +13,7 @@ import RingoLoader from '../components/common/RingoLoader';
 import { Sk } from '../components/common/Skeleton';
 import UserAvatar from '../components/common/UserAvatar';
 import { ActedAsPill, isOverride } from '../components/common/ActedAs';
+import { badgeClass, statusLabelKey } from '../utils/statusStyles';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -47,30 +48,6 @@ const ACTION_STYLES: Record<string, { badge: string; label_ja: string; label_en:
 };
 // Fallback for any action not in the map (SKIPPED/CANCELLED/etc.) — never crash.
 const ACTION_STYLE_FALLBACK = { badge: 'badge-draft', label_ja: '—', label_en: '—', icon: '•' };
-
-const APP_STATUS_BADGE: Record<string, string> = {
-  PENDING_APPROVAL:  'badge-pending',
-  APPROVED:          'badge-approved',
-  REJECTED:          'badge-rejected',
-  RETURNED:          'badge-returned',
-  PENDING_SETTLEMENT:'badge-teal',
-  SETTLEMENT_APPROVED:'badge-approved',
-  COMPLETED:         'badge-approved',
-  DRAFT:             'badge-draft',
-  CANCELLED:         'badge-draft',
-};
-
-const APP_STATUS_LABEL: Record<string, { ja: string; en: string }> = {
-  PENDING_APPROVAL:   { ja: '承認待ち',   en: 'Pending' },
-  APPROVED:           { ja: '承認済み',   en: 'Approved' },
-  REJECTED:           { ja: '却下',       en: 'Rejected' },
-  RETURNED:           { ja: '差し戻し',   en: 'Returned' },
-  PENDING_SETTLEMENT: { ja: '精算中',     en: 'In Settlement' },
-  SETTLEMENT_APPROVED:{ ja: '精算承認済', en: 'Settlement OK' },
-  COMPLETED:          { ja: '完了',       en: 'Completed' },
-  DRAFT:              { ja: '下書き',     en: 'Draft' },
-  CANCELLED:          { ja: 'キャンセル', en: 'Cancelled' },
-};
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
@@ -442,7 +419,6 @@ export default function ApprovalHistory() {
               <div className="md:hidden space-y-3 stagger">
                 {items.map((item) => {
                   const act = ACTION_STYLES[item.action];
-                  const appSt = APP_STATUS_LABEL[item.app_status];
                   return (
                     <div
                       key={item.step_id}
@@ -486,8 +462,8 @@ export default function ApprovalHistory() {
                             {lang === 'en' ? 'Confirm' : '確認'}
                           </span>
                         )}
-                        <span className={`${APP_STATUS_BADGE[item.app_status] ?? 'badge-draft'} text-[10px] ml-auto`}>
-                          {lang === 'en' ? (appSt?.en ?? item.app_status) : (appSt?.ja ?? item.app_status)}
+                        <span className={`${badgeClass(item.app_status)} text-[10px] ml-auto`}>
+                          {t(statusLabelKey(item.app_status))}
                         </span>
                       </div>
 
@@ -518,8 +494,7 @@ export default function ApprovalHistory() {
                   <tbody className="stagger">
                     {items.map((item) => {
                       const act = ACTION_STYLES[item.action] ?? ACTION_STYLE_FALLBACK;
-                      const appSt = APP_STATUS_LABEL[item.app_status];
-                      return (
+                          return (
                         <tr
                           key={item.step_id}
                           className="cursor-pointer [&>td]:align-top animate-fade-in"
@@ -596,8 +571,8 @@ export default function ApprovalHistory() {
                             )}
                           </td>
                           <td className="align-top">
-                            <span className={`${APP_STATUS_BADGE[item.app_status] ?? 'badge-draft'} whitespace-nowrap`}>
-                              {lang === 'en' ? (appSt?.en ?? item.app_status) : (appSt?.ja ?? item.app_status)}
+                            <span className={`${badgeClass(item.app_status)} whitespace-nowrap`}>
+                              {t(statusLabelKey(item.app_status))}
                             </span>
                           </td>
                           <td

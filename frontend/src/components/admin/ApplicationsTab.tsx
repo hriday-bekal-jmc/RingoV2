@@ -10,6 +10,7 @@ import CustomSelect from '../forms/CustomSelect';
 import { useLang } from '../../context/LanguageContext';
 import type { Department } from './adminTypes';
 import ConfirmDialog from '../common/ConfirmDialog';
+import { badgeClass } from '../../utils/statusStyles';
 
 interface AppRecord {
   id: string;
@@ -23,18 +24,6 @@ interface AppRecord {
   archived_at?: string | null;
   archive_reason?: string | null;
 }
-
-const STATUS_BADGE: Record<string, string> = {
-  PENDING_APPROVAL:    'badge-pending',
-  APPROVED:            'badge-approved',
-  REJECTED:            'badge-rejected',
-  RETURNED:            'badge-returned',
-  DRAFT:               'badge-draft',
-  CANCELLED:           'badge-draft',
-  COMPLETED:           'badge-indigo',
-  PENDING_SETTLEMENT:  'badge-mustard',
-  SETTLEMENT_APPROVED: 'badge-teal',
-};
 
 // STATUS_LABEL now computed dynamically in ApplicationsTab using t() for language support
 
@@ -361,7 +350,7 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
                   <td data-label={t('admin_field_dept')} className="text-warmgray-500 text-xs">{a.department_name ?? '—'}</td>
                   <td data-label={t('admin_col_status')}>
                     <div className="flex flex-wrap justify-end md:justify-start gap-1.5">
-                      <span className={STATUS_BADGE[a.status] ?? 'badge-draft'}>
+                      <span className={badgeClass(a.status)}>
                         {statusLabels[a.status] ?? a.status}
                       </span>
                       {a.archived_at && (

@@ -22,7 +22,9 @@ import DetailFieldGrid from '../components/forms/DetailFieldGrid';
 import ViewModeToggle, { useDetailViewMode } from '../components/forms/ViewModeToggle';
 import type { DetailViewMode } from '../components/forms/detailView';
 import CollapsibleComment from '../components/common/CollapsibleComment';
+import { visibleRoundHeaders, roundOf } from '../utils/timelineRounds';
 import UserAvatar from '../components/common/UserAvatar';
+import { badgeClass, statusLabelKey } from '../utils/statusStyles';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -81,18 +83,6 @@ interface ApplicationDetail {
 }
 
 // ── UI Components ─────────────────────────────────────────────────────────────
-
-const STATUS_BADGE: Record<string, string> = {
-  PENDING_APPROVAL:    'badge-pending',
-  APPROVED:            'badge-approved',
-  REJECTED:            'badge-rejected',
-  RETURNED:            'badge-returned',
-  DRAFT:               'badge-draft',
-  CANCELLED:           'badge-draft',
-  COMPLETED:           'badge-indigo',
-  PENDING_SETTLEMENT:  'badge-mustard',
-  SETTLEMENT_APPROVED: 'badge-teal',
-};
 
 
 // The application's 件名 (subject) value — the schema's subject-role field, else
@@ -582,18 +572,6 @@ export default function ApplicationDetail() {
     else rejectMutation.mutate(approvalComment);
   };
 
-  const STATUS_LABEL: Record<string, string> = {
-    PENDING_APPROVAL: t('status_pending'),
-    APPROVED:         t('status_approved'),
-    REJECTED:         t('status_rejected'),
-    RETURNED:         t('status_returned'),
-    DRAFT:            t('status_draft'),
-    CANCELLED:        t('status_cancelled'),
-    COMPLETED:           t('status_completed'),
-    PENDING_SETTLEMENT:  t('status_pending_settle'),
-    SETTLEMENT_APPROVED: t('status_settle_approved'),
-  };
-
   if (showLoader) return <Layout title={t('loading')}><RingoLoader.Block /></Layout>;
   if (isLoading) return <Layout title={t('loading')}><></></Layout>;
   if (!app) return <Layout title={t('error_load')}><div className="p-8 text-ringo-500 font-bold">{t('settle_not_found')}</div></Layout>;
@@ -695,18 +673,46 @@ export default function ApplicationDetail() {
   const settleStageSteps = live.filter((s) => s.stage === 'SETTLEMENT');
   const hasSettlementData = app.settlement_data && Object.keys(app.settlement_data).length > 0;
 
+  /* One colour per meaning, and "current" is a LINE rather than a fill.
+     Two things were wrong here:
+       - REJECTED and RETURNED were both bg-ringo-500, so 却下 (final, nothing to do)
+         looked identical to 差し戻し (yours again, act on it). Split into red = stopped
+         and amber = needs attention, the granularity the admin modal already used.
+       - PENDING was bg-mustard-500, a yellow sitting right next to the amber this view
+         uses for 差し戻し — its comment box and its round divider. "Waiting on someone
+         else" and "sent back to you" read alike at a glance.
+     So PENDING is now hollow with a surrounding ring: against WAITING's solid grey the
+     difference is filled-vs-hollow, not two shades of the same grey. The ring sits
+     outside the 4px cream border, so it reads as a distinct outer circle. */
   const stepDot = (step: Step) =>
     `absolute -left-[11px] top-0 w-5 h-5 rounded-full border-4 border-[#F4F2EF] shadow-sm ${
       step.status === 'APPROVED' ? 'bg-emerald-500' :
-      step.status === 'REJECTED' || step.status === 'RETURNED' ? 'bg-ringo-500' :
-      step.status === 'PENDING' ? 'bg-mustard-500 ring-2 ring-mustard-300 animate-pulse' : 'bg-warmgray-300'
+      step.status === 'REJECTED' ? 'bg-red-500' :
+      step.status === 'RETURNED' ? 'bg-amber-500' :
+      step.status === 'PENDING'  ? 'bg-white ring-2 ring-warmgray-600 animate-pulse' :
+      'bg-warmgray-300'
     }`;
 
-  const renderStep = (step: Step) => (
-    <div key={`${step.stage}-${step.step_order}`} className="relative pl-6">
+  /* `stale` = this step belongs to an earlier resubmit round. Drained, never hidden:
+     the applicant still needs to re-read why it came back, but it must not compete
+     with the round that is actually live. */
+  const renderStep = (step: Step, stale = false) => (
+    <div
+      key={`${step.stage}-${step.step_order}`}
+      className={`relative pl-6 ${stale ? 'opacity-55 saturate-50' : ''}`}
+    >
       <div className={stepDot(step)} />
       <div className="-mt-1">
-        <div className="font-bold text-sm text-warmgray-800">{step.label}</div>
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="font-bold text-sm text-warmgray-800">{step.label}</div>
+          {/* Says 現在 in words as well as in the ring — the state then survives a
+              printed page, a colour-blind reader and a glance. */}
+          {step.status === 'PENDING' && !stale && (
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-white border border-warmgray-400 text-[10px] font-bold text-warmgray-700 leading-none">
+              {lang === 'en' ? 'NOW' : '現在'}
+            </span>
+          )}
+        </div>
         {/* Who was on the route. When someone else actually acted (代理/管理者代行/全社承認)
             the box below names both — never silently credit one for the other. */}
         <div className="flex items-center gap-1.5 mt-1">
@@ -749,6 +755,7 @@ export default function ApplicationDetail() {
 
   // Render steps with round dividers + collapse around current PENDING step
   const WINDOW = 2; // steps to show before/after current
+
   const renderStepsWithDividers = (steps: Step[], expanded: boolean, onToggle: () => void) => {
     const sorted = [...steps].sort((a, b) => a.step_order - b.step_order);
     const pendingIdx = sorted.findIndex((s) => s.status === 'PENDING');
@@ -764,7 +771,6 @@ export default function ApplicationDetail() {
     }
 
     const nodes: React.ReactNode[] = [];
-    let prevRound = -1;
 
     // Hidden count above the window
     const hiddenAbove = shouldCollapse ? Math.max(0, focusIdx - WINDOW) : 0;
@@ -779,26 +785,49 @@ export default function ApplicationDetail() {
       );
     }
 
+    /* Highest round present = the live one. Everything below it is history and gets
+       drained by renderStep's `stale`. */
+    const maxRound = Math.max(...sorted.map((s) => roundOf(s.step_order)), 0);
+
+    const roundDivider = (round: number, key: string) => (
+      <div key={key} className="relative pl-6 my-3">
+        <div className={`absolute -left-[1px] top-0 bottom-0 border-l-2 border-dashed ${
+          round === 0 ? 'border-warmgray-300' : 'border-amber-400'
+        }`} />
+        <div className="flex items-center gap-2 -ml-4">
+          <div className={`flex items-center gap-1.5 rounded-full px-3 py-1 z-10 relative shadow-sm border ${
+            round === 0
+              ? 'bg-white border-warmgray-300'
+              : 'bg-amber-100 border-amber-300'
+          }`}>
+            {round > 0 && (
+              <svg className="w-3 h-3 text-amber-700" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
+              </svg>
+            )}
+            <span className={`text-[11px] font-bold ${round === 0 ? 'text-warmgray-600' : 'text-amber-800'}`}>
+              {round === 0 ? t('round_original') : `${t('round_resubmit')}${round}`}
+            </span>
+          </div>
+          {/* A rule across the full width, so the boundary reads as a break in the
+              timeline rather than one more chip floating beside it. */}
+          <div className={`flex-1 border-t-2 ${round === 0 ? 'border-warmgray-200' : 'border-amber-300'}`} />
+        </div>
+      </div>
+    );
+
+    /* Header placement is decided by the pure helper at the top of this file, so the
+       collapsed case is covered by a test rather than by reading the loop. */
+    const headers = new Map(
+      visibleRoundHeaders(sorted.map((s) => s.step_order), shouldCollapse ? visibleSet : null)
+        .map((h) => [h.index, h.round]),
+    );
+
     sorted.forEach((step, i) => {
       if (shouldCollapse && !visibleSet.has(i)) return;
-      const round = Math.floor(step.step_order / 100);
-      if (round !== prevRound) {
-        if (prevRound >= 0) {
-          nodes.push(
-            <div key={`divider-${round}`} className="relative pl-6 my-2">
-              <div className="absolute -left-[1px] top-0 bottom-0 border-l-2 border-dashed border-amber-300" />
-              <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-200 rounded-full px-3 py-1 w-fit -ml-4 z-10 relative">
-                <svg className="w-3 h-3 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
-                </svg>
-                <span className="text-[10px] font-bold text-amber-700">{t('round_resubmit')}{round}</span>
-              </div>
-            </div>,
-          );
-        }
-        prevRound = round;
-      }
-      nodes.push(renderStep(step));
+      const round = roundOf(step.step_order);
+      if (headers.has(i)) nodes.push(roundDivider(headers.get(i)!, `divider-${round}-${i}`));
+      nodes.push(renderStep(step, round < maxRound));
     });
 
     if (shouldCollapse && hiddenBelow > 0) {
@@ -832,7 +861,9 @@ export default function ApplicationDetail() {
     <div className="card pt-6 pb-2">
       <p className={`text-[10px] font-bold uppercase tracking-widest ${ACK_CARD[phase].text} mb-4 ml-4`}>{ACK_CARD[phase].label}</p>
       <div className={`relative border-l-2 ${ACK_CARD[phase].border} ml-4 space-y-8 pb-4`}>
-        {list.map(renderStep)}
+        {/* Explicit arrow, not `map(renderStep)` — map hands the index as the second
+            argument, which would arrive as `stale` and dim every ack but the first. */}
+        {list.map((s) => renderStep(s))}
       </div>
     </div>
   );
@@ -996,8 +1027,8 @@ export default function ApplicationDetail() {
                   it can't fit; on a roomy screen it stays a single tidy row. */}
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-x-3 gap-y-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <span className={STATUS_BADGE[app.status] ?? 'badge-draft'}>
-                    {STATUS_LABEL[app.status] ?? app.status}
+                  <span className={badgeClass(app.status)}>
+                    {t(statusLabelKey(app.status))}
                   </span>
                   <PatternBadge patternId={app.pattern_id} size="sm" />
                   {/* Copy as new — COMPLETED apps use the History row action instead */}

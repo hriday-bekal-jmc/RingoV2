@@ -63,6 +63,7 @@ interface Application {
 }
 
 import RouteTimeline from '../components/common/RouteTimeline';
+import StepBar from '../components/common/StepBar';
 import { ActedAsPill, isOverride } from '../components/common/ActedAs';
 
 // ── Full application detail panel (opened from DetailModal) ──────────────────
@@ -306,6 +307,22 @@ function DetailModal({ app, onClose, onAction, isMutating, proxyMode = false }: 
                 {app.current_step_label && (
                   <span className="text-[11px] px-2 py-0.5 rounded-md bg-ringo-50/80 border border-ringo-200/60 text-ringo-600 font-bold">
                     {app.current_step_label} ・ {Number(app.current_step)}/{Number(app.total_steps)}
+                  </span>
+                )}
+                {/* 再提出 — an approver seeing this tile a second time had no way to tell it
+                    apart from the first time, so the correction they asked for went unread
+                    and they re-approved the same mistake. Same icon and wording as the
+                    timeline divider on the detail page, so the two read as one thing, and
+                    it says 「詳細で確認」 because the earlier comment lives there. */}
+                {maxRound > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-md bg-amber-100 border border-amber-300 text-amber-800 font-bold">
+                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
+                    </svg>
+                    {`${t('round_resubmit')}${maxRound}`}
+                    <span className="font-semibold opacity-75">
+                      ・{lang === 'en' ? 'see detail' : '詳細で確認'}
+                    </span>
                   </span>
                 )}
               </div>
@@ -617,7 +634,12 @@ function RouteRail({ steps, currentStep, lang }: {
                 {PHASE_LABEL[phase]}
               </p>
             )}
-            <div className={'flex items-center gap-2 rounded-lg px-1.5 py-1 ' + (isCurrent ? 'bg-ringo-50/70 ring-1 ring-ringo-200' : '')}>
+            {/* Current = a NEUTRAL box. The ringo tint used to sit one row above a red
+                却下 ring, so "waiting on this person" and "this person rejected it" read
+                as the same warm red at a glance. Static here, not pulsing: the horizontal
+                RouteTimeline in the same panel already blinks the current node, and two
+                blinking things fight each other. */}
+            <div className={'flex items-center gap-2 rounded-lg px-1.5 py-1 ' + (isCurrent ? 'ring-2 ring-warmgray-700' : '')}>
               {/* Connector + node. The line is drawn on the node itself so it never
                   desynchronises from the row height. */}
               <div className="relative flex flex-col items-center shrink-0">
@@ -627,7 +649,7 @@ function RouteRail({ steps, currentStep, lang }: {
                   avatarUrl={st.approver_avatar ?? undefined}
                   size={7}
                   ring={
-                    isCurrent ? 'ring-2 ring-ringo-500'
+                    isCurrent ? 'ring-2 ring-warmgray-600'
                       : isRejected ? 'ring-2 ring-red-400'
                         : isDone ? 'ring-2 ring-emerald-400/70'
                           : 'ring-1 ring-white/70'
@@ -636,7 +658,7 @@ function RouteRail({ steps, currentStep, lang }: {
                 />
               </div>
               <div className="min-w-0 flex-1">
-                <p className={'text-[11px] leading-tight truncate ' + (isCurrent ? 'font-bold text-ringo-700' : 'font-semibold text-warmgray-700')} title={name}>
+                <p className={'text-[11px] leading-tight truncate ' + (isCurrent ? 'font-bold text-warmgray-900' : 'font-semibold text-warmgray-700')} title={name}>
                   {name}
                 </p>
                 <p className="text-[9px] text-warmgray-400 truncate">
@@ -651,7 +673,7 @@ function RouteRail({ steps, currentStep, lang }: {
               <span className="shrink-0 text-[10px] w-3 text-center">
                 {isDone ? <span className="text-emerald-500">✓</span>
                   : isRejected ? <span className="text-red-500">!</span>
-                    : isCurrent ? <span className="text-ringo-500">●</span>
+                    : isCurrent ? <span className="text-warmgray-600">◌</span>
                       : <span className="text-warmgray-300">○</span>}
               </span>
             </div>
@@ -1101,25 +1123,8 @@ export default function Approvals() {
                     </td>
                     <td data-label={t('approvals_col_step')}>
                       <div className="md:text-left text-right">
-                        <div className="flex items-center gap-1.5 md:justify-start justify-end">
-                          {(() => {
-                            const cur = Number(app.current_step); const total = Number(app.total_steps);
-                            const MAX_DOTS = 7;
-                            if (total <= MAX_DOTS) {
-                              return Array.from({ length: total }).map((_, idx) => {
-                                const n = idx + 1;
-                                return <span key={n} className={`w-2 h-2 rounded-full ${n < cur ? 'bg-emerald-400' : n === cur ? 'bg-ringo-500 ring-2 ring-ringo-200' : 'bg-surface-200'}`} />;
-                              });
-                            }
-                            const dots: React.ReactNode[] = [];
-                            for (let i = 1; i <= 3; i++) {
-                              dots.push(<span key={i} className={`w-2 h-2 rounded-full ${i < cur ? 'bg-emerald-400' : i === cur ? 'bg-ringo-500 ring-2 ring-ringo-200' : 'bg-surface-200'}`} />);
-                            }
-                            dots.push(<span key="ell" className="text-[9px] text-warmgray-300 leading-none">···</span>);
-                            dots.push(<span key={total} className={`w-2 h-2 rounded-full ${total < cur ? 'bg-emerald-400' : total === cur ? 'bg-ringo-500 ring-2 ring-ringo-200' : 'bg-surface-200'}`} />);
-                            return dots;
-                          })()}
-                          <span className="text-[10px] text-warmgray-400 ml-1">{app.current_step}/{app.total_steps}</span>
+                        <div className="flex items-center md:justify-start justify-end">
+                          <StepBar current={Number(app.current_step)} total={Number(app.total_steps)} size="md" />
                         </div>
                         {app.current_step_label && (
                           <p className="text-[10px] text-warmgray-400 mt-1 truncate md:max-w-[120px]">{app.current_step_label}</p>
@@ -1217,25 +1222,12 @@ export default function Approvals() {
                       </td>
                       <td data-label={t('approvals_col_step')}>
                         <div className="md:text-left text-right">
-                          <div className="flex items-center gap-1.5 md:justify-start justify-end">
-                            {(() => {
-                              const cur = Number(app.current_step); const total = Number(app.total_steps);
-                              const MAX_DOTS = 7;
-                              if (total <= MAX_DOTS) {
-                                return Array.from({ length: total }).map((_, idx) => {
-                                  const n = idx + 1;
-                                  return <span key={n} className={`w-2 h-2 rounded-full ${n < cur ? 'bg-emerald-400' : n === cur ? 'bg-amber-400 ring-2 ring-amber-200' : 'bg-violet-200'}`} />;
-                                });
-                              }
-                              const dots: React.ReactNode[] = [];
-                              for (let i = 1; i <= 3; i++) {
-                                dots.push(<span key={i} className={`w-2 h-2 rounded-full ${i < cur ? 'bg-emerald-400' : i === cur ? 'bg-amber-400 ring-2 ring-amber-200' : 'bg-violet-200'}`} />);
-                              }
-                              dots.push(<span key="ell" className="text-[9px] text-warmgray-300 leading-none">···</span>);
-                              dots.push(<span key={total} className={`w-2 h-2 rounded-full ${total < cur ? 'bg-emerald-400' : total === cur ? 'bg-amber-400 ring-2 ring-amber-200' : 'bg-violet-200'}`} />);
-                              return dots;
-                            })()}
-                            <span className="text-[10px] text-warmgray-400 ml-1">{app.current_step}/{app.total_steps}</span>
+                          {/* Same widget as the 稟議 table above. This copy had drifted
+                              to amber-and-violet, so the identical "current step" idea
+                              looked like a different kind of state between two tables on
+                              one screen. */}
+                          <div className="flex items-center md:justify-start justify-end">
+                            <StepBar current={Number(app.current_step)} total={Number(app.total_steps)} size="md" />
                           </div>
                           {app.current_approver_name && (
                             <p className="text-[10px] text-warmgray-400 mt-1 truncate md:max-w-[120px]">{app.current_approver_name}</p>
