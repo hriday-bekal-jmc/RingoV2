@@ -1,4 +1,6 @@
 import { useLang } from '../../context/LanguageContext';
+import { FieldValueContent, type DisplayField } from './FieldValueDisplay';
+import { extraEntryFields } from './transportExtras';
 import type { TransportFormData, TransportEntry, TransportRoute } from './TransportationForm';
 
 // ── Schema types (mirrors FormsTab.tsx FormField, minimal surface) ─────────────
@@ -184,9 +186,7 @@ function EntryCard({
 
   // Collect extra text fields (not date/dest/purpose/note/route_entry/allowance_days/number)
   const knownNames = new Set([dateF?.name, destF?.name, purpF?.name, noteF?.name].filter(Boolean));
-  const extraTextFields = entryFields.filter(
-    (f) => !['date','route_entry','allowance_days','number'].includes(f.type) && !knownNames.has(f.name),
-  );
+  const extraTextFields = extraEntryFields(entryFields, knownNames as Set<string>);
 
   return (
     <div className="card border border-warmgray-200 rounded-lg p-4 space-y-3">
@@ -214,17 +214,23 @@ function EntryCard({
         </div>
       )}
 
-      {/* Extra fields (text, select, etc.) */}
+      {/* Every entry field that is not positioned above (file, select, text…).
+          Rendered through FieldValueContent rather than as a string: this branch
+          used to print the raw value, so an uploaded 領収書 appeared as
+          「領収書等（任意）：/api/files/af11d8…」 instead of a thumbnail link — and
+          there is no attachments section elsewhere on the page, so the receipt was
+          unreachable for the approver AND the applicant.
+
+          FieldValueContent is the renderer every other read view already uses
+          (see RepeatGroupDisplay), so it also brings select labels that honour
+          the language, textarea line breaks and number formatting. */}
       {extraTextFields.map((f) => {
-        const raw = (entry[f.name] as string | undefined) ?? '';
-        if (!raw) return null;
-        // Resolve select option label if options present
-        const displayVal = f.type === 'select' && f.options
-          ? (f.options.find((o) => o.value === raw)?.label_ja ?? raw)
-          : raw;
+        const val = entry[f.name];
+        if (val == null || val === '') return null;
         return (
           <div key={f.name} className="text-sm text-warmgray-600">
-            <span className="text-warmgray-400">{f.label}：</span>{displayVal}
+            <span className="text-warmgray-400">{f.label}：</span>
+            <FieldValueContent field={f as DisplayField} value={val} />
           </div>
         );
       })}

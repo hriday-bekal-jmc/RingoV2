@@ -34,7 +34,11 @@ export interface FormField {
   max_rows?:     number;
   add_label?:    string;
   add_label_en?: string;
+  /** repeat_group: child field names a duplicated row must NOT inherit (担当者). */
+  duplicate_clears?: string[];
   validation?: {
+    /** Shown verbatim instead of the generated min/max wording, which is English. */
+    message?:   string;
     regex?:     string;
     min?:       number;
     max?:       number;
@@ -55,6 +59,11 @@ export interface FormField {
   };
   /** number computed: days between two date fields */
   date_diff_from?: string;
+  /** date_diff: sibling select naming which end(s) are half days (`start`|`end`|`both`),
+   *  each half costing 0.5. Opt-in — only 休暇申請's 合計日数 sets it. */
+  half_mode_field?: string;
+  /** date field: sibling date to seed this field from when empty or earlier (終了日 ← 開始日). */
+  default_from?: string;
   date_diff_to?:   string;
   conditional_on?: {
     field:  string;
@@ -118,6 +127,9 @@ export interface FormField {
   detail_visibility?: 'auto' | 'always' | 'hidden';
   /** user_picker: sibling field name to auto-set with selected user count */
   count_field?: string;
+  /** user_picker: siblings auto-set with the 社内 / 社外 split of the picked people. */
+  count_internal_field?: string;
+  count_external_field?: string;
   /** date: sibling TEXT field to auto-fill with this date's 給与月度 (前月21日〜当月20日). */
   pay_period_field?: string;
   /** number: safe math formula using sibling field names; implies computed=true */

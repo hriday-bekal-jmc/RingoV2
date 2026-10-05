@@ -4,6 +4,7 @@ import { useAuth } from '../../context/AuthContext';
 import CalendarPicker from './CalendarPicker';
 import CustomSelect from './CustomSelect';
 import TripToggle from './TripToggle';
+import FormTitleHeader from './FormTitleHeader';
 import FileUploadInput from './FileUploadInput';
 
 // ── Exported types ─────────────────────────────────────────────────────────────
@@ -82,7 +83,11 @@ interface SchemaField {
 
 interface Template {
   id: string;
+  code?: string;
+  title?: string | null;
   title_ja: string;
+  description_ja?: string | null;
+  description_en?: string | null;
   schema_definition?: { fields: SchemaField[] };
 }
 
@@ -825,6 +830,18 @@ export default function TransportationForm({
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
     <div className="card space-y-6">
+
+      {/* The form name. This renderer is swapped in for DynamicForm on
+          component_type=transportation, and the title block used to live inside
+          DynamicForm — so this screen showed no form name at all. The subtitle is
+          the template description rather than a 稟議/精算 phase label: this form has
+          only one entry phase, so the phase would say nothing useful. */}
+      <FormTitleHeader
+        code={template.code}
+        titleJa={template.title_ja}
+        titleEn={template.title}
+        subtitle={lang === 'en' ? template.description_en : template.description_ja}
+      />
 
       {/* ── Validation banner ─────────────────────────────────────────────── */}
       {validationMsg && (

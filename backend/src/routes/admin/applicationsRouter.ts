@@ -117,6 +117,11 @@ router.get('/applications/:id', async (req: Request, res: Response): Promise<voi
            t.settlement_schema IS NOT NULL AS has_settlement,
            t.pattern_id, t.component_type,
            u.full_name AS applicant_name, u.email AS applicant_email, u.avatar_url AS applicant_avatar,
+           /* The applicant's 日当. 交通費精算 multiplies 日当支給日数 by this to show each
+              day's allowance; without it the admin modal rendered 「日当 1日 × ¥0」 and a
+              grand total lower than the one the approver signed off. Same column and the
+              same ::int cast applicationRoutes uses, so the two screens cannot disagree. */
+           u.daily_allowance_rate::int AS applicant_daily_rate,
            d.name AS department_name, d.id AS department_id
          FROM applications a
          JOIN form_templates t ON t.id = a.template_id

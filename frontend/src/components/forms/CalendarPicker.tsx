@@ -37,7 +37,10 @@ function toEditable(iso?: string): string {
 }
 // Parse typed text (accepts / - . or space separators) → ISO, or null if invalid.
 function parseTyped(s: string): string | null {
-  const m = s.trim().replace(/[.\-\s]+/g, '/').match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  /* 全角 → 半角 before matching: `\d` does not match full-width digits, so a date
+     typed with the IME on silently failed to parse and the value was never
+     committed. See the comment in StandardInput's MoneyInput for the full reason. */
+  const m = s.normalize('NFKC').trim().replace(/[.\-\s]+/g, '/').match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
   if (!m) return null;
   const y = +m[1], mo = +m[2], da = +m[3];
   const d = new Date(y, mo - 1, da);

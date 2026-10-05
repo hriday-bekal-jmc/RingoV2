@@ -4,7 +4,9 @@
 // Serialized to form field as JSON string (react-hook-form stores as string).
 //
 // Field config:
-//   count_field — sibling field name to auto-set with array.length
+//   count_field          — sibling auto-set with the total headcount
+//   count_internal_field — sibling auto-set with the 社内 count (directory picks)
+//   count_external_field — sibling auto-set with the 社外 count (外部追加 names)
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UseFormSetValue } from 'react-hook-form';
@@ -12,6 +14,7 @@ import apiClient from '../../services/apiClient';
 import { useLang } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
 import { useScrollEnd } from '../../hooks/useScrollEnd';
+import { participantCounts } from './participantCounts';
 
 export interface PickedUser {
   id?:             string;
@@ -22,9 +25,11 @@ export interface PickedUser {
 }
 
 interface UserPickerField {
-  name:         string;
-  count_field?: string;
-  required?:    boolean;
+  name:                  string;
+  count_field?:          string;
+  count_internal_field?: string;
+  count_external_field?: string;
+  required?:             boolean;
 }
 
 interface Props {
@@ -86,8 +91,13 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
   // participant list leaves the auto-count (参加人数) stale at 0. setValue is a no-op
   // when the value is unchanged, so this is safe to run on every picked change.
   useEffect(() => {
-    if (field.count_field) setValue(field.count_field as never, picked.length as never, { shouldDirty: false });
-  }, [picked, field.count_field, setValue]);
+    /* Shared rule, also applied server-side on submit — the client's numbers are a
+       live preview, not the record. See participantCounts.ts. */
+    const { total, internal, external } = participantCounts(picked);
+    if (field.count_field)          setValue(field.count_field as never,          total    as never, { shouldDirty: false });
+    if (field.count_internal_field) setValue(field.count_internal_field as never, internal as never, { shouldDirty: false });
+    if (field.count_external_field) setValue(field.count_external_field as never, external as never, { shouldDirty: false });
+  }, [picked, field.count_field, field.count_internal_field, field.count_external_field, setValue]);
 
   // Default to logged-in user's own department
   const myDeptId   = authUser?.department_id ?? null;

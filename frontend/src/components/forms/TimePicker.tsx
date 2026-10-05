@@ -47,7 +47,10 @@ function toEditableTime(s?: string): string {
 }
 // Parse typed text → "HH:mm". Accepts "9:30", "09:30", "930", "0930", "9".
 function parseTypedTime(s: string): string | null {
-  const t = s.trim();
+  /* 全角 → 半角 before matching: `\d` does not match full-width digits, so a time
+     typed with the IME on silently failed to parse and the value was never
+     committed. See the comment in StandardInput's MoneyInput for the full reason. */
+  const t = s.normalize('NFKC').trim();
   let m = t.match(/^(\d{1,2})[:：](\d{1,2})$/);
   if (m) { const h = +m[1], mi = +m[2]; return h <= 23 && mi <= 59 ? toHHMM(h, mi) : null; }
   m = t.match(/^(\d{3,4})$/);

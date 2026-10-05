@@ -392,6 +392,9 @@ export default function Settlement() {
                 originLabel={t('route_applicant_node')}
                 doneLabel={t('route_done_node')}
                 emptyMessage={t('route_no_steps')}
+                /* 精算 is the phase being worked on, so open the route there — a preview
+                   carries no status, so there is no current node for autoCenter to find. */
+                focusPhase="SETTLEMENT"
                 accent="teal"
               />
             </div>

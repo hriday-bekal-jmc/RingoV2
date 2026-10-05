@@ -74,6 +74,9 @@ interface RouteTimelineProps {
   emptyMessage?: string;
   /** When true: never collapse the middle, and scroll the current node to center on mount. */
   autoCenter?: boolean;
+  /** Open scrolled so this phase's band is in view. For route PREVIEWS, which have not run
+   *  and so have no current node to anchor on. */
+  focusPhase?: Phase;
   /** 'ja' (default) | 'en' — only used for the 代理/管理者代行 labels. */
   lang?: string;
 }
@@ -378,26 +381,45 @@ export default function RouteTimeline({
   accent = 'ringo',
   emptyMessage = '承認ステップなし',
   autoCenter = false,
+  focusPhase,
   lang = 'ja',
 }: RouteTimelineProps) {
   const [expanded, setExpanded] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
 
-  // When autoCenter: scroll the current node to the horizontal center on mount.
+  /* Open the route on the part that matters instead of at the far left.
+     Two anchors, one effect:
+       • the current node, when the route has RUN — `data-current` needs a status or a
+         currentStep, so it exists only on live steps;
+       • the phase band, for a PREVIEW — those are built from the pattern and have no
+         status at all, so `data-current` is never emitted and a 精算 preview always
+         opened showing 稟議, with the steps the reader wanted off-screen to the right.
+     The node is centred; a band is aligned to its LEFT edge, because a band is wide and
+     centring one pushes its first approver out of view — the opposite of the point. */
   useEffect(() => {
-    if (!autoCenter) return;
+    if (!autoCenter && !focusPhase) return;
     const c = scrollRef.current;
     if (!c) return;
     const id = requestAnimationFrame(() => {
-      const node = c.querySelector('[data-current="true"]') as HTMLElement | null;
-      if (!node) return;
-      const nr = node.getBoundingClientRect();
+      const node = autoCenter
+        ? (c.querySelector('[data-current="true"]') as HTMLElement | null)
+        : null;
+      const band = !node && focusPhase
+        ? (c.querySelector(`[data-phase="${focusPhase}"]`) as HTMLElement | null)
+        : null;
+      const target = node ?? band;
+      if (!target) return;
+      const tr = target.getBoundingClientRect();
       const cr = c.getBoundingClientRect();
-      const delta = (nr.left + nr.width / 2) - (cr.left + cr.width / 2);
+      /* 12px of breathing room so the band's border does not sit flush against the edge. */
+      const delta = node
+        ? (tr.left + tr.width / 2) - (cr.left + cr.width / 2)
+        : tr.left - cr.left - 12;
+      if (Math.abs(delta) < 1) return;
       c.scrollBy({ left: delta, behavior: 'smooth' });
     });
     return () => cancelAnimationFrame(id);
-  }, [autoCenter, steps, currentStep]);
+  }, [autoCenter, focusPhase, steps, currentStep]);
 
   if (steps.length === 0) {
     return <p className="text-xs text-ringo-500">{emptyMessage}</p>;
@@ -473,7 +495,7 @@ export default function RouteTimeline({
                 )}
                 {/* Whole phase skipped → drained box + a 通過なし note on the label, so
                     it is legible as "this stage does not happen" at a glance. */}
-                <div className={`rounded-2xl border px-3 pt-1.5 pb-2 ${
+                <div data-phase={band.phase} className={`rounded-2xl border px-3 pt-1.5 pb-2 ${
                   band.allCut ? 'border-warmgray-200 bg-warmgray-50/60' : style.box}`}>
                   <p className={`text-[10px] font-bold uppercase tracking-widest mb-1 ml-1 ${
                     band.allCut ? 'text-warmgray-400' : style.text}`}>

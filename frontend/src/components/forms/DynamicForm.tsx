@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch, type Control, type UseFormSetValue } from 'react-hook-form';
+import FormTitleHeader from './FormTitleHeader';
 import StandardInput from './StandardInput';
 import { useLang } from '../../context/LanguageContext';
 import { evalFormula, formulaDeps } from '../../utils/formulaEval';
@@ -23,6 +24,8 @@ interface FormField {
   formula?:    string;
   /** date field: sibling text field to fill with this date's 給与月度. */
   pay_period_field?: string;
+  /** date field: name of a sibling date to seed this field from (休暇申請's 終了日 ← 開始日). */
+  default_from?: string;
   computed?: boolean;
   placeholder?: string;
   helper_text?: string;
@@ -47,6 +50,8 @@ interface FormField {
 
 interface Template {
   id: string;
+  code?: string;
+  title?: string | null;
   title_ja: string;
   schema_definition: { fields: FormField[] };
   settlement_schema: { fields: FormField[] };
@@ -254,6 +259,40 @@ export default function DynamicForm({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(watchedPeriodDates), periodSources.length]);
+
+  /* 終了日 ← 開始日. Most leave is a single day, so the applicant typed the same date
+     twice; 「デフォルトは開始日＝終了日が入る。2日以上の場合は申請者が修正する」.
+     Declared on the TARGET (`end_date.default_from = "start_date"`), so the field that
+     gets written is the one that declares the behaviour.
+
+     Written only when the target is EMPTY or now EARLIER than its source. The second half
+     is not politeness: moving 開始日 forward past an already-chosen 終了日 otherwise leaves
+     a backwards range that `validation.date_after_or_equal` rejects at submit with nothing
+     on screen explaining why. A later date the applicant chose on purpose is never
+     overwritten — that is the 「申請者が修正する」 half of the rule. */
+  const seedPairs = useMemo(
+    () => allLeaves
+      .filter((f) => f.default_from)
+      .map((f) => ({ target: f.name, source: f.default_from as string })),
+    [allLeaves],
+  );
+  const watchedSeedSources = useWatch({
+    control, name: seedPairs.length ? seedPairs.map((p) => p.source) : ['__noop_seed__'],
+  });
+  useEffect(() => {
+    if (seedPairs.length === 0) return;
+    seedPairs.forEach(({ target }, i) => {
+      const from = String((watchedSeedSources as unknown[])[i] ?? '');
+      if (!from) return;
+      const current = String(getValues(target as never) ?? '');
+      /* ISO YYYY-MM-DD, so a string compare IS a date compare — the same assumption
+         validation.date_after_or_equal makes on the server. */
+      if (current === '' || current < from) {
+        setValue(target as never, from as never, { shouldDirty: false });
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(watchedSeedSources), seedPairs.length]);
 
   /* The field the admin marked as this phase's headline amount. One per schema by
      construction (the builder makes it single-select), so the last one wins if a
@@ -490,13 +529,38 @@ export default function DynamicForm({
   );
 
   return (
-    <form onSubmit={handleSubmit(handleFormSubmit, handleInvalid)} className="card space-y-6">
-      <div className="border-b border-white/30 pb-5">
-        <h2 className="text-xl font-bold text-warmgray-800">{template.title_ja}</h2>
-        <p className="text-xs text-warmgray-400 mt-1 uppercase tracking-wide font-medium">
-          {isSettlementPhase ? '精算フェーズ / Settlement' : '稟議フェーズ / Ringi'}
-        </p>
-      </div>
+    <form
+      onSubmit={handleSubmit(handleFormSubmit, handleInvalid)}
+      /* IMPLICIT SUBMISSION. A browser submits a form when Enter is pressed in any
+         single-line input, so 金額 + Enter fired the whole 申請 — no confirmation step,
+         straight to POST and navigate away, with the half-filled page gone. Reported on
+         接待交際費 and 立替, but every template and the 精算 form render through THIS form,
+         so the guard belongs here and nowhere else. (TransportationForm uses no <form> at
+         all, which is why it was never affected. Login.tsx keeps Enter on purpose.)
+
+         Enter stays alive wherever it means something, which is what the three exclusions
+         below are for — they are not defensive padding:
+           • isComposing — Enter confirms an IME conversion. Swallowing it would break
+             Japanese input in every field.
+           • BUTTON / A — preventDefault on keydown suppresses the synthetic click, so
+             excluding them is what keeps 申請する, 下書き保存, 行を追加 and keyboard-only
+             users working.
+           • TEXTAREA / contenteditable — Enter is a newline. */
+      onKeyDown={(e) => {
+        if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+        const el = e.target as HTMLElement;
+        if (el.tagName === 'TEXTAREA' || el.tagName === 'BUTTON' || el.tagName === 'A') return;
+        if (el.isContentEditable) return;
+        e.preventDefault();
+      }}
+      className="card space-y-6"
+    >
+      <FormTitleHeader
+        code={template.code}
+        titleJa={template.title_ja}
+        titleEn={template.title}
+        subtitle={isSettlementPhase ? '精算フェーズ / Settlement' : '稟議フェーズ / Ringi'}
+      />
 
       {validationMsg && (
         <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl bg-red-50/80 border border-red-200/70 text-red-700 text-sm animate-fade-up">

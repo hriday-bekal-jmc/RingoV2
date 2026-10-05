@@ -13,6 +13,7 @@ import CalendarPicker from './CalendarPicker';
 import TimePicker from './TimePicker';
 import CustomSelect from './CustomSelect';
 import AiFileReaderInput from './AiFileReaderInput';
+import { duplicateRowAt } from './repeatRows';
 import UserPickerInput from './UserPickerInput';
 import TripToggle from './TripToggle';
 import FileThumb from '../common/FileThumb';
@@ -54,6 +55,8 @@ interface FormField {
   fields?: FormField[];
   min_rows?: number;
   max_rows?: number;
+  /** repeat_group: child field names a duplicated row must NOT inherit. */
+  duplicate_clears?: string[];
   add_label?: string;
   add_label_en?: string;
   computed?: boolean;
@@ -74,6 +77,8 @@ interface FormField {
   target_date_field?:   string;
   target_amount_field?: string;
   date_diff_from?: string;
+  /** date_diff: sibling select naming which end(s) are half days. See formValidation.ts. */
+  half_mode_field?: string;
   date_diff_to?:   string;
   extract_fields?:      Array<{ target: string; hint: string }>;
   file_category?:       string;
@@ -221,7 +226,15 @@ export function MoneyInput({
   }, [value]);
 
   const handle = (raw: string) => {
-    const digits = raw.replace(/[^0-9]/g, '');
+    /* NFKC first — 全角 → 半角. The Windows IME opens these fields in Japanese mode and
+       returns to it on its own (the OS owns that state; no browser API can turn it off,
+       `ime-mode` is dead in Chrome/Edge/Safari and `inputMode` is a mobile keyboard hint).
+       Without this, `１２３` typed with the IME on matched nothing and was DELETED
+       character by character — the field just stayed empty while the user typed, which is
+       what 「デフォルトは日本語入力（切り替えても戻ってしまう）」 describes. Converting
+       instead of fighting for the switch makes the input mode stop mattering.
+       Same normalisation in CalendarPicker.parseTyped and TimePicker.parseTypedTime. */
+    const digits = raw.normalize('NFKC').replace(/[^0-9]/g, '');
     const num: number | '' = digits === '' ? '' : Number(digits);
     lastNumRef.current = num;
     setText(digits === '' ? '' : num.toLocaleString('en-US'));
@@ -802,10 +815,12 @@ function ComputedNumberDisplay({
     deps.forEach((d) => n.add(d));
     if (field.date_diff_from) n.add(field.date_diff_from);
     if (field.date_diff_to)   n.add(field.date_diff_to);
+    if (field.half_mode_field) n.add(field.half_mode_field);
     if (field.sum_target)     n.add(field.sum_target);
     n.add(field.name); // own value — needed for injected/plain-computed display
     return Array.from(n);
-  }, [deps, field.date_diff_from, field.date_diff_to, field.sum_target, field.name]);
+  }, [deps, field.date_diff_from, field.date_diff_to, field.half_mode_field,
+      field.sum_target, field.name]);
 
   const watchedArr = (watch ? watch(watchNames) : []) as unknown[];
   const valMap: Record<string, unknown> = {};
@@ -817,7 +832,16 @@ function ComputedNumberDisplay({
       const from = valMap[field.date_diff_from];
       const to   = valMap[field.date_diff_to];
       if (typeof from === 'string' && typeof to === 'string' && from && to) {
-        return Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
+        let diff = Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
+        /* Mirrors the server (formValidation.ts applyComputedFormData) — the server value
+           is the authoritative one; this exists so the number moves as the user types.
+           A one-day span names the same date either way, so any half mode gives 0.5. */
+        if (diff > 0 && field.half_mode_field) {
+          const mode = String(valMap[field.half_mode_field] ?? '');
+          const halves = mode === 'start' || mode === 'end' ? 1 : mode === 'both' ? 2 : 0;
+          if (halves > 0) diff = diff === 1 ? 0.5 : diff - 0.5 * halves;
+        }
+        return diff;
       }
       return 0;
     }
@@ -1319,6 +1343,14 @@ function RepeatGroupInput({
     });
   };
 
+  /* 複製 — copy THIS row directly below it. 事務所閉鎖時の申請 needs it because each
+     row holds one 代休 answer for one person, so adding the next person means
+     retyping the same date, times and 業務. `duplicate_clears` names the fields the
+     copy must not inherit (担当者), or two rows would claim the same person. */
+  const duplicateRow = (rowIndex: number) => {
+    setRows((prev) => duplicateRowAt(prev, rowIndex, field.duplicate_clears ?? [], maxRows));
+  };
+
   const validateRows = () => {
     if (minRows > 0 && storedRows.length < minRows) {
       return lang === 'en' ? `Add at least ${minRows} row(s).` : `${minRows}行以上追加してください。`;
@@ -1360,14 +1392,28 @@ function RepeatGroupInput({
               <span className="text-[11px] font-bold uppercase tracking-widest text-warmgray-400">
                 {lang === 'en' ? `Row ${rowIndex + 1}` : `${rowIndex + 1}行目`}
               </span>
-              <button
-                type="button"
-                onClick={() => removeRow(rowIndex)}
-                disabled={rows.length <= Math.max(1, minRows)}
-                className="text-xs font-semibold text-warmgray-400 hover:text-red-500 disabled:opacity-30 disabled:hover:text-warmgray-400"
-              >
-                {lang === 'en' ? 'Remove' : '削除'}
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => duplicateRow(rowIndex)}
+                  disabled={rows.length >= maxRows}
+                  title={lang === 'en' ? 'Copy this row below' : 'この行を下にコピー'}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-warmgray-400 hover:text-ringo-600 disabled:opacity-30 disabled:hover:text-warmgray-400"
+                >
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 0 1-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 0 1 1.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 0 0-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 0 1-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 0 0-3.375-3.375h-1.5a1.125 1.125 0 0 1-1.125-1.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H9.75" />
+                  </svg>
+                  {lang === 'en' ? 'Duplicate' : '複製'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeRow(rowIndex)}
+                  disabled={rows.length <= Math.max(1, minRows)}
+                  className="text-xs font-semibold text-warmgray-400 hover:text-red-500 disabled:opacity-30 disabled:hover:text-warmgray-400"
+                >
+                  {lang === 'en' ? 'Remove' : '削除'}
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-12 gap-x-4 gap-y-3">
               {/* Conditions inside a repeat group are evaluated against THIS ROW. DynamicForm's
@@ -1521,6 +1567,17 @@ function RepeatCell({
             className="input"
           />
         )
+      )}
+
+      {/* The same UserPickerInput the top-level fields use, unchanged — it was
+          simply never wired into repeat-group cells. Its 外部追加 box already
+          covers naming someone with no account. */}
+      {field.type === 'user_picker' && (
+        <UserPickerInput
+          field={field}
+          setValue={((_n: unknown, v: unknown) => onChange(v)) as never}
+          currentValue={String(value ?? '')}
+        />
       )}
 
       {field.type === 'textarea' && (

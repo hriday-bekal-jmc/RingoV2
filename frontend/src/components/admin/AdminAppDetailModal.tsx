@@ -55,6 +55,8 @@ interface ApplicationDetail {
   applicant_name: string | null;
   applicant_email: string | null;
   applicant_avatar: string | null;
+  /** The applicant's 日当 (yen/day). 交通費精算 needs it to price 日当支給日数. */
+  applicant_daily_rate: number | null;
   department_id: string | null;
   department_name: string | null;
   created_at: string;
@@ -282,6 +284,10 @@ export default function AdminAppDetailModal({ appId, onClose }: Props) {
                   </div>
                   <TransportationDetail
                     formData={data.application.form_data}
+                    /* Without this the 日当 line rendered 「1日 × ¥0」 and the totals
+                       came out below what the approver saw — admin modal only, the
+                       applicant and approver views always passed it. */
+                    dailyAllowanceRate={data.application.applicant_daily_rate}
                     schema={data.application.schema_definition ?? undefined}
                   />
                 </div>

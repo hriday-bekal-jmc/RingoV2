@@ -250,6 +250,9 @@ function RoutePreviewCard({
           originLabel={t('route_applicant_node')}
           doneLabel={t('route_done_node')}
           emptyMessage={t('route_no_steps') ?? 'ステップなし'}
+          /* 精算 is the phase being worked on, so open the route there — a preview carries
+             no status, so there is no current node for autoCenter to find. */
+          focusPhase="SETTLEMENT"
           accent="ringo"
           lang={lang}
         />
@@ -595,7 +598,8 @@ export default function ApplicationDetail() {
             onClick={() => navigate(-1)}
             className="mb-4 text-xs font-semibold text-warmgray-500 hover:text-ringo-600 transition-colors"
           >
-            ← {t('detail_back')}
+            {/* `detail_back` was never defined in i18n, so this rendered the raw key. */}
+            ← {lang === 'en' ? 'Back' : '戻る'}
           </button>
 
           <div className="card space-y-4 text-center py-12">

@@ -25,16 +25,28 @@ export interface FormField {
   sum_target?: string;
   /** user_picker: sibling number field auto-set to the count of picked users (参加人数) */
   count_field?: string;
+  /** user_picker: sibling set to the count of people picked from the DIRECTORY (社内人数).
+   *  Directory picks carry an id; names typed into 外部追加 do not. */
+  count_internal_field?: string;
+  /** user_picker: sibling set to the count of 外部追加 names (社外人数). */
+  count_external_field?: string;
   /** date field: name of the TEXT field to auto-fill with this date's 月度. */
   pay_period_field?: string;
   /** marks a field as belonging to a custom entry-renderer form (e.g. transportation) */
   entry_field?: boolean;
   date_diff_from?: string;
   date_diff_to?:   string;
+  /** date_diff field: sibling select naming WHICH end(s) are half days.
+   *  Values: `start` | `end` | `both`; anything else (incl. `full`) = whole days. */
+  half_mode_field?: string;
   fields?: FormField[];
   min_rows?: number;
   max_rows?: number;
   validation?: {
+    /** Shown verbatim instead of the generated text. The generated min/max wording is
+     *  English in an otherwise Japanese app, so a rule meant for applicants supplies its
+     *  own sentence. */
+    message?: string;
     regex?: string;
     min?: number;
     max?: number;
@@ -179,7 +191,9 @@ export function applyComputedFormData(
     (field) => field.type === 'number' && field.formula,
   );
   // user_picker fields that auto-drive a sibling count field (参加人数 etc.)
-  const countFields = flatFields.filter((field) => !!field.count_field);
+  const countFields = flatFields.filter(
+    (field) => !!field.count_field || !!field.count_internal_field || !!field.count_external_field,
+  );
   // date fields that auto-fill a sibling with their 給与月度 (通勤変更届's 変更月度)
   const periodFields = flatFields.filter((field) => !!field.pay_period_field);
 
@@ -237,7 +251,21 @@ export function applyComputedFormData(
       const from = String(next[field.date_diff_from] ?? '');
       const to   = String(next[field.date_diff_to]   ?? '');
       if (from && to) {
-        const diff = Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
+        let diff = Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
+        /* Opt-in half days (休暇申請's 取得単位). The named select says WHICH end is the
+           half, not merely that one is — an approver reading 「午前休 / 2.5日」 on a
+           three-day request could not tell which day was short. Each half end costs 0.5,
+           so `both` is -1.0.
+
+           A ONE-day span is the special case: 開始日 = 終了日, so the day named is the
+           same day either way and ANY half mode means 0.5 — `both` must not subtract
+           twice and leave 0, which would read as "no leave taken". Guarded on diff > 0 so
+           an inverted range stays 0 rather than going negative. */
+        if (diff > 0 && field.half_mode_field) {
+          const mode = String(next[field.half_mode_field] ?? '');
+          const halves = mode === 'start' || mode === 'end' ? 1 : mode === 'both' ? 2 : 0;
+          if (halves > 0) diff = diff === 1 ? 0.5 : diff - 0.5 * halves;
+        }
         next[field.name] = diff;
       }
     }
@@ -283,14 +311,22 @@ export function applyComputedFormData(
   // the number of picked participants, even on copy or a direct POST. Picker value
   // is stored as a JSON-stringified array (fallback: an already-parsed array).
   for (const field of countFields) {
-    if (!field.count_field) continue;
     const raw = data[field.name];
-    let len = 0;
-    if (Array.isArray(raw)) len = raw.length;
+    let list: unknown[] = [];
+    if (Array.isArray(raw)) list = raw;
     else if (typeof raw === 'string' && raw.trim()) {
-      try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) len = parsed.length; } catch { /* malformed → 0 */ }
+      try { const parsed = JSON.parse(raw); if (Array.isArray(parsed)) list = parsed; } catch { /* malformed → empty */ }
     }
-    next[field.count_field] = len;
+    /* 社内 = picked from the employee directory, which is the only thing that carries
+       an id; 社外 = a name typed into 外部追加. 社外 is the REMAINDER rather than its
+       own count, so the two always add up to the total. Mirrored in
+       frontend/src/components/forms/participantCounts.ts. */
+    const people   = list.filter((u) => typeof u === 'object' && u !== null) as { id?: unknown }[];
+    const internal = people.filter((u) => typeof u.id === 'string' && u.id.trim() !== '').length;
+
+    if (field.count_field)          next[field.count_field]          = people.length;
+    if (field.count_internal_field) next[field.count_internal_field] = internal;
+    if (field.count_external_field) next[field.count_external_field] = people.length - internal;
   }
 
   /* 給与月度 from a date — same "fill a sibling" shape as count_field above, and
@@ -356,10 +392,10 @@ function validateFieldList(
       const num = Number(value);
       if (Number.isFinite(num)) {
         if (validation.min != null && num < validation.min) {
-          errors.push({ field: path, message: `${field.label ?? field.name} must be at least ${validation.min}` });
+          errors.push({ field: path, message: validation.message ?? `${field.label ?? field.name} must be at least ${validation.min}` });
         }
         if (validation.max != null && num > validation.max) {
-          errors.push({ field: path, message: `${field.label ?? field.name} must be at most ${validation.max}` });
+          errors.push({ field: path, message: validation.message ?? `${field.label ?? field.name} must be at most ${validation.max}` });
         }
         // max_from_field: value must be ≤ another field's value (e.g. days_total ≤ trip_duration)
         if (validation.max_from_field) {

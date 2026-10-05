@@ -159,10 +159,15 @@ export default function NewApplication() {
     <Layout title={t('title_new_app')}>
       {toast && <Toast message={toast.message} type={toast.type} onDismiss={dismiss} />}
       <div className="max-w-3xl mx-auto space-y-5">
-        {/* Mobile back */}
+        {/* 戻る. Was `md:hidden`, so only phones ever had a way out of a half-filled form —
+            on desktop the only escape was the sidebar or the browser's own back button.
+            `navigate(-1)` rather than a hard `/applications/new`: arriving here from 申請履歴
+            via 「コピーして新規申請」 should go back to 申請履歴, not to a template picker the
+            user never saw. */}
         <button
+          type="button"
           onClick={() => navigate(-1)}
-          className="md:hidden flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors"
+          className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors"
         >
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
