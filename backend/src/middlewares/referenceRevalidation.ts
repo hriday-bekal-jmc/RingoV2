@@ -30,6 +30,7 @@ const REVALIDATE_PATHS = new Set([
   '/api/admin/roles',
   '/api/admin/departments',
   '/api/admin/approval-slots',   // slot catalog (phases)
+  '/api/admin/work-locations',   // 勤務地 + 距離別通勤手当
 ]);
 
 export function referenceRevalidation(req: Request, res: Response, next: NextFunction): void {

@@ -1,0 +1,144 @@
+/**
+ * 通勤距離の取得 — fetch the route distance and offer it, never impose it.
+ *
+ * ── THE KEY MAY NOT EXIST, AND THAT IS A NORMAL STATE ────────────────────────
+ * GOOGLE_MAPS_API_KEY is optional and is currently unset. So this asks the server
+ * once whether the lookup is available and, when it is not, renders a short note
+ * instead of a button. 通勤距離 beside it stays an ordinary number field the
+ * applicant types into — which is exactly what they do today, so an absent key
+ * costs nothing and breaks nothing.
+ *
+ * ── IT WRITES THE DISTANCE, NEVER THE ALLOWANCE ──────────────────────────────
+ * 通勤手当 is a `computed` field driven by a formula over the distance. Writing it
+ * here would be overwritten on the next recompute — the trap AiFileReaderInput
+ * documents for AI-extracted totals. So this sets `home_distance` and lets the
+ * allowance follow.
+ *
+ * ── CONFIRM, THEN APPLY ──────────────────────────────────────────────────────
+ * The result is staged and shown before it replaces anything, the same shape
+ * AiFileReaderInput uses: an automatic value silently overwriting something the
+ * user typed is the complaint that produced 「AI自動をしてからでないと…」.
+ */
+import { useEffect, useState } from 'react';
+import type { UseFormSetValue } from 'react-hook-form';
+import apiClient from '../../services/apiClient';
+import { useLang } from '../../context/LanguageContext';
+
+interface DistanceField {
+  name: string;
+  /** Field holding the home address to measure from. */
+  source_address_field?: string;
+  /** Field holding WALK | BICYCLE | DRIVE. */
+  source_mode_field?: string;
+  /** The number field this fills — the distance, never the allowance. */
+  target_distance_field?: string;
+}
+
+interface Props {
+  field:     DistanceField;
+  setValue:  UseFormSetValue<Record<string, unknown>>;
+  /** Current values of the source fields, watched by the parent. */
+  address?:  string;
+  mode?:     string;
+  disabled?: boolean;
+}
+
+export default function DistanceLookupInput({ field, setValue, address, mode, disabled }: Props) {
+  const { lang } = useLang();
+  const [enabled, setEnabled] = useState<boolean | null>(null);   // null = still asking
+  const [loading, setLoading] = useState(false);
+  const [result, setResult]   = useState<{ km: number; office?: string } | null>(null);
+  const [err, setErr]         = useState<string | null>(null);
+
+  /* One cheap call, no external request behind it. Failing to answer is treated as
+     "off": a form that offers a button it cannot honour is worse than one that
+     quietly expects a typed number. */
+  useEffect(() => {
+    let cancelled = false;
+    apiClient.get('/commute/status')
+      .then((r) => { if (!cancelled) setEnabled(!!r.data?.maps_enabled); })
+      .catch(() => { if (!cancelled) setEnabled(false); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const fetchDistance = async () => {
+    if (!address?.trim()) {
+      setErr(lang === 'en' ? 'Enter the home address first' : '先に自宅住所を入力してください');
+      return;
+    }
+    setLoading(true); setErr(null); setResult(null);
+    try {
+      const r = await apiClient.post('/commute/distance', { address: address.trim(), mode: mode || 'DRIVE' });
+      setResult({ km: r.data.distance_km, office: r.data.office_name });
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      setErr(msg ?? (lang === 'en' ? 'Lookup failed' : '距離の取得に失敗しました'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const apply = () => {
+    if (!result || !field.target_distance_field) return;
+    setValue(field.target_distance_field as never, result.km as never,
+      { shouldDirty: true, shouldValidate: true });
+    setResult(null);
+  };
+
+  /* Unavailable, or still asking — say so once and stay out of the way. The note is
+     not an error style: nothing has gone wrong. */
+  if (enabled === false) {
+    return (
+      <p className="text-[11px] text-warmgray-400 leading-snug">
+        {lang === 'en'
+          ? 'Automatic distance lookup is not configured. Enter the distance manually.'
+          : '距離の自動取得は未設定です。通勤距離を手入力してください。'}
+      </p>
+    );
+  }
+  if (enabled === null) return null;
+
+  return (
+    <div className="space-y-1.5">
+      <button
+        type="button"
+        onClick={fetchDistance}
+        disabled={disabled || loading}
+        className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-ringo-200 bg-ringo-50/30 px-3 py-2 text-xs font-semibold text-ringo-600 hover:bg-ringo-50 disabled:opacity-40 transition-colors"
+      >
+        <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+          <path strokeLinecap="round" strokeLinejoin="round" d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
+          <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z" />
+        </svg>
+        {loading
+          ? (lang === 'en' ? 'Measuring…' : '取得中…')
+          : (lang === 'en' ? 'Fetch distance' : '距離を取得')}
+      </button>
+
+      {err && <p className="text-[11px] text-red-600 leading-snug">{err}</p>}
+
+      {result && (
+        /* Staged, not applied. The applicant sees what will be written, and to
+           where, before anything replaces a number they may have typed. */
+        <div className="rounded-xl border border-ringo-200/70 bg-white/80 p-2.5 space-y-1.5">
+          <p className="text-xs text-warmgray-700">
+            <span className="font-bold tabular-nums text-sm">{result.km}</span> km
+            {result.office && (
+              <span className="text-[11px] text-warmgray-400">（{result.office}まで）</span>
+            )}
+          </p>
+          <div className="flex gap-2">
+            <button type="button" onClick={apply}
+              className="flex-1 rounded-lg bg-ringo-500 text-white text-[11px] font-bold py-1.5 hover:bg-ringo-600 transition-colors">
+              {lang === 'en' ? 'Use this' : '反映する'}
+            </button>
+            <button type="button" onClick={() => setResult(null)}
+              className="rounded-lg border border-warmgray-200 text-warmgray-500 text-[11px] px-2.5 py-1.5 hover:bg-warmgray-50 transition-colors">
+              {lang === 'en' ? 'Dismiss' : '閉じる'}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

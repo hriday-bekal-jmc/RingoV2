@@ -29,6 +29,7 @@ export const createUserSchema = z.object({
   nav_pages:     navPagesField.optional(),
   is_admin:      z.boolean().optional(),
   department_id: z.string().uuid().optional().nullable(),
+  work_location_id: z.string().uuid().optional().nullable(),
   password:      z.string().min(8).max(128).optional(),
   is_active:     z.boolean().optional(),
 });
@@ -42,6 +43,7 @@ export const updateUserSchema = z.object({
   nav_pages:     navPagesField.optional(),
   is_admin:      z.boolean().optional(),
   department_id: z.string().uuid().optional().nullable(),
+  work_location_id: z.string().uuid().optional().nullable(),
   password:      z.string().min(8).max(128).optional(),
   is_active:     z.boolean().optional(),
 });
@@ -188,3 +190,47 @@ export const upsertConditionsSchema = z.object({
   )),
 });
 export type UpsertConditionsBody = z.infer<typeof upsertConditionsSchema>;
+
+/* ── 勤務地 と 距離別通勤手当 ────────────────────────────────────────────────
+   支給上限額 and the band amounts are money an approver never re-checks, so both
+   are bounded rather than free integers — the same reasoning as
+   dailyAllowanceField above, where a typo of 200000 would otherwise sail through.
+   The sheet's largest value is 28,000/month. */
+const yenPerMonthField = z.number().int().min(0).max(1_000_000);
+
+export const createWorkLocationSchema = z.object({
+  name:           z.string().trim().min(1).max(100),
+  office_address: z.string().trim().max(500).nullable().optional(),
+  cap_yen:        yenPerMonthField.optional(),
+});
+export type CreateWorkLocationBody = z.infer<typeof createWorkLocationSchema>;
+
+export const updateWorkLocationSchema = z.object({
+  name:           z.string().trim().min(1).max(100).optional(),
+  office_address: z.string().trim().max(500).nullable().optional(),
+  cap_yen:        yenPerMonthField.optional(),
+});
+export type UpdateWorkLocationBody = z.infer<typeof updateWorkLocationSchema>;
+
+/* A band is a half-open interval [min_km, max_km). max_km null = "and above".
+   The refine is what stops an inverted band being saved — it would silently never
+   match, so every distance in that range would fall to the band below. */
+export const upsertBandSchema = z.object({
+  min_km:     z.number().min(0).max(10_000),
+  max_km:     z.number().min(0).max(10_000).nullable().optional(),
+  amount_yen: yenPerMonthField,
+}).refine((b) => b.max_km == null || b.max_km > b.min_km, {
+  message: '上限距離は下限距離より大きい必要があります',
+  path:    ['max_km'],
+});
+export type UpsertBandBody = z.infer<typeof upsertBandSchema>;
+
+/* 会社休日 — 祝日 and company closures. Both count as non-working days; the kind
+   exists so a future year's 祝日 can be re-seeded without touching hand-entered
+   company closures. */
+export const createHolidaySchema = z.object({
+  holiday_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'YYYY-MM-DD形式で入力してください'),
+  label:        z.string().trim().min(1).max(80),
+  kind:         z.enum(['PUBLIC', 'COMPANY', 'WORKDAY']).optional(),
+});
+export type CreateHolidayBody = z.infer<typeof createHolidaySchema>;

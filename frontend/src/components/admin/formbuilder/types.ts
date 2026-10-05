@@ -127,6 +127,10 @@ export interface FormField {
   detail_visibility?: 'auto' | 'always' | 'hidden';
   /** user_picker: sibling field name to auto-set with selected user count */
   count_field?: string;
+  /** distance_lookup: sibling fields it reads from, and the number field it fills. */
+  source_address_field?:  string;
+  source_mode_field?:     string;
+  target_distance_field?: string;
   /** user_picker: siblings auto-set with the 社内 / 社外 split of the picked people. */
   count_internal_field?: string;
   count_external_field?: string;
@@ -258,6 +262,9 @@ export const FIELD_TYPES = [
   { value: 'ai_file_reader',  label_ja: 'AI領収書読み取り',                  label_en: 'AI receipt reader' },
   // Multi-select employees + free-add external names; auto-sets a count sibling field
   { value: 'user_picker',     label_ja: '参加者選択',                        label_en: 'User picker' },
+  // Fetches a route distance from Google Maps into a sibling number field. Degrades
+  // to a note when GOOGLE_MAPS_API_KEY is unset; the distance stays hand-typeable.
+  { value: 'distance_lookup', label_ja: '通勤距離の取得',                     label_en: 'Distance lookup' },
 ];
 
 export const REPEAT_CHILD_FIELD_TYPES = FIELD_TYPES.filter((ft) => ft.value !== 'header');

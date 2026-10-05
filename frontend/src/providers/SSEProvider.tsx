@@ -165,6 +165,9 @@ const ADMIN_REF_KEYS: Record<string, KeyList> = {
      is deleted, and an unknown scope must not throw. Nothing queries role rates now
      — 日当 rides on ['admin','users'] with the rest of the user record. */
   allowance:     [['admin', 'users']],
+  /* 勤務地 and the 通勤手当 bands. Also invalidates the user list, which renders a
+     location name per row and would otherwise keep a renamed place on screen. */
+  commute:       [['admin', 'work-locations'], ['admin', 'users']],
   templates:     [['admin', 'templates'], ['form-templates'], ['templates'], ['template']],
   routes:        [['admin', 'approval-patterns'], ['admin', 'approval-slots'],
                   ['admin', 'template-patterns'], ['admin', 'template-conditions'],

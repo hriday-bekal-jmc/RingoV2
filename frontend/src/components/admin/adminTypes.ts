@@ -17,6 +17,9 @@ export interface User {
   daily_allowance_rate?: number | null;
   /** Pages this user may open. Per user, not per role (migration 104). */
   nav_pages?: string[] | null;
+  /** 勤務地 — drives the 通勤手当 cap and distance bands (migration 113). */
+  work_location_id?: string | null;
+  work_location_name?: string | null;
 }
 
 export interface Department { id: string; name: string; code: string }

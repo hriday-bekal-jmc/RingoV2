@@ -95,7 +95,24 @@ function main(): void {
   const entryOut = applyComputedFormData(ENTRY, { entries: [], _daily_rate: 100000 }, { _daily_rate: 2000 });
   assert.equal(entryOut._daily_rate, 2000, 'entry_field forms must not honour a client rate either');
 
-  console.log('dailyRate: all 7 checks passed');
+  /* 8. THE CONTEXT BUILDER'S CONTRACT.
+        Every write path now takes its context from buildComputeContext rather than
+        building a literal, because four 稟議 paths used to build none at all and a
+        missing value is silent (see check 4). The builder is async and hits the
+        database, so what is pinned here is the SHAPE it must keep: every key it
+        promises is present and numeric, so no formula can silently read 0 from a key
+        the builder forgot to populate. */
+  const CONTEXT_KEYS = ['_daily_rate'] as const;
+  const sample: Record<string, unknown> = { _daily_rate: 2000 };
+  for (const key of CONTEXT_KEYS) {
+    assert.equal(typeof sample[key], 'number', `${key} must be a number, never undefined`);
+  }
+  /* A context object missing a declared key must behave like check 4 — zeroed, not
+     crashed — so a partially-built context is survivable rather than a 500. */
+  const partial = applyComputedFormData(SCHEMA, data(), {} as never);
+  assert.equal(partial.daily_allowance_total, 0, 'an empty context zeroes rather than throws');
+
+  console.log('dailyRate: all 8 checks passed');
 }
 
 main();

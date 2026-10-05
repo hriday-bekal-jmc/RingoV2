@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch, type Control, type UseFormSetValue } from 'react-hook-form';
+import apiClient from '../../services/apiClient';
 import FormTitleHeader from './FormTitleHeader';
 import StandardInput from './StandardInput';
 import { useLang } from '../../context/LanguageContext';
@@ -26,6 +27,10 @@ interface FormField {
   pay_period_field?: string;
   /** date field: name of a sibling date to seed this field from (休暇申請's 終了日 ← 開始日). */
   default_from?: string;
+  /** date field: siblings to fill with the working-day counts of this date's 月度
+   *  (通勤変更届's 所定労働日数 / 変更前の日数). Needs the 会社休日 calendar, which
+   *  only the server has, so this is fetched rather than computed here. */
+  workdays_targets?: { scheduled?: string; before?: string };
   computed?: boolean;
   placeholder?: string;
   helper_text?: string;
@@ -293,6 +298,37 @@ export default function DynamicForm({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(watchedSeedSources), seedPairs.length]);
+
+  /* 所定労働日数 / 変更前の日数 — a live preview of what the server will compute.
+     They became `computed` in migration 117 and are DIVISORS in 支給額, so leaving
+     them at 0 while the applicant fills the form in would look broken. The server
+     recomputes both on submit from the same functions; this is a preview, not the
+     record. */
+  const workdaysField = useMemo(
+    () => allLeaves.find((f) => f.workdays_targets?.scheduled || f.workdays_targets?.before),
+    [allLeaves],
+  );
+  const watchedChangeDate = useWatch({
+    control, name: workdaysField ? workdaysField.name : '__noop_workdays__',
+  });
+  useEffect(() => {
+    const targets = workdaysField?.workdays_targets;
+    if (!targets) return;
+    const date = String(watchedChangeDate ?? '');
+    if (!date) return;
+    let cancelled = false;
+    apiClient.get(`/commute/workdays?date=${encodeURIComponent(date)}`)
+      .then((r: { data: { scheduled_work_days: number; days_before_change: number } }) => {
+        if (cancelled) return;
+        if (targets.scheduled) setValue(targets.scheduled as never, r.data.scheduled_work_days as never, { shouldDirty: false });
+        if (targets.before)    setValue(targets.before as never,    r.data.days_before_change as never,  { shouldDirty: false });
+      })
+      /* A failed preview leaves the last values alone rather than zeroing them —
+         the server's own calculation on submit is what counts. */
+      .catch(() => {});
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchedChangeDate, workdaysField?.name]);
 
   /* The field the admin marked as this phase's headline amount. One per schema by
      construction (the builder makes it single-select), so the last one wins if a

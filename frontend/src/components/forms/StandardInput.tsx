@@ -14,6 +14,7 @@ import TimePicker from './TimePicker';
 import CustomSelect from './CustomSelect';
 import AiFileReaderInput from './AiFileReaderInput';
 import { duplicateRowAt } from './repeatRows';
+import DistanceLookupInput from './DistanceLookupInput';
 import UserPickerInput from './UserPickerInput';
 import TripToggle from './TripToggle';
 import FileThumb from '../common/FileThumb';
@@ -79,6 +80,10 @@ interface FormField {
   date_diff_from?: string;
   /** date_diff: sibling select naming which end(s) are half days. See formValidation.ts. */
   half_mode_field?: string;
+  /** distance_lookup: the sibling fields it reads from and the one it fills. */
+  source_address_field?: string;
+  source_mode_field?: string;
+  target_distance_field?: string;
   date_diff_to?:   string;
   extract_fields?:      Array<{ target: string; hint: string }>;
   file_category?:       string;
@@ -766,6 +771,17 @@ export default function StandardInput({
             disabled={false}
           />
         </>
+      )}
+
+      {/* 通勤距離の取得. Renders a note instead of a button when the Maps key is
+          unset — the distance field beside it stays hand-typeable either way. */}
+      {field.type === 'distance_lookup' && setValue && (
+        <DistanceLookupInput
+          field={field}
+          setValue={setValue}
+          address={field.source_address_field && watch ? String(watch(field.source_address_field) ?? '') : ''}
+          mode={field.source_mode_field && watch ? String(watch(field.source_mode_field) ?? '') : ''}
+        />
       )}
 
       {field.type === 'user_picker' && setValue && (

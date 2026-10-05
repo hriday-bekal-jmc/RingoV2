@@ -12,6 +12,7 @@ import slotsRouter from './admin/slotsRouter';
 import patternsRouter from './admin/patternsRouter';
 import templatesRouter from './admin/templatesRouter';
 import auditRouter from './admin/auditRouter';
+import commuteRouter from './admin/commuteRouter';
 
 const router = Router();
 
@@ -23,6 +24,7 @@ router.use(mutationLimiter);
 router.use('/', usersRouter);
 router.use('/', departmentsRouter);
 router.use('/', rolesRouter);
+router.use('/', commuteRouter);
 router.use('/', legacyRoutesRouter);
 router.use('/', applicationsRouter);
 router.use('/', permissionsRouter);

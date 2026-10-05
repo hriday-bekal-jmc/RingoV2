@@ -17,6 +17,8 @@ import { ALL_NAV_ROUTES, navRouteLabel, orderNavPages } from '../../config/navPa
 import InlineConfirm from '../common/InlineConfirm';
 import RingoLoader from '../common/RingoLoader';
 import CustomSelect from '../forms/CustomSelect';
+import WorkLocationsPanel from './WorkLocationsPanel';
+import { useWorkLocations } from '../../hooks/useWorkLocations';
 import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LanguageContext';
 import UserAvatar from '../common/UserAvatar';
@@ -454,6 +456,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const slotsDirty = slotPayload !== null;
   const { t, lang } = useLang();
+  const { data: modalLocations = [] } = useWorkLocations();
   /* Role is still selectable, but it is now only a LABEL: it no longer decides pay
      (日当 is per user) and, once migration 104 lands, no longer decides permissions
      either. It is kept because approval conditions match on it — migration 101's
@@ -532,6 +535,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
     daily_allowance_rate: user?.daily_allowance_rate ?? 2000,
     is_admin:          user?.is_admin ?? false,
     department_id:     user?.department_id ?? '',
+    work_location_id:  user?.work_location_id ?? '',
     is_active:         user?.is_active ?? true,
     gchat_webhook_url: user?.gchat_webhook_url ?? '',
     notify_email:      user?.notify_email      ?? true,
@@ -603,6 +607,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
     const payload: Record<string, any> = {
       ...form,
       department_id: form.department_id || null,
+      work_location_id: form.work_location_id || null,
       /* '' would fail users_role_fkey. An untouched picker means "the default", which
          is the lowest-ranked role, not an empty string. */
       role: form.role || defaultRole,
@@ -696,6 +701,23 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
               value={form.department_id}
               onChange={(v) => set('department_id', v)}
             />
+          </div>
+          <div>
+            {/* 勤務地 drives the 通勤手当 cap and the distance bands. Unset means a
+                cap of 0 rather than "no limit" — see commuteRates.ts — so the helper
+                line says so instead of letting it look merely optional. */}
+            <label className="label">{lang === 'en' ? 'Work location' : '勤務地'}</label>
+            <CustomSelect
+              options={[
+                { value: '', label: t('admin_unset') },
+                ...modalLocations.map((l) => ({ value: l.id, label: l.name })),
+              ]}
+              value={form.work_location_id ?? ''}
+              onChange={(v) => set('work_location_id', v)}
+            />
+            <p className="text-[10px] text-warmgray-400 mt-1">
+              未設定の場合、通勤手当は0円として計算されます
+            </p>
           </div>
           <div>
             <label className="label">{t('admin_field_role')}</label>
@@ -1031,6 +1053,9 @@ export default function UsersTab({ showToast }: {
   const [replaceToId, setReplaceToId] = useState<string>('__null__');
   const [replacing, setReplacing] = useState(false);
   const [showDeptPanel, setShowDeptPanel] = useState(false);
+  const [locationFilter, setLocationFilter] = useState('');
+  const { data: workLocations = [] } = useWorkLocations();
+  const [showLocationPanel, setShowLocationPanel] = useState(false);
   const [showRolePanel, setShowRolePanel] = useState(false);
 
   // Admin reference data — changes rarely (few times/month). Cache aggressively.
@@ -1161,6 +1186,7 @@ export default function UsersTab({ showToast }: {
         !u.role.includes(search.toUpperCase()) &&
         !(u.is_admin && 'ADMIN'.includes(search.toUpperCase()))) return false;
     if (deptFilter && u.department_id !== deptFilter) return false;
+    if (locationFilter && u.work_location_id !== locationFilter) return false;
     if (roleFilter && u.role !== roleFilter) return false;
     if (activeFilter === 'active' && !u.is_active) return false;
     if (activeFilter === 'inactive' && u.is_active) return false;
@@ -1190,6 +1216,10 @@ export default function UsersTab({ showToast }: {
           isSaving={updateUser.isPending}
           showToast={showToast}
         />
+      )}
+
+      {showLocationPanel && (
+        <WorkLocationsPanel showToast={showToast} onClose={() => setShowLocationPanel(false)} />
       )}
 
       {showDeptPanel && (
@@ -1235,6 +1265,31 @@ export default function UsersTab({ showToast }: {
               <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M10.343 3.94c.09-.542.56-.94 1.11-.94h1.093c.55 0 1.02.398 1.11.94l.149.894c.07.424.384.764.78.93.398.164.855.142 1.205-.108l.737-.527a1.125 1.125 0 011.45.12l.773.774c.39.389.44 1.002.12 1.45l-.527.737c-.25.35-.272.806-.107 1.204.165.397.505.71.93.78l.893.15c.543.09.94.56.94 1.109v1.094c0 .55-.397 1.02-.94 1.11l-.893.149c-.425.07-.765.383-.93.78-.165.398-.143.854.107 1.204l.527.738c.32.447.269 1.06-.12 1.45l-.774.773a1.125 1.125 0 01-1.449.12l-.738-.526c-.35-.25-.806-.272-1.203-.107-.397.165-.71.505-.781.929l-.149.894c-.09.542-.56.94-1.11.94h-1.094c-.55 0-1.019-.398-1.11-.94l-.148-.894c-.071-.424-.384-.764-.781-.93-.398-.164-.854-.142-1.204.108l-.738.527c-.447.32-1.06.269-1.45-.12l-.773-.774a1.125 1.125 0 01-.12-1.45l.527-.737c.25-.35.272-.806.107-1.203-.165-.397-.505-.71-.929-.78l-.894-.15c-.542-.09-.94-.56-.94-1.109v-1.094c0-.55.398-1.02.94-1.11l.894-.149c.424-.07.764-.383.93-.78.165-.398.143-.854-.107-1.204l-.527-.738a1.125 1.125 0 01.12-1.45l.773-.773a1.125 1.125 0 011.45-.12l.737.527c.35.25.807.272 1.204.107.397-.165.71-.505.78-.929l.15-.894z" />
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+            </button>
+          </div>
+          {/* 勤務地 — same filter + gear pairing as 部署 above. The gear opens the
+              SAME WorkLocationsPanel the 通勤 tab embeds, so a place added here is
+              immediately complete rather than a half-made row to finish elsewhere. */}
+          <div className="flex items-center gap-1 w-full sm:w-auto">
+            <CustomSelect
+              className="w-full sm:w-40"
+              options={[
+                { value: '', label: '勤務地すべて' },
+                ...workLocations.map((l) => ({ value: l.id, label: l.name })),
+              ]}
+              value={locationFilter}
+              onChange={setLocationFilter}
+            />
+            <button
+              type="button"
+              onClick={() => setShowLocationPanel(true)}
+              title="勤務地を管理"
+              className="shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-warmgray-400 hover:text-ringo-600 hover:bg-white/60 transition-colors"
+            >
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z" />
               </svg>
             </button>
           </div>

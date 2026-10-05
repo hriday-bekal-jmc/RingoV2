@@ -42,6 +42,11 @@ const schema = z.object({
   // Workspace domain enforcement — only these domains may complete OAuth
   GOOGLE_WORKSPACE_DOMAIN: z.string().optional(),
 
+  // ── Google Maps (通勤距離の自動計算) ──
+  // Optional. Without it the distance lookup is OFF: the form says so and the
+  // applicant types the distance by hand, which is always allowed anyway.
+  GOOGLE_MAPS_API_KEY: z.string().optional(),
+
   // ── Google Drive (service account) ──
   // Prefer GDRIVE_SERVICE_ACCOUNT_JSON (inline JSON string) over key file path.
   // Either one activates Drive integration.

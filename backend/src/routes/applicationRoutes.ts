@@ -14,6 +14,7 @@ import { getJsonCache, setJsonCache, invalidateCachePattern } from '../services/
 import { notifyApplicationEvent }   from '../services/notificationService';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../services/pagination';
 import { extractRowPreview } from '../services/rowPreview';
+import { buildComputeContext } from '../services/computeContext';
 import { ensureApplicationNumber, nextApplicationNumber } from '../services/applicationNumber';
 import { validateBody } from '../middlewares/validate';
 
@@ -114,27 +115,10 @@ function stageFilterFor(routeStage: ApprovalStage, patternId: number): SlotType[
 //   5. Last `computed: true` number field (any)
 //   6. First plain number field
 //   7. 0 (no numeric fields found)
-/**
- * The applicant's own 日当, for `_daily_rate` in settlement formulas
- * (e.g. BUSINESS_TRIP's daily_allowance_total = daily_allowance_days_total*_daily_rate).
- *
- * EVERY settlement recompute must pass this. applyComputedFormData OVERWRITES computed
- * fields, so a call that omits it does not merely skip the 日当 — it rewrites
- * daily_allowance_total to 0, and every total that references it (settlement_total is
- * the amount_field, i.e. what accounting pays) collapses with it. That was the case on
- * 精算の再提出 after a 差し戻し: the first submission was correct and the resubmission
- * silently zeroed the whole settlement.
- *
- * Migration 103 made the column NOT NULL DEFAULT 2000, so a missing row means the user
- * is gone, not that a default is needed.
- */
-export async function applicantDailyRate(client: pg.PoolClient, applicantId: string): Promise<number> {
-  const r = await client.query(
-    `SELECT daily_allowance_rate::int AS daily_rate FROM users WHERE id = $1`,
-    [applicantId],
-  );
-  return (r.rows[0]?.daily_rate as number | undefined) ?? 0;
-}
+/* applicantDailyRate used to live here and each route built its own
+   `{ _daily_rate }` literal — which is why four 稟議 paths had none at all.
+   It is now one branch of services/computeContext.ts; see that file's header
+   for why a missing context value is silent rather than loud. */
 
 interface AmountField {
   name: string; type: string;
@@ -299,7 +283,8 @@ router.post('/draft', validateBody(createApplicationSchema), async (req: Request
         [template_id],
       );
       const versionId = verRes.rows[0]?.id ?? null;
-      const normalizedFormData = applyComputedFormData(verRes.rows[0]?.schema_definition, form_data);
+      const draftCtx = await buildComputeContext(client, applicant_id, form_data);
+      const normalizedFormData = applyComputedFormData(verRes.rows[0]?.schema_definition, form_data, draftCtx);
       const appRes = await client.query(
         `INSERT INTO applications (applicant_id, template_id, template_version_id, form_data, status)
          VALUES ($1, $2, $3, $4::jsonb, 'DRAFT')
@@ -343,7 +328,8 @@ router.patch('/:id', validateBody(saveApplicationSchema), async (req: Request, r
          WHERE a.id = $1 AND a.applicant_id = $2 AND a.status IN ('DRAFT', 'RETURNED')`,
         [req.params.id, applicant_id],
       );
-      const normalizedFormData = applyComputedFormData(schemaRes.rows[0]?.schema_definition, form_data);
+      const patchCtx = await buildComputeContext(client, applicant_id, form_data);
+      const normalizedFormData = applyComputedFormData(schemaRes.rows[0]?.schema_definition, form_data, patchCtx);
       const appRes = await client.query(
         `UPDATE applications
          SET form_data = $1::jsonb, updated_at = CURRENT_TIMESTAMP
@@ -411,8 +397,11 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
          WHERE a.id = $1`,
         [req.params.id],
       );
+      const resubmitFormCtx = form_data
+        ? await buildComputeContext(client, applicant_id, form_data)
+        : undefined;
       const normalizedFormData = form_data
-        ? applyComputedFormData(schemaRes.rows[0]?.schema_definition, form_data)
+        ? applyComputedFormData(schemaRes.rows[0]?.schema_definition, form_data, resubmitFormCtx)
         : undefined;
       if (normalizedFormData && schemaRes.rows[0]?.schema_definition) {
         const errors = validateFormData(schemaRes.rows[0].schema_definition, normalizedFormData);
@@ -708,11 +697,12 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
          settlement money: every role had a rate, so the COALESCE never fell through.
          A personal 日当 changed what the screen showed while the amount actually paid
          stayed on the role's rate. */
-      const dailyRate = await applicantDailyRate(client, applicant_id);
-      /* The rate goes in the CONTEXT argument, never in the payload: a client-supplied
-         `_daily_rate` cannot outrank it whatever the object literal looks like. */
+      /* Server values go in the CONTEXT argument, never in the payload: a
+         client-supplied `_daily_rate` cannot outrank them whatever the object
+         literal looks like. */
+      const settleCtx = await buildComputeContext(client, applicant_id, settlement_data);
       const normalizedSettlementData = applyComputedFormData(
-        settlementSchema, settlement_data, { _daily_rate: dailyRate });
+        settlementSchema, settlement_data, settleCtx);
       if (settlementSchema) {
         const errors = validateFormData(settlementSchema, normalizedSettlementData);
         if (errors.length > 0) {
@@ -760,7 +750,7 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
            settlement_data    = EXCLUDED.settlement_data,
            daily_rate_applied = EXCLUDED.daily_rate_applied,
            updated_at         = CURRENT_TIMESTAMP`,
-        [req.params.id, expectedAmount, actualAmount, JSON.stringify(normalizedSettlementData), dailyRate],
+        [req.params.id, expectedAmount, actualAmount, JSON.stringify(normalizedSettlementData), settleCtx._daily_rate],
       );
 
       // Clear any stale settlement steps (idempotent — safe to resubmit settlement)
@@ -895,9 +885,9 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
         [template_id, template_version_id],
       );
       const settlementSchema = schemaRes.rows[0]?.settlement_schema;
-      const settlementRate = await applicantDailyRate(client, applicant_id);
+      const resubmitCtx = await buildComputeContext(client, applicant_id, settlement_data);
       const normalizedSettlementData = applyComputedFormData(
-        settlementSchema, settlement_data, { _daily_rate: settlementRate },
+        settlementSchema, settlement_data, resubmitCtx,
       );
       // Skip schema validation only for custom-renderer forms (transportation etc.).
       // Admin-built pattern_id=2 forms ARE validated against schema.
@@ -976,7 +966,7 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
            SET actual_amount = $2, settlement_data = $3::jsonb, daily_rate_applied = $4,
                updated_at = CURRENT_TIMESTAMP
            WHERE application_id = $1`,
-          [req.params.id, actualAmount, JSON.stringify(normalizedSettlementData), settlementRate],
+          [req.params.id, actualAmount, JSON.stringify(normalizedSettlementData), resubmitCtx._daily_rate],
         );
       }
 
@@ -1081,7 +1071,8 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
       );
       const versionId = verRes.rows[0]?.id ?? null;
       const versionSchema = verRes.rows[0]?.schema_definition;
-      const normalizedFormData = applyComputedFormData(versionSchema, form_data);
+      const submitCtx = await buildComputeContext(client, applicant_id, form_data);
+      const normalizedFormData = applyComputedFormData(versionSchema, form_data, submitCtx);
 
       // Server-side schema validation — honours conditional_on (hidden fields exempt)
       // Skip for custom-renderer forms (transportation etc.) whose data shape doesn't

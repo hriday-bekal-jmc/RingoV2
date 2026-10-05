@@ -4,6 +4,7 @@ import Layout from '../components/common/Layout';
 import Toast, { useToast } from '../components/common/Toast';
 import { useLang } from '../context/LanguageContext';
 import FormsTab                    from '../components/admin/FormsTab';
+import CommuteTab from '../components/admin/CommuteTab';
 import NotificationTemplatesTab   from '../components/admin/NotificationTemplatesTab';
 import PatternsTab                from '../components/admin/PatternsTab';
 import UsersTab                   from '../components/admin/UsersTab';
@@ -16,9 +17,9 @@ import AuditLogsTab               from '../components/admin/AuditLogsTab';
    editing rates per ROLE would edit a value nothing reads any more. */
 /* 権限 tab removed with ロールの廃止: it edited role_permissions, which no longer
    grants anything. Permissions and page access are per user, in ユーザー設定. */
-type Tab = 'users' | 'patterns' | 'applications' | 'forms' | 'notifications' | 'audit';
+type Tab = 'users' | 'patterns' | 'applications' | 'forms' | 'commute' | 'notifications' | 'audit';
 
-const VALID_TABS: Tab[] = ['users', 'patterns', 'applications', 'forms', 'notifications', 'audit'];
+const VALID_TABS: Tab[] = ['users', 'patterns', 'applications', 'forms', 'commute', 'notifications', 'audit'];
 
 export default function Admin() {
   const [searchParams] = useSearchParams();
@@ -41,6 +42,7 @@ export default function Admin() {
     { key: 'patterns',     label: 'パターン設定',             icon: '🔀' },
     { key: 'applications', label: t('admin_apps_tab'),    icon: '📋' },
     { key: 'forms',        label: t('admin_forms_tab'),   icon: '📝' },
+    { key: 'commute',      label: lang === 'ja' ? '通勤・勤務地' : 'Commute', icon: '🚃' },
     { key: 'notifications', label: lang === 'ja' ? '通知テンプレート' : 'Notifications', icon: '🔔' },
     { key: 'audit',        label: lang === 'ja' ? '監査ログ' : 'Audit Log', icon: '🧾' },
   ];
@@ -75,6 +77,7 @@ export default function Admin() {
           {tab === 'users'        && <UsersTab showToast={showToast} />}
           {tab === 'applications' && <ApplicationsTab showToast={showToast} />}
           {tab === 'forms'        && <FormsTab showToast={showToast} />}
+          {tab === 'commute'      && <CommuteTab showToast={showToast} />}
           {tab === 'notifications' && <NotificationTemplatesTab showToast={showToast} />}
           {tab === 'audit'         && <AuditLogsTab showToast={showToast} />}
         </div>

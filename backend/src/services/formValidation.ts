@@ -165,6 +165,17 @@ export function validateFormData(schema: FormSchema, data: Record<string, unknow
 export interface ComputeContext {
   /** The applicant's 日当 (yen/day), read from users.daily_allowance_rate. */
   _daily_rate?: number;
+  /** 支給上限額 (yen/month) for the applicant's 勤務地. 0 when unassigned —
+   *  deliberately not "unlimited"; see services/commuteRates.ts. */
+  _commute_cap?: number;
+  /** 距離別通勤手当 (yen/month), resolved from the distance ON THE FORM. The band
+   *  table cannot be a formula — no comparisons in the expression language. */
+  _commute_allowance?: number;
+  /** 所定労働日数 — working days in the 月度 of 変更日, counted against 会社休日.
+   *  Needs a calendar and a loop; neither exists in the expression language. */
+  _scheduled_work_days?: number;
+  /** 変更前の日数 — working days before 変更日 within the same 月度. */
+  _days_before_change?: number;
 }
 
 export function applyComputedFormData(

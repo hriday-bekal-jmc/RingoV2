@@ -31,3 +31,14 @@ export const mutationLimiter = rateLimit({
   legacyHeaders:   false,
   message: { error: 'リクエストが多すぎます。少し待ってから再度お試しください。' },
 });
+
+// 通勤距離の自動計算 — every call costs money at Google, so this is tighter than the
+// other limiters. A user needs one lookup per application; 20/min leaves room for
+// retyping an address without leaving a loop able to run up a bill.
+export const distanceLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit:    20,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: '距離の取得が多すぎます。1分後に再度お試しください。' },
+});
