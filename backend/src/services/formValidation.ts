@@ -4,6 +4,7 @@
 import RE2 from 're2';
 import { evalFormula, formulaDeps } from './formulaEval';
 import { payPeriodLabel } from './payPeriod';
+import { countDays, EMPTY_CALENDAR, type Calendar, type DayExclusion } from './workingDays';
 //
 // Honours:
 //   - required (skipped when field is hidden via conditional_on)
@@ -39,6 +40,17 @@ export interface FormField {
   /** date_diff field: sibling select naming WHICH end(s) are half days.
    *  Values: `start` | `end` | `both`; anything else (incl. `full`) = whole days. */
   half_mode_field?: string;
+  /** date_diff field: which kinds of day do NOT count.
+   *
+   *  Absent or empty = 暦日, every day counts — what every schema without this prop
+   *  already does, which is why the default is "no exclusions" rather than a mode
+   *  name. `['WEEKEND','PUBLIC','COMPANY']` = 所定労働日数. Any subset is legal:
+   *  出張 counts weekends, 休暇 does not, and a form that counts 祝日 but not 会社休日
+   *  is a third combination rather than a third enum value.
+   *
+   *  See services/workingDays.ts. 土日出勤 is not listed — it is an override that
+   *  re-adds a weekend day, not a kind to exclude. */
+  date_diff_excludes?: DayExclusion[];
   fields?: FormField[];
   min_rows?: number;
   max_rows?: number;
@@ -176,6 +188,15 @@ export interface ComputeContext {
   _scheduled_work_days?: number;
   /** 変更前の日数 — working days before 変更日 within the same 月度. */
   _days_before_change?: number;
+  /** 会社休日カレンダー for the span the submitted dates cover.
+   *
+   *  NOT a formula variable and NOT merged into form_data — it is stripped below
+   *  before the spread, because it is a pair of collections, not a number, and
+   *  storing it would write the whole holiday table into every application row.
+   *  It exists here because `date_diff_excludes` needs a calendar and
+   *  applyComputedFormData is synchronous with no database handle; the context is
+   *  already the one channel that carries server-resolved values to it. */
+  _calendar?: Calendar;
 }
 
 export function applyComputedFormData(
@@ -183,7 +204,11 @@ export function applyComputedFormData(
   data:    Record<string, unknown>,
   context: ComputeContext = {},
 ): Record<string, unknown> {
-  const ctx = context as Record<string, unknown>;
+  /* The calendar is consumed here, never stored. Everything else in the context is
+     a number a formula may read, and goes on to overwrite any client-supplied key
+     of the same name. */
+  const { _calendar: calendar = EMPTY_CALENDAR, ...numericContext } = context;
+  const ctx = numericContext as Record<string, unknown>;
   if (!schema?.fields) return { ...data, ...ctx };
 
   // Flatten visual field_groups so computed/sum/formula/whitelist see children flat.
@@ -262,7 +287,18 @@ export function applyComputedFormData(
       const from = String(next[field.date_diff_from] ?? '');
       const to   = String(next[field.date_diff_to]   ?? '');
       if (from && to) {
-        let diff = Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
+        /* 暦日 is the default and stays pure arithmetic — no calendar is consulted
+           for a form that does not ask for one, so the four templates that predate
+           this prop compute byte-identically and need no migration.
+
+           With exclusions, countDays walks the span against the calendar. A span
+           with no calendar loaded (a path that somehow passed no context) falls
+           back to EMPTY_CALENDAR: weekends still drop out, 祝日 do not. That is an
+           overcount, which someone reports — a silent 0 is not. */
+        const excludes = field.date_diff_excludes;
+        let diff = excludes?.length
+          ? countDays(from, to, calendar, excludes)
+          : Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
         /* Opt-in half days (休暇申請's 取得単位). The named select says WHICH end is the
            half, not merely that one is — an approver reading 「午前休 / 2.5日」 on a
            three-day request could not tell which day was short. Each half end costs 0.5,

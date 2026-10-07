@@ -20,6 +20,10 @@ import TripToggle from './TripToggle';
 import FileThumb from '../common/FileThumb';
 import { TRANSPORT_MODE_OPTIONS } from './TransportationForm';
 import { evalFormula, formulaDeps } from '../../utils/formulaEval';
+import {
+  countDays, toCalendar, EMPTY_CALENDAR, type DayExclusion,
+} from '../../utils/workingDays';
+import { useQuery } from '@tanstack/react-query';
 import { fieldColSpanClass } from './fieldLayout';
 import { conditionMet } from './fieldVisibility';
 
@@ -80,6 +84,9 @@ interface FormField {
   date_diff_from?: string;
   /** date_diff: sibling select naming which end(s) are half days. See formValidation.ts. */
   half_mode_field?: string;
+  /** date_diff: which kinds of day do NOT count. Absent/empty = 暦日 (every day).
+   *  See utils/workingDays.ts; the server recomputes this on write. */
+  date_diff_excludes?: DayExclusion[];
   /** distance_lookup: the sibling fields it reads from and the one it fills. */
   source_address_field?: string;
   source_mode_field?: string;
@@ -842,13 +849,56 @@ function ComputedNumberDisplay({
   const valMap: Record<string, unknown> = {};
   watchNames.forEach((nm, i) => { valMap[nm] = watchedArr[i]; });
 
+  /* 暦日 (no exclusions) is pure arithmetic and fetches nothing — the four
+     templates that predate this prop make no request at all. Only a field that
+     actually excludes something needs to know which days are holidays. */
+  const excludes = field.date_diff_excludes;
+  const rawFrom = field.date_diff_from ? valMap[field.date_diff_from] : undefined;
+  const rawTo   = field.date_diff_to   ? valMap[field.date_diff_to]   : undefined;
+  const span = (excludes?.length
+    && typeof rawFrom === 'string' && typeof rawTo === 'string'
+    && rawFrom && rawTo && rawTo >= rawFrom)
+    ? { from: rawFrom, to: rawTo }
+    : null;
+
+  /* Widened to whole months so nudging an end date by a day reuses the cached
+     answer instead of asking again. The extra rows are free — countDays only looks
+     up the dates it walks.
+
+     The far end is the 1st of the FOLLOWING month, not "the 31st" — `2026-02-31`
+     satisfies the endpoint's YYYY-MM-DD check and then makes Postgres throw on the
+     ::date cast. One extra day costs nothing and cannot be an invalid date. */
+  const range = span
+    ? {
+      from: `${span.from.slice(0, 7)}-01`,
+      to: new Date(Date.UTC(
+        Number(span.to.slice(0, 4)), Number(span.to.slice(5, 7)), 1,
+      )).toISOString().slice(0, 10),
+    }
+    : null;
+
+  const { data: calRaw } = useQuery({
+    queryKey: ['commute', 'calendar', range?.from, range?.to],
+    queryFn:  async () =>
+      (await apiClient.get(`/commute/calendar?from=${range!.from}&to=${range!.to}`)).data,
+    enabled:  !!range,
+    staleTime: 5 * 60 * 1000,
+  });
+  const calendar = useMemo(() => toCalendar(calRaw), [calRaw]);
+
   // Compute the value DURING render so the display is always fresh (no 1-frame lag).
   const computeValue = (): number => {
     if (field.date_diff_from && field.date_diff_to) {
       const from = valMap[field.date_diff_from];
       const to   = valMap[field.date_diff_to];
       if (typeof from === 'string' && typeof to === 'string' && from && to) {
-        let diff = Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
+        /* Mirrors the server (formValidation.ts applyComputedFormData). While the
+           calendar is still loading this counts against an empty one — weekends
+           drop, holidays do not — so the number lands slightly high for a moment
+           rather than flashing 0. The server recomputes on submit either way. */
+        let diff = excludes?.length
+          ? countDays(from, to, calRaw ? calendar : EMPTY_CALENDAR, excludes)
+          : Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1);
         /* Mirrors the server (formValidation.ts applyComputedFormData) — the server value
            is the authoritative one; this exists so the number moves as the user types.
            A one-day span names the same date either way, so any half mode gives 0.5. */

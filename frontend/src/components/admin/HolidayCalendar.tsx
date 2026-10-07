@@ -14,6 +14,7 @@
  */
 import { useMemo } from 'react';
 import { useLang } from '../../context/LanguageContext';
+import { countsAsDay, toCalendar, WORKING_DAYS } from '../../utils/workingDays';
 
 interface Holiday { holiday_date: string; label: string; kind: 'PUBLIC' | 'COMPANY' | 'WORKDAY' }
 
@@ -57,17 +58,19 @@ export default function HolidayCalendar({ holidays, onPick, selected, year, mont
   ];
 
   /* The same rule the server counts by, so this number is the one that ends up in
-     所定労働日数 for a 月度 wholly inside this month. */
-  /* Same precedence the server counts by (services/workingDays.ts): an explicit
-     土日出勤 is worked, an explicit 祝日/会社休日 is not, otherwise Mon-Fri. */
-  const workingDays = cells.filter((d) => {
-    if (d === null) return false;
-    const row = byDate.get(ymd(year, month, d));
-    if (row?.kind === 'WORKDAY') return true;
-    if (row) return false;
-    const dow = new Date(Date.UTC(year, month, d)).getUTCDay();
-    return dow !== 0 && dow !== 6;
-  }).length;
+     所定労働日数 for a 月度 wholly inside this month. This used to re-implement the
+     precedence inline; it now shares utils/workingDays.ts with the form preview, so
+     "which days count" is written down once per side rather than three times. */
+  const calendar = useMemo(() => toCalendar({
+    holidays: holidays
+      .filter((h) => h.kind !== 'WORKDAY')
+      .map((h) => [h.holiday_date, h.kind as 'PUBLIC' | 'COMPANY']),
+    workdays: holidays.filter((h) => h.kind === 'WORKDAY').map((h) => h.holiday_date),
+  }), [holidays]);
+
+  const workingDays = cells.filter(
+    (d) => d !== null && countsAsDay(ymd(year, month, d), calendar, WORKING_DAYS),
+  ).length;
 
   const onToday = year === today.getFullYear() && month === today.getMonth();
 

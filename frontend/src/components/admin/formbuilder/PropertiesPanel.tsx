@@ -10,6 +10,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useLang } from '../../../context/LanguageContext';
+import type { DayExclusion } from '../../../utils/workingDays';
 import { OptionsEditor } from '../FormsTab';
 import { catalogFor, fieldGlyph, FIELD_CATALOG } from './fieldCatalog';
 import { DEFAULT_REPEAT_MAX_ROWS, defaultKeepOnCopy, type FormField } from './types';
@@ -1014,17 +1015,82 @@ export default function PropertiesPanel({
                 })()}
                 {field.computed && (() => {
                   const dateFields = siblingFields.filter((f) => f.type === 'date');
+                  /* The counting basis is a SET of what does not count, not a mode.
+                     暦日 / 平日 / 所定労働日 are the three anyone asks for by name, so
+                     they are preset buttons — but the checkboxes stay reachable
+                     underneath, because 「祝日は除くが会社休日は数える」 is a real
+                     combination and a mode list would have no rung for it. */
+                  const ex = field.date_diff_excludes ?? [];
+                  const hasDiff = !!(field.date_diff_from && field.date_diff_to);
+                  const setEx = (next: DayExclusion[]) =>
+                    onUpdate({ date_diff_excludes: next.length ? next : undefined });
+                  const toggle = (k: DayExclusion) =>
+                    setEx(ex.includes(k) ? ex.filter((x) => x !== k) : [...ex, k]);
+                  const same = (a: DayExclusion[]) =>
+                    a.length === ex.length && a.every((k) => ex.includes(k));
+
+                  const PRESETS: { label: string; label_en: string; value: DayExclusion[] }[] = [
+                    { label: '暦日', label_en: 'Calendar', value: [] },
+                    { label: '平日', label_en: 'Weekdays', value: ['WEEKEND'] },
+                    { label: '所定労働日', label_en: 'Working', value: ['WEEKEND', 'PUBLIC', 'COMPANY'] },
+                  ];
+                  const KINDS: { k: DayExclusion; label: string; label_en: string }[] = [
+                    { k: 'WEEKEND', label: '土日を除く', label_en: 'Exclude weekends' },
+                    { k: 'PUBLIC', label: '祝日を除く', label_en: 'Exclude public holidays' },
+                    { k: 'COMPANY', label: '会社休日を除く', label_en: 'Exclude company holidays' },
+                  ];
+
                   return (
-                    <Field label={en ? 'Compute days between dates' : '日数を自動計算'}>
-                      <div className="grid grid-cols-2 gap-2">
-                        {(['date_diff_from', 'date_diff_to'] as const).map((prop) => (
-                          <select key={prop} value={(field[prop] as string | undefined) ?? ''} onChange={(e) => onUpdate({ [prop]: e.target.value || undefined })} className="select text-xs">
-                            <option value="">{prop === 'date_diff_from' ? (en ? 'start date' : '開始日') : (en ? 'end date' : '終了日')}</option>
-                            {dateFields.map((f) => <option key={f.name} value={f.name}>{f.label}</option>)}
-                          </select>
-                        ))}
-                      </div>
-                    </Field>
+                    <>
+                      <Field label={en ? 'Compute days between dates' : '日数を自動計算'}>
+                        <div className="grid grid-cols-2 gap-2">
+                          {(['date_diff_from', 'date_diff_to'] as const).map((prop) => (
+                            <select key={prop} value={(field[prop] as string | undefined) ?? ''} onChange={(e) => onUpdate({ [prop]: e.target.value || undefined })} className="select text-xs">
+                              <option value="">{prop === 'date_diff_from' ? (en ? 'start date' : '開始日') : (en ? 'end date' : '終了日')}</option>
+                              {dateFields.map((f) => <option key={f.name} value={f.name}>{f.label}</option>)}
+                            </select>
+                          ))}
+                        </div>
+                      </Field>
+
+                      {hasDiff && (
+                        <Field
+                          label={en ? 'Which days count' : '日数の数え方'}
+                          hint={en
+                            ? 'Excluded days come from the company holiday calendar. A weekend declared as a worked day still counts.'
+                            : '除外する日は「通勤・勤務地」タブの会社休日カレンダーから読みます。土日出勤と登録された土日は数えます。'}
+                        >
+                          <div className="flex gap-1.5 mb-2">
+                            {PRESETS.map((pre) => (
+                              <button
+                                key={pre.label}
+                                type="button"
+                                onClick={() => setEx(pre.value)}
+                                className={`flex-1 text-[11px] font-semibold px-2 py-1.5 rounded-lg transition-colors ${
+                                  same(pre.value)
+                                    ? 'bg-ringo-500 text-white'
+                                    : 'bg-surface-100 text-warmgray-500 hover:bg-surface-200'}`}
+                              >
+                                {en ? pre.label_en : pre.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="space-y-1">
+                            {KINDS.map(({ k, label, label_en }) => (
+                              <label key={k} className="flex items-center gap-2 text-xs text-warmgray-600 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={ex.includes(k)}
+                                  onChange={() => toggle(k)}
+                                  className="rounded border-warmgray-300 text-ringo-500 focus:ring-ringo-400"
+                                />
+                                {en ? label_en : label}
+                              </label>
+                            ))}
+                          </div>
+                        </Field>
+                      )}
+                    </>
                   );
                 })()}
                 {/* Add to total */}

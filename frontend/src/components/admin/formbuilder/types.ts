@@ -3,6 +3,8 @@
 // Single source of truth imported by BOTH the legacy FormsTab editor and the
 // new 3-panel FormBuilderV2. Keep this a leaf module (no imports from FormsTab
 // or builder components) so there is never a circular-import hazard.
+// utils/ is a leaf too, so importing the day-counting types from there is safe.
+import type { DayExclusion } from '../../../utils/workingDays';
 
 // ── Field option ──────────────────────────────────────────────────────────────
 export interface FieldOption {
@@ -62,6 +64,11 @@ export interface FormField {
   /** date_diff: sibling select naming which end(s) are half days (`start`|`end`|`both`),
    *  each half costing 0.5. Opt-in — only 休暇申請's 合計日数 sets it. */
   half_mode_field?: string;
+  /** date_diff: which kinds of day do NOT count. Absent or empty = 暦日 — every day,
+   *  which is what every schema without this prop already computes.
+   *  `['WEEKEND','PUBLIC','COMPANY']` = 所定労働日数. Any subset is legal: a form that
+   *  counts 祝日 but not 会社休日 is a combination, not a fourth mode. */
+  date_diff_excludes?: DayExclusion[];
   /** date field: sibling date to seed this field from when empty or earlier (終了日 ← 開始日). */
   default_from?: string;
   date_diff_to?:   string;

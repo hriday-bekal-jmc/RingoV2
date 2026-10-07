@@ -35,7 +35,9 @@ import type pg from 'pg';
 import type { ComputeContext } from './formValidation';
 import { parseDistanceKm, resolveCommuteRates } from './commuteRates';
 import { payPeriodRange } from './payPeriod';
-import { countWorkingDays, countWorkingDaysBefore, loadCalendar } from './workingDays';
+import {
+  countWorkingDays, countWorkingDaysBefore, loadCalendar, EMPTY_CALENDAR, type Calendar,
+} from './workingDays';
 
 /**
  * The applicant's own 日当 (yen/day).
@@ -68,11 +70,12 @@ export async function buildComputeContext(
      alternative, scanning the schema for a "distance" marker, would cost a schema
      walk on every write to buy a generality nothing has asked for. */
   const distanceKm = parseDistanceKm(data?.home_distance);
-  const [dailyRate, commute, workDays] = await Promise.all([
+  const [dailyRate, commute, calendar] = await Promise.all([
     applicantDailyRate(client, applicantId),
     resolveCommuteRates(client, applicantId, distanceKm),
-    resolveWorkDays(client, data?.change_date),
+    loadSpanCalendar(client, data),
   ]);
+  const workDays = resolveWorkDays(data?.change_date, calendar);
 
   return {
     _daily_rate:          dailyRate,
@@ -80,7 +83,51 @@ export async function buildComputeContext(
     _commute_allowance:   commute.allowance,
     _scheduled_work_days: workDays.scheduled,
     _days_before_change:  workDays.before,
+    _calendar:            calendar,
   };
+}
+
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * One calendar load covering everything this write could ask about.
+ *
+ * Two things need a calendar now: 通勤変更届's 月度 (前月21日〜当月20日 around 変更日)
+ * and any `date_diff_excludes` field, whose span is whatever dates are on the form.
+ * Loading them separately would mean two queries on every write to answer one
+ * question, so the range is the union and the result is shared.
+ *
+ * The scan is over TOP-LEVEL values only. A date_diff field and the two date fields
+ * it names are always flat — a repeat_group row cannot declare one, because the
+ * computed field resolves against its own siblings — so descending into rows would
+ * widen the range for dates no basis can ever count.
+ *
+ * No dates and no 変更日 means no query at all: an empty draft costs nothing.
+ */
+async function loadSpanCalendar(
+  client: pg.PoolClient, data: Record<string, unknown> | undefined,
+): Promise<Calendar> {
+  const dates: string[] = [];
+  for (const v of Object.values(data ?? {})) {
+    if (typeof v === 'string' && YMD.test(v)) dates.push(v);
+  }
+
+  /* 月度 boundaries reach outside the dates on the form — 変更日 of the 5th looks back
+     to the 21st of the previous month — so the pay period is folded in rather than
+     assumed to be inside the span. */
+  const range = payPeriodRange(data?.change_date);
+  if (range) dates.push(range.start, range.end);
+  if (dates.length === 0) return EMPTY_CALENDAR;
+
+  /* Lexicographic min/max is chronological for YYYY-MM-DD, which is the whole
+     reason the column is read with to_char in that format. */
+  let from = dates[0];
+  let to   = dates[0];
+  for (const d of dates) {
+    if (d < from) from = d;
+    if (d > to)   to   = d;
+  }
+  return loadCalendar(client, from, to);
 }
 
 /**
@@ -95,13 +142,12 @@ export async function buildComputeContext(
  * 支給額 formula divides by Math.max(scheduled, 1), so a zero cannot divide by zero
  * — it yields no payment, which is the right answer for a form with no date on it.
  */
-async function resolveWorkDays(
-  client: pg.PoolClient, changeDate: unknown,
-): Promise<{ scheduled: number; before: number }> {
+function resolveWorkDays(
+  changeDate: unknown, cal: Calendar,
+): { scheduled: number; before: number } {
   const range = payPeriodRange(changeDate);
   if (!range || typeof changeDate !== 'string') return { scheduled: 0, before: 0 };
 
-  const cal = await loadCalendar(client, range.start, range.end);
   return {
     scheduled: countWorkingDays(range.start, range.end, cal),
     before:    countWorkingDaysBefore(range.start, changeDate, cal),

@@ -12,15 +12,23 @@
  * holiday handling is the part worth pinning.
  */
 import assert from 'node:assert/strict';
-import { countWorkingDays, countWorkingDaysBefore, isWorkingDay } from './workingDays';
+import {
+  countDays, countWorkingDays, countWorkingDaysBefore, isWorkingDay,
+  EMPTY_CALENDAR, type Calendar,
+} from './workingDays';
 import { payPeriodRange } from './payPeriod';
 
 /** No calendar rows at all — weekends still apply. */
-const none = { holidays: new Set<string>(), workdays: new Set<string>() };
-/** Only 祝日 / 会社休日. */
-const off  = (...d: string[]) => ({ holidays: new Set(d), workdays: new Set<string>() });
+const none = EMPTY_CALENDAR;
+/** 会社休日 — the kind an admin adds by hand. */
+const off  = (...d: string[]): Calendar =>
+  ({ holidays: new Map(d.map((x) => [x, 'COMPANY' as const])), workdays: new Set<string>() });
+/** 祝日 — the seeded kind, separately excludable from 会社休日. */
+const pub  = (...d: string[]): Calendar =>
+  ({ holidays: new Map(d.map((x) => [x, 'PUBLIC' as const])), workdays: new Set<string>() });
 /** Only 土日出勤 overrides. */
-const on   = (...d: string[]) => ({ holidays: new Set<string>(), workdays: new Set(d) });
+const on   = (...d: string[]): Calendar =>
+  ({ holidays: new Map(), workdays: new Set(d) });
 
 function main(): void {
   /* ── Weekends ─────────────────────────────────────────────────────────────── */
@@ -116,10 +124,62 @@ function main(): void {
      cannot both claim it. If a caller builds a calendar that does, the override
      wins, which is the safer way round: it counts a day rather than losing one. */
   assert.equal(
-    isWorkingDay('2026-07-11', { holidays: new Set(['2026-07-11']), workdays: new Set(['2026-07-11']) }),
+    isWorkingDay('2026-07-11', {
+      holidays: new Map([['2026-07-11', 'COMPANY' as const]]),
+      workdays: new Set(['2026-07-11']),
+    }),
     true,
     'a contradictory calendar resolves to worked, not lost',
   );
+
+  /* ── The exclusion set ─────────────────────────────────────────────────── */
+  /* Mon 7/6 → Sun 7/12: 7 calendar days, 5 weekdays. 7/8 is a Wednesday, used as
+     the 祝日 / 会社休日 in these cases so the holiday and weekend rules cannot be
+     confused for one another. */
+  const WK = { from: '2026-07-06', to: '2026-07-12' };
+  const d = (cal: Calendar, ex: ('WEEKEND' | 'PUBLIC' | 'COMPANY')[]) =>
+    countDays(WK.from, WK.to, cal, ex);
+
+  /* THE DEFAULT. An empty set is 暦日 — this is what every schema without the prop
+     gets, and it must equal the plain (to - from) + 1 the old code did. */
+  assert.equal(d(none, []), 7, '暦日: every day counts');
+  assert.equal(d(pub('2026-07-08'), []), 7, '暦日 ignores the calendar entirely');
+
+  assert.equal(d(none, ['WEEKEND']), 5, '平日: Mon-Fri');
+  assert.equal(d(pub('2026-07-08'), ['WEEKEND']), 5,
+    '平日 counts 祝日 — PUBLIC is not excluded');
+
+  /* The two single-kind bases. These are the combinations a mode enum could not
+     express without growing a rung each. */
+  assert.equal(d(pub('2026-07-08'), ['WEEKEND', 'PUBLIC']), 4, '祝日 dropped');
+  assert.equal(d(pub('2026-07-08'), ['WEEKEND', 'COMPANY']), 5,
+    '会社休日 excluded, but 7/8 is a 祝日 — still counts');
+  assert.equal(d(off('2026-07-08'), ['WEEKEND', 'COMPANY']), 4, '会社休日 dropped');
+  assert.equal(d(off('2026-07-08'), ['WEEKEND', 'PUBLIC']), 5,
+    '祝日 excluded, but 7/8 is a 会社休日 — still counts');
+
+  /* All three = 所定労働日, and must agree with countWorkingDays. */
+  const all = ['WEEKEND', 'PUBLIC', 'COMPANY'] as const;
+  assert.equal(d(off('2026-07-08'), [...all]), 4);
+  assert.equal(d(off('2026-07-08'), [...all]),
+    countWorkingDays(WK.from, WK.to, off('2026-07-08')),
+    'countWorkingDays is the all-exclusions case, not a second rule');
+
+  /* A 土日出勤 re-adds its day — but only where weekends were dropped. On 暦日
+     the day was already counted and the override must not double it. */
+  assert.equal(d(on('2026-07-11'), ['WEEKEND']), 6, 'worked Saturday added back');
+  assert.equal(d(on('2026-07-11'), []), 7, '暦日: override is a no-op, not a 9th day');
+
+  /* A holiday that lands on a weekend is not subtracted twice. 7/12 is a Sunday. */
+  assert.equal(d(off('2026-07-12'), [...all]), 5,
+    'a 会社休日 on a Sunday costs nothing extra');
+
+  /* The span bound. Both ends come from a form, and countDays loops a day at a
+     time — without this a single submission walks millions of iterations. */
+  assert.equal(countDays('2000-01-01', '9999-12-31', none, ['WEEKEND']), 0,
+    'absurd span refused rather than walked');
+  assert.equal(countDays('2026-07-06', '2036-07-05', none, []) > 0, true,
+    'ten years is still inside the bound');
 
   console.log('workingDays: all checks passed');
 }

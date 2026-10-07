@@ -117,4 +117,39 @@ router.get('/workdays', async (req: Request, res: Response): Promise<void> => {
   }
 });
 
+/**
+ * The 会社休日 rows in a span — the calendar the live 日数 preview counts against.
+ *
+ * `date_diff_excludes` is resolved server-side on every write, so this endpoint has
+ * no authority over anything; it exists so the number on screen matches the number
+ * that will be stored instead of sitting at the 暦日 figure until submit.
+ *
+ * Not the admin list: that one is admin-only and unbounded, and an applicant filling
+ * in 休暇申請 has no business reading the whole table to count four days. Any
+ * authenticated user may read a bounded span, which is what a form needs and all it
+ * needs. Holidays are not personal data.
+ *
+ * Sent as entries rather than an object so the client builds a Map directly, and so
+ * a date key can never collide with something in Object.prototype.
+ */
+router.get('/calendar', async (req: Request, res: Response): Promise<void> => {
+  const from = typeof req.query.from === 'string' ? req.query.from : '';
+  const to   = typeof req.query.to   === 'string' ? req.query.to   : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) {
+    res.status(400).json({ error: '期間が不正です' });
+    return;
+  }
+
+  const client = await pool.connect();
+  try {
+    const cal = await loadCalendar(client, from, to);
+    res.json({ holidays: Array.from(cal.holidays), workdays: Array.from(cal.workdays) });
+  } catch (err) {
+    console.error('[commute] calendar failed:', err);
+    res.status(500).json({ error: 'カレンダーの取得に失敗しました' });
+  } finally {
+    client.release();
+  }
+});
+
 export default router;
