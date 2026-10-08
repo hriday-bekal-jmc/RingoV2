@@ -304,31 +304,59 @@ export default function DynamicForm({
      them at 0 while the applicant fills the form in would look broken. The server
      recomputes both on submit from the same functions; this is a preview, not the
      record. */
-  const workdaysField = useMemo(
-    () => allLeaves.find((f) => f.workdays_targets?.scheduled || f.workdays_targets?.before),
+  /* Seed the `_`-prefixed CONTEXT fields, not the answers.
+     所定労働日数 carries `formula: "_scheduled_work_days"`, so writing 22 straight
+     onto it was pointless: the next render evaluated that formula, found no such
+     variable, substituted 0 (evalFormula does this silently) and wrote 0 back.
+     Filling the variable instead makes the formula — and 支給額's `_commute_cap`,
+     and 通勤手当's `_commute_allowance` — evaluate on the client exactly as they
+     do on the server, with no per-field special case.
+
+     A form needs this when its schema DECLARES such fields; 114 and 117 declared
+     them so the whitelist would not strip them, which makes their presence the
+     honest marker. */
+  const contextFields = useMemo(
+    () => allLeaves.filter((f) => f.name.startsWith('_')).map((f) => f.name),
     [allLeaves],
   );
-  const watchedChangeDate = useWatch({
-    control, name: workdaysField ? workdaysField.name : '__noop_workdays__',
+  /* The two keys buildComputeContext reads by name. Narrow trigger, whole-draft
+     payload: a third input added to the context arrives in the body already and
+     only this list would need it. */
+  const CTX_INPUTS = ['change_date', 'home_distance'];
+  const watchedCtxInputs = useWatch({
+    control, name: contextFields.length ? CTX_INPUTS : ['__noop_ctx__'],
   });
   useEffect(() => {
-    const targets = workdaysField?.workdays_targets;
-    if (!targets) return;
-    const date = String(watchedChangeDate ?? '');
-    if (!date) return;
+    if (contextFields.length === 0) return;
+    /* ANY input, not the first one. Gating on change_date alone meant a 徒歩・自転車・車
+       applicant — who fills in 自宅から会社までの距離 and no 変更日 — never triggered the
+       fetch at all, so 通勤手当（距離別） sat at 0円 while the server would have paid
+       4,200. The inputs are independent: 変更日 drives the day counts, 距離 drives the
+       allowance, and either alone is worth asking about.
+
+       Still nothing at all = no request: posting an empty draft on mount only buys
+       a reply saying every answer is 0. */
+    if (!(watchedCtxInputs as unknown[]).some((v) => String(v ?? '').trim() !== '')) return;
     let cancelled = false;
-    apiClient.get(`/commute/workdays?date=${encodeURIComponent(date)}`)
-      .then((r: { data: { scheduled_work_days: number; days_before_change: number } }) => {
-        if (cancelled) return;
-        if (targets.scheduled) setValue(targets.scheduled as never, r.data.scheduled_work_days as never, { shouldDirty: false });
-        if (targets.before)    setValue(targets.before as never,    r.data.days_before_change as never,  { shouldDirty: false });
-      })
-      /* A failed preview leaves the last values alone rather than zeroing them —
-         the server's own calculation on submit is what counts. */
-      .catch(() => {});
-    return () => { cancelled = true; };
+    /* 400ms — 距離 is typed digit by digit, and each digit moves 通勤手当. */
+    const t = setTimeout(() => {
+      apiClient.post('/commute/context', getValues())
+        .then((r: { data: Record<string, number> }) => {
+          if (cancelled) return;
+          for (const name of contextFields) {
+            const v = r.data[name];
+            if (typeof v === 'number') {
+              setValue(name as never, v as never, { shouldDirty: false, shouldValidate: false });
+            }
+          }
+        })
+        /* A failed preview leaves the last values alone rather than zeroing them —
+           the server's own calculation on submit is what counts. */
+        .catch(() => {});
+    }, 400);
+    return () => { cancelled = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [watchedChangeDate, workdaysField?.name]);
+  }, [JSON.stringify(watchedCtxInputs), contextFields.length]);
 
   /* The field the admin marked as this phase's headline amount. One per schema by
      construction (the builder makes it single-select), so the last one wins if a

@@ -6,7 +6,8 @@ import { distanceLimiter } from '../middlewares/rateLimit';
 import { validateBody } from '../middlewares/validate';
 import { getCommuteDistanceKm, isMapsEnabled, type TravelMode } from '../services/mapsService';
 import { payPeriodRange } from '../services/payPeriod';
-import { countWorkingDays, countWorkingDaysBefore, loadCalendar } from '../services/workingDays';
+import { buildComputeContext } from '../services/computeContext';
+import { loadCalendar } from '../services/workingDays';
 
 const router = Router();
 router.use(requireAuth);
@@ -84,34 +85,56 @@ router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (r
 });
 
 /**
- * 所定労働日数 / 変更前の日数 for a 変更日 — the live preview of what the server will
- * compute on submit.
+ * The server-supplied formula variables for a half-filled form — what the write
+ * path would compute if this draft were submitted right now.
  *
- * These two fields became `computed` in migration 117, so without this the form
- * would show 0 until the application was saved. The numbers are DIVISORS in 支給額,
- * so an applicant watching them sit at 0 while filling the form in would reasonably
- * conclude it was broken.
+ * ── WHY THIS REPLACED GET /workdays ──────────────────────────────────────────
+ * The old endpoint returned 所定労働日数 and 変更前の日数, and the form set them
+ * directly onto their two fields. That could never work, and the reason is worth
+ * writing down because it will catch the next person:
  *
- * The same functions the write path uses, so the preview and the record cannot
- * disagree — the server still recomputes on submit and that value is the record.
+ *   `scheduled_work_days` carries `formula: "_scheduled_work_days"`. On the client
+ *   that variable does not exist, and evalFormula substitutes a missing variable
+ *   with 0 — silently. ComputedNumberDisplay then persists that 0 on every render.
+ *   So the fetch set 22 and the next render wrote 0 back over it, forever.
+ *
+ * The same trap emptied 支給額 (`Math.min(…, _commute_cap)` became `Math.min(x, 0)`)
+ * and 通勤手当 (`_commute_allowance`).
+ *
+ * So the client is handed the CONTEXT, not the answers. Those `_`-prefixed fields
+ * are already declared in the schema — 114 and 117 declared them precisely so the
+ * whitelist would not strip them — which means seeding them makes every existing
+ * formula evaluate on the client exactly as it does on the server, with no
+ * per-field special case and no schema change.
+ *
+ * Built by buildComputeContext ITSELF, the same function all seven write paths
+ * call. The preview cannot drift from the record because it is the same code.
+ *
+ * POST because the body is the draft's form data: whatever buildComputeContext
+ * reads by name (today `change_date` and `home_distance`) is already in it, so
+ * adding a third input to the context does not need this route changed.
+ *
+ * Nothing is persisted, and nothing here is authority — the server recomputes on
+ * submit and the context overwrites client values regardless, so a tampered
+ * response only misleads the person who tampered with it.
  */
-router.get('/workdays', async (req: Request, res: Response): Promise<void> => {
-  const changeDate = typeof req.query.date === 'string' ? req.query.date : '';
-  const range = payPeriodRange(changeDate);
-  if (!range) { res.json({ scheduled_work_days: 0, days_before_change: 0 }); return; }
+router.post('/context', async (req: Request, res: Response): Promise<void> => {
+  const data = (req.body && typeof req.body === 'object' && !Array.isArray(req.body))
+    ? req.body as Record<string, unknown>
+    : {};
 
   const client = await pool.connect();
   try {
-    const cal = await loadCalendar(client, range.start, range.end);
-    res.json({
-      scheduled_work_days: countWorkingDays(range.start, range.end, cal),
-      days_before_change:  countWorkingDaysBefore(range.start, changeDate, cal),
-      period_start: range.start,
-      period_end:   range.end,
-    });
+    const ctx = await buildComputeContext(client, req.user!.id, data);
+    /* _calendar is a Map and a Set — it would serialise to `{}` and it is not a
+       formula variable anyway. Only the numbers go to the client. */
+    const { _calendar, ...numbers } = ctx;
+    void _calendar;
+    const range = payPeriodRange(data.change_date);
+    res.json({ ...numbers, period_start: range?.start ?? null, period_end: range?.end ?? null });
   } catch (err) {
-    console.error('[commute] workdays failed:', err);
-    res.status(500).json({ error: '所定労働日数の取得に失敗しました' });
+    console.error('[commute] context failed:', err);
+    res.status(500).json({ error: '自動計算値の取得に失敗しました' });
   } finally {
     client.release();
   }

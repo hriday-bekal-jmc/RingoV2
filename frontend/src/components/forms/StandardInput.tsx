@@ -536,7 +536,11 @@ export default function StandardInput({
         );
       })()}
 
-      {field.type === 'number' && !field.computed && (
+      /* !formula too. A field with a formula but computed:false satisfied BOTH this
+         branch and the ComputedNumberDisplay one below, so 変更後の日数 rendered a
+         raw input AND the auto box, register()ed the same name twice, and the
+         orphan input held a stale value the formula could not clear. */
+      {field.type === 'number' && !field.computed && !field.formula && (
         field.money && setValue ? (
           <>
             <input type="hidden" {...register(field.name, numberRules())} />
