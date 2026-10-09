@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
@@ -503,6 +503,15 @@ function DraftEditor({
 export default function ApplicationDetail() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  /* 戻る. navigate(-1) alone is a dead button whenever there IS no previous entry —
+     a link from a notification mail, a pasted URL, or a hard refresh on this page.
+     React Router marks that first entry with key 'default', so fall back to the
+     dashboard instead of silently doing nothing. */
+  const location = useLocation();
+  const goBack = () => {
+    if (location.key !== 'default') navigate(-1);
+    else navigate('/dashboard');
+  };
   const queryClient = useQueryClient();
   const { t, lang } = useLang();
   const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
@@ -595,7 +604,7 @@ export default function ApplicationDetail() {
       <Layout title={app.template_name}>
         <div className="max-w-2xl mx-auto">
           <button
-            onClick={() => navigate(-1)}
+            onClick={goBack}
             className="mb-4 text-xs font-semibold text-warmgray-500 hover:text-ringo-600 transition-colors"
           >
             {/* `detail_back` was never defined in i18n, so this rendered the raw key. */}
@@ -638,8 +647,8 @@ export default function ApplicationDetail() {
       <Layout title={`${t('detail_draft_prefix')}: ${app.template_name}`}>
         <div className="max-w-3xl mx-auto">
           <button
-            onClick={() => navigate(-1)}
-            className="md:hidden flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
+            onClick={goBack}
+            className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
           >
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
@@ -892,8 +901,8 @@ export default function ApplicationDetail() {
       <Layout title={app.template_name}>
         <div className="max-w-5xl mx-auto">
         <button
-          onClick={() => navigate(-1)}
-          className="md:hidden flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
+          onClick={goBack}
+          className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
         >
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
@@ -990,8 +999,8 @@ export default function ApplicationDetail() {
         showToast={showToast}
       />
       <button
-        onClick={() => navigate(-1)}
-        className="md:hidden flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
+        onClick={goBack}
+        className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
       >
         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />

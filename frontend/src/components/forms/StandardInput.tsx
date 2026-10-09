@@ -2070,7 +2070,16 @@ function RepeatAiFileInput({
           type="button"
           onClick={runOcr}
           disabled={ocring}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-50 transition-colors"
+          /* Same cues as the standalone reader (AiFileReaderInput): border, real
+             elevation, hover lift, focus ring. This one had NO shadow and no border
+             at all, which is what made it read as a coloured label rather than a
+             control. Kept one size down because it lives inside a repeat-group row. */
+          className="inline-flex items-center gap-1.5 rounded-xl border border-violet-700/30 bg-violet-600 px-4 py-2 text-xs font-bold text-white shadow-md
+                     hover:bg-violet-700 hover:shadow-lg hover:-translate-y-px
+                     active:translate-y-0 active:shadow-md
+                     focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2
+                     disabled:opacity-50 disabled:shadow-md disabled:hover:translate-y-0 disabled:cursor-not-allowed
+                     transition-all duration-150"
         >
           {ocring ? (
             <>
@@ -2081,7 +2090,14 @@ function RepeatAiFileInput({
               {lang === 'en' ? 'Reading…' : '読み取り中…'}
             </>
           ) : (
-            <>{lang === 'en' ? 'AI Auto-fill' : 'AI自動入力'}</>
+            <>
+              {/* Same wording and icon as the standalone reader — one control, one name. */}
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round"
+                  d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
+              </svg>
+              {lang === 'en' ? 'Read amount with AI' : 'AIで金額を読み込む'}
+            </>
           )}
         </button>
       )}

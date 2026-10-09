@@ -138,6 +138,9 @@ export interface FormField {
   source_address_field?:  string;
   source_mode_field?:     string;
   target_distance_field?: string;
+  /** user_picker: most people this field accepts. Absent = unlimited; 1 makes it a
+   *  single-person picker. Enforced server-side too (formValidation.ts). */
+  max_users?: number;
   /** user_picker: siblings auto-set with the 社内 / 社外 split of the picked people. */
   count_internal_field?: string;
   count_external_field?: string;

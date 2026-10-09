@@ -127,7 +127,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
             !EXCLUDED_PERSIST_KEYS.has(String(query.queryKey[0])) &&
             // admin applications list is ['admin','applications',…] — also infinite,
             // so it can't be matched by queryKey[0] alone.
-            !(query.queryKey[0] === 'admin' && query.queryKey[1] === 'applications'),
+            !(query.queryKey[0] === 'admin' && query.queryKey[1] === 'applications') &&
+            // ['commute','context'] is the signed-in user's OWN 日当 / 支給上限額 /
+            // 距離別通勤手当. Personal pay data does not belong in a disk cache that
+            // outlives the session, and a stale snapshot of it would paint the wrong
+            // 通勤手当 before the refetch lands. Its sibling ['commute','calendar'] is
+            // org-wide holiday metadata and stays persisted — hence the two-level
+            // check rather than excluding 'commute' wholesale.
+            !(query.queryKey[0] === 'commute' && query.queryKey[1] === 'context'),
         },
       }}
     >

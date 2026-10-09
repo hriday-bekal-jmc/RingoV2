@@ -30,6 +30,9 @@ interface UserPickerField {
   count_internal_field?: string;
   count_external_field?: string;
   required?:             boolean;
+  /** Most people this field accepts. Absent = unlimited. 1 = single-person picker.
+   *  Mirrored by the server (formValidation.ts) — this half is only the UX. */
+  max_users?:            number;
 }
 
 interface Props {
@@ -199,10 +202,31 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
 
   const pickedIds = new Set(picked.filter(p => p.id).map(p => p.id));
 
+  /* The cap. `undefined` means unlimited, which is every field that predates this
+     prop — so the default path below is byte-identical to the old behaviour. */
+  const maxUsers = field.max_users;
+  const atLimit  = maxUsers != null && picked.length >= maxUsers;
+  const single   = maxUsers === 1;
+
   const toggleUser = (u: SystemUser) => {
-    const updated = pickedIds.has(u.id)
-      ? picked.filter(p => p.id !== u.id)
-      : [...picked, { id: u.id, name: u.full_name, email: u.email, avatar_url: u.avatar_url, department_name: u.department_name }];
+    const already = pickedIds.has(u.id);
+    let updated: PickedUser[];
+    const entry = {
+      id: u.id, name: u.full_name, email: u.email,
+      avatar_url: u.avatar_url, department_name: u.department_name,
+    };
+    if (already) {
+      updated = picked.filter(p => p.id !== u.id);
+    } else if (single) {
+      /* A one-person picker behaves like a radio: picking someone REPLACES the
+         current choice. Refusing the tap instead would mean "deselect, then select"
+         for the commonest action there is — changing your mind. */
+      updated = [entry];
+    } else if (atLimit) {
+      return;                       // at the cap: the tile is disabled anyway
+    } else {
+      updated = [...picked, entry];
+    }
     setPicked(updated);
     sync(updated);
   };
@@ -216,7 +240,10 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
   const addFree = () => {
     const name = freeAdd.trim();
     if (!name) return;
-    const updated = [...picked, { name }];
+    /* 外部追加 counts toward the same cap — otherwise 「一人まで」 is trivially
+       defeated by typing the second name instead of picking it. */
+    if (atLimit && !single) return;
+    const updated = single ? [{ name }] : [...picked, { name }];
     setPicked(updated);
     sync(updated);
     setFreeAdd('');
@@ -255,9 +282,13 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
   const allVisiblePicked = gridUsers.length > 0 && visibleUnpicked.length === 0;
 
   const selectAllVisible = () => {
+    /* Capped: take only as many as there is room for. The button is hidden entirely
+       for a single-person picker, where "select all" has no meaning. */
+    const room = maxUsers == null ? visibleUnpicked.length
+                                  : Math.max(0, maxUsers - picked.length);
     const updated = [
       ...picked,
-      ...visibleUnpicked.map(u => ({
+      ...visibleUnpicked.slice(0, room).map(u => ({
         id: u.id, name: u.full_name, email: u.email,
         avatar_url: u.avatar_url, department_name: u.department_name,
       })),
@@ -456,7 +487,8 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
 
             {/* Bulk select for the visible set — the whole point is 部署全員を一括選択, then
                 drop the few who are not coming. */}
-            {gridUsers.length > 0 && (
+            {/* No 「全選択」 on a one-person picker — there is nothing for it to mean. */}
+            {gridUsers.length > 0 && !single && (
               <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
@@ -503,7 +535,12 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
                       key={u.id}
                       type="button"
                       onClick={() => toggleUser(u)}
+                      /* At the cap, an unpicked tile does nothing — say so by
+                         dimming it rather than letting the tap fail silently.
+                         A single-person picker never disables: a tap there SWAPS. */
+                      disabled={!isSelected && atLimit && !single}
                       className={`relative flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-all duration-100
+                        disabled:opacity-40 disabled:cursor-not-allowed
                         ${isSelected
                           ? 'border-violet-300 bg-violet-50 shadow-sm'
                           : 'border-warmgray-200/60 bg-white/50 hover:bg-white hover:border-warmgray-300 hover:shadow-sm'
@@ -546,8 +583,11 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
 
           {/* Footer */}
           <div className="px-3 py-2 border-t border-warmgray-100 flex items-center justify-between">
-            <span className="text-[10px] text-warmgray-400">
-              {lang === 'en' ? `${picked.length} selected` : `${picked.length}名選択中`}
+            <span className={`text-[10px] ${atLimit ? 'text-violet-600 font-bold' : 'text-warmgray-400'}`}>
+              {maxUsers == null
+                ? (lang === 'en' ? `${picked.length} selected` : `${picked.length}名選択中`)
+                : (lang === 'en' ? `${picked.length} / ${maxUsers} selected`
+                                 : `${picked.length} / ${maxUsers}名選択中`)}
             </span>
             <button
               type="button"

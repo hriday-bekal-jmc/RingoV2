@@ -1,6 +1,6 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback, useEffect } from 'react';
 import { useInfiniteQuery, useQuery, keepPreviousData } from '@tanstack/react-query';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useScrollEnd } from '../hooks/useScrollEnd';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 import Layout from '../components/common/Layout';
@@ -57,22 +57,52 @@ export default function ApprovalHistory() {
   const navigate = useNavigate();
   const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
 
+  const [searchParams, setSearchParams] = useSearchParams();
+
   // Company-wide toggle (admin only) — query not sent until toggled
-  const [systemView, setSystemView] = useState(false);
+  const [systemView, setSystemView] = useState(searchParams.get('system') === '1');
 
   // Filters
-  const [templateId, setTemplateId]       = useState('ALL');
-  const [dateFrom, setDateFrom]           = useState('');
-  const [dateTo, setDateTo]               = useState('');
-  const [applicant, setApplicant]         = useState('');
-  const [applicantInput, setApplicantInput] = useState('');
-  const [keyword, setKeyword]             = useState('');
-  const [keywordInput, setKeywordInput]   = useState('');
-  const [completion, setCompletion]       = useState('ALL');
-  const [actionType, setActionType]       = useState('ALL');
+  const [templateId, setTemplateId]       = useState(searchParams.get('tpl') ?? 'ALL');
+  const [dateFrom, setDateFrom]           = useState(searchParams.get('from') ?? '');
+  const [dateTo, setDateTo]               = useState(searchParams.get('to') ?? '');
+  const [applicant, setApplicant]         = useState(searchParams.get('who') ?? '');
+  const [applicantInput, setApplicantInput] = useState(searchParams.get('who') ?? '');
+  const [keyword, setKeyword]             = useState(searchParams.get('q') ?? '');
+  const [keywordInput, setKeywordInput]   = useState(searchParams.get('q') ?? '');
+  const [completion, setCompletion]       = useState(searchParams.get('done') ?? 'ALL');
+  const [actionType, setActionType]       = useState(searchParams.get('act') ?? 'ALL');
   // System-view only: filter by approver name
-  const [approver, setApprover]           = useState('');
-  const [approverInput, setApproverInput] = useState('');
+  const [approver, setApprover]           = useState(searchParams.get('by') ?? '');
+  const [approverInput, setApproverInput] = useState(searchParams.get('by') ?? '');
+
+  /* Filters live in the URL, not only in state.
+     申請詳細 returns with navigate(-1), which REMOUNTS this page — so anything held
+     purely in useState came back reset, and the filters had to be set again every
+     time a row was opened. Mirroring them into the query string fixes that, and
+     makes the filtered view shareable and refresh-proof as a side effect.
+
+     { replace: true } rather than push: tweaking three filters must not cost three
+     presses of 戻る. Defaults are omitted so an unfiltered list keeps a clean URL.
+     Same shape as Accounting.tsx, which already worked this way. */
+  /* The free-text boxes mirror their COMMITTED value (applicant / keyword /
+     approver), never the *Input draft — writing on every keystroke would rewrite
+     the URL once per character for no gain. */
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (systemView)           next.set('system', '1');
+    if (templateId !== 'ALL') next.set('tpl', templateId);
+    if (dateFrom)             next.set('from', dateFrom);
+    if (dateTo)               next.set('to', dateTo);
+    if (applicant.trim())     next.set('who', applicant.trim());
+    if (keyword.trim())       next.set('q', keyword.trim());
+    if (completion !== 'ALL') next.set('done', completion);
+    if (actionType !== 'ALL') next.set('act', actionType);
+    if (approver.trim())      next.set('by', approver.trim());
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [systemView, templateId, dateFrom, dateTo, applicant, keyword, completion,
+      actionType, approver]);
 
   // All templates for dropdown — fetched once, independent of active filter
   const { data: allTemplates } = useQuery<Array<{ id: string; title_ja: string }>>({

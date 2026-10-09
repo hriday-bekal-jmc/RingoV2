@@ -166,7 +166,7 @@ const normalizeFilter = (f: string): string => {
 };
 
 export default function History() {
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { t, lang } = useLang();
@@ -186,12 +186,34 @@ export default function History() {
   const [confirmSubmit, setConfirmSubmit] = useState<Application | null>(null);
   // Archived apps are excluded by default (kept out of hot queries). Opt-in
   // toggle re-fetches with include_archived so users can still view old apps.
-  const [showArchived, setShowArchived] = useState(false);
-  const [phaseFilter, setPhaseFilter] = useState<'ALL' | 'RINGI' | 'SETTLEMENT'>('ALL');
-  const [templateCode, setTemplateCode] = useState('ALL');
-  const [keyword, setKeyword] = useState('');
-  const [keywordInput, setKeywordInput] = useState('');
-  const [completion, setCompletion] = useState('ALL');
+  const [showArchived, setShowArchived] = useState(searchParams.get('arch') === '1');
+  const [phaseFilter, setPhaseFilter] = useState<'ALL' | 'RINGI' | 'SETTLEMENT'>(
+    (searchParams.get('phase') as 'ALL' | 'RINGI' | 'SETTLEMENT' | null) ?? 'ALL');
+  const [templateCode, setTemplateCode] = useState(searchParams.get('tpl') ?? 'ALL');
+  const [keyword, setKeyword] = useState(searchParams.get('q') ?? '');
+  const [keywordInput, setKeywordInput] = useState(searchParams.get('q') ?? '');
+  const [completion, setCompletion] = useState(searchParams.get('done') ?? 'ALL');
+
+  /* Filters live in the URL, not only in state.
+     申請詳細 returns with navigate(-1), which REMOUNTS this page — so anything held
+     purely in useState came back reset, and the filters had to be set again every
+     time a row was opened. Mirroring them into the query string fixes that, and
+     makes the filtered view shareable and refresh-proof as a side effect.
+
+     { replace: true } rather than push: tweaking three filters must not cost three
+     presses of 戻る. Defaults are omitted so an unfiltered list keeps a clean URL.
+     Same shape as Accounting.tsx, which already worked this way. */
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (statusFilter !== 'ALL') next.set('filter', statusFilter);
+    if (phaseFilter  !== 'ALL') next.set('phase', phaseFilter);
+    if (templateCode !== 'ALL') next.set('tpl', templateCode);
+    if (completion   !== 'ALL') next.set('done', completion);
+    if (keyword.trim())         next.set('q', keyword.trim());
+    if (showArchived)           next.set('arch', '1');
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusFilter, phaseFilter, templateCode, completion, keyword, showArchived]);
 
   const { data: templates } = useQuery<Array<{ id: string; code: string; title_ja: string; title: string | null }>>({
     queryKey: ['templates'],

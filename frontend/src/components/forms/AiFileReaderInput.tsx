@@ -269,11 +269,21 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
           type="button"
           onClick={runOcr}
           disabled={ocring || disabled}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-50 transition-colors shadow-sm"
+          /* Reads as a BUTTON, not a caption. It was flat violet text-on-fill with a
+             hairline shadow, sitting under a drop zone full of other violet chrome,
+             and people could not tell it was pressable. Border + real elevation +
+             a hover lift are the three cues that say "press me"; the ring is for
+             keyboard users, who had no focus indicator at all here. */
+          className="inline-flex items-center gap-2 rounded-xl border border-violet-700/30 bg-violet-600 px-5 py-2.5 text-sm font-bold text-white shadow-md
+                     hover:bg-violet-700 hover:shadow-lg hover:-translate-y-px
+                     active:translate-y-0 active:shadow-md
+                     focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2
+                     disabled:opacity-50 disabled:shadow-md disabled:hover:translate-y-0 disabled:cursor-not-allowed
+                     transition-all duration-150"
         >
           {ocring ? (
             <>
-              <svg className="w-3.5 h-3.5 animate-spin" fill="none" viewBox="0 0 24 24">
+              <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
                 <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                 <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z" />
               </svg>
@@ -281,11 +291,12 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
             </>
           ) : (
             <>
-              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round"
                   d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" />
               </svg>
-              {lang === 'en' ? 'Auto-fill from receipt' : 'AI自動入力'}
+              {/* 「AI自動入力」 named the mechanism; this names what you GET. */}
+              {lang === 'en' ? 'Read amount with AI' : 'AIで金額を読み込む'}
             </>
           )}
         </button>

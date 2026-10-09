@@ -31,6 +31,7 @@ const REVALIDATE_PATHS = new Set([
   '/api/admin/departments',
   '/api/admin/approval-slots',   // slot catalog (phases)
   '/api/admin/work-locations',   // 勤務地 + 距離別通勤手当
+  '/api/admin/holidays',         // 会社休日カレンダー — 所定労働日数 counts against it
 ]);
 
 export function referenceRevalidation(req: Request, res: Response, next: NextFunction): void {

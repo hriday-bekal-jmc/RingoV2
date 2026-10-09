@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useForm, useWatch, type Control, type UseFormSetValue } from 'react-hook-form';
+import { useQuery } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
 import FormTitleHeader from './FormTitleHeader';
 import StandardInput from './StandardInput';
@@ -326,37 +327,56 @@ export default function DynamicForm({
   const watchedCtxInputs = useWatch({
     control, name: contextFields.length ? CTX_INPUTS : ['__noop_ctx__'],
   });
-  useEffect(() => {
-    if (contextFields.length === 0) return;
-    /* ANY input, not the first one. Gating on change_date alone meant a 徒歩・自転車・車
-       applicant — who fills in 自宅から会社までの距離 and no 変更日 — never triggered the
-       fetch at all, so 通勤手当（距離別） sat at 0円 while the server would have paid
-       4,200. The inputs are independent: 変更日 drives the day counts, 距離 drives the
-       allowance, and either alone is worth asking about.
+  /* ANY input, not the first one. Gating on change_date alone meant a 徒歩・自転車・車
+     applicant — who fills in 自宅から会社までの距離 and no 変更日 — never triggered the
+     fetch at all, so 通勤手当（距離別） sat at 0円 while the server would have paid
+     4,200. The inputs are independent: 変更日 drives the day counts, 距離 drives the
+     allowance, and either alone is worth asking about.
 
-       Still nothing at all = no request: posting an empty draft on mount only buys
-       a reply saying every answer is 0. */
-    if (!(watchedCtxInputs as unknown[]).some((v) => String(v ?? '').trim() !== '')) return;
-    let cancelled = false;
-    /* 400ms — 距離 is typed digit by digit, and each digit moves 通勤手当. */
-    const t = setTimeout(() => {
-      apiClient.post('/commute/context', getValues())
-        .then((r: { data: Record<string, number> }) => {
-          if (cancelled) return;
-          for (const name of contextFields) {
-            const v = r.data[name];
-            if (typeof v === 'number') {
-              setValue(name as never, v as never, { shouldDirty: false, shouldValidate: false });
-            }
-          }
-        })
-        /* A failed preview leaves the last values alone rather than zeroing them —
-           the server's own calculation on submit is what counts. */
-        .catch(() => {});
-    }, 400);
-    return () => { cancelled = true; clearTimeout(t); };
+     Nothing at all = no request: posting an empty draft on mount only buys a reply
+     saying every answer is 0. */
+  const ctxInputKey = JSON.stringify(watchedCtxInputs);
+  const ctxHasInput = (watchedCtxInputs as unknown[]).some((v) => String(v ?? '').trim() !== '');
+
+  /* 400ms — 距離 is typed digit by digit, and each digit moves 通勤手当. Debounced into
+     the QUERY KEY rather than into a setTimeout around the fetch, which is what makes
+     the next part possible. */
+  const [debouncedCtxKey, setDebouncedCtxKey] = useState(ctxInputKey);
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedCtxKey(ctxInputKey), 400);
+    return () => clearTimeout(t);
+  }, [ctxInputKey]);
+
+  /* A QUERY, not a bare fetch in an effect. The first version posted straight from a
+     useEffect, which left no cache entry — so when an admin changed a 距離別通勤手当 band
+     or a 勤務地's 支給上限額, the ADMIN_REF_UPDATED event had nothing to invalidate and an
+     open form kept showing the old 通勤手当 and 支給額 until the applicant happened to
+     retype a date. As a query it is reachable: SSEProvider's `commute` scope lists
+     ['commute','context'] and the refetch picks up the new rates.
+
+     Never authority — the server recomputes the whole context on write and overwrites
+     whatever the client sent, so this only ever decides what is DISPLAYED. */
+  const { data: ctxData } = useQuery({
+    queryKey: ['commute', 'context', debouncedCtxKey],
+    queryFn:  async () => (await apiClient.post('/commute/context', getValues())).data,
+    enabled:  contextFields.length > 0 && ctxHasInput,
+    staleTime: 5 * 60 * 1000,
+    /* A failed preview leaves the last values alone rather than zeroing them — the
+       server's own calculation on submit is what counts. */
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (!ctxData) return;
+    const row = ctxData as Record<string, unknown>;
+    for (const name of contextFields) {
+      const v = row[name];
+      if (typeof v === 'number') {
+        setValue(name as never, v as never, { shouldDirty: false, shouldValidate: false });
+      }
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(watchedCtxInputs), contextFields.length]);
+  }, [ctxData, contextFields.length]);
 
   /* The field the admin marked as this phase's headline amount. One per schema by
      construction (the builder makes it single-select), so the last one wins if a

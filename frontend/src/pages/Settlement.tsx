@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useParams, useNavigate, Link, useLocation } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
@@ -322,6 +322,13 @@ export default function Settlement() {
     settlement_schema: app.settlement_schema,
   };
 
+  const settleLocation = useLocation();
+  const settleNavigate = useNavigate();
+  const settleGoBack = () => {
+    if (settleLocation.key !== 'default') settleNavigate(-1);
+    else settleNavigate('/history');
+  };
+
   return (
     <Layout title={t('title_settlement')}>
       {settleToast && <Toast {...settleToast} onDismiss={dismissToast} />}
@@ -329,12 +336,21 @@ export default function Settlement() {
 
         {/* Header */}
         <div className="animate-fade-up">
-          <Link to="/history" className="text-xs text-warmgray-400 hover:text-ringo-500 transition-colors mb-3 inline-flex items-center gap-1">
+          {/* Back to WHERE YOU CAME FROM, not a fixed /history. 申請履歴 now keeps its
+              filters in the URL, so a hard link here would throw them away — and an
+              approver who arrived from 承認 was being sent to 申請履歴 regardless. With no
+              previous entry (pasted URL, mail link, refresh) it falls back to
+              /history, which is exactly what the label says. */}
+          <button
+            type="button"
+            onClick={settleGoBack}
+            className="text-xs text-warmgray-400 hover:text-ringo-500 transition-colors mb-3 inline-flex items-center gap-1"
+          >
             <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
             </svg>
             {t('settle_back')}
-          </Link>
+          </button>
           <div className="flex items-start gap-3 mt-1 min-w-0">
             <div className="w-10 h-10 rounded-xl bg-teal-100 flex items-center justify-center text-xl shrink-0">💴</div>
             <div className="min-w-0">

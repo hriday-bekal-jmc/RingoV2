@@ -664,7 +664,7 @@ export default function PropertiesPanel({
             {field.type === 'ai_file_reader' && (
               <Box tone="violet" title={en ? 'AI reader settings' : 'AI読み取り設定'}>
                 <p className="text-[10px] text-violet-600">
-                  {en ? 'After upload, "Auto-fill" runs OCR and fills the target fields.' : 'アップロード後「自動入力」でOCRが対象項目を埋めます。'}
+                  {en ? 'After upload, "Read amount with AI" runs OCR and fills the target fields.' : 'アップロード後「AIで金額を読み込む」でOCRが対象項目を埋めます。'}
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <Field label={en ? 'Fill date into' : '日付の入力先'}>
@@ -711,6 +711,20 @@ export default function PropertiesPanel({
                        hint={en ? 'The number of selected people is written into this field automatically.' : '選択人数がこの項目に自動入力されます。'}>
                   <FieldRef value={field.count_field} onChange={(v) => onUpdate({ count_field: v })}
                     placeholder={en ? '— choose number field —' : '— 数値項目を選択 —'} only={(f) => f.type === 'number'} />
+                </Field>
+                {/* Blank = unlimited, which is every picker that predates this box. */}
+                <Field label={en ? 'Maximum people' : '選択できる人数'}
+                       hint={en
+                         ? 'Leave blank for no limit. 1 turns this into a single-person picker: choosing someone replaces the current choice.'
+                         : '空欄なら制限なし。1にすると一人だけ選べる選択欄になり、別の人を選ぶと入れ替わります。'}>
+                  <input
+                    type="number" min={1} className="input text-xs w-full"
+                    value={field.max_users ?? ''}
+                    placeholder={en ? 'no limit' : '制限なし'}
+                    onChange={(e) => onUpdate({
+                      max_users: e.target.value ? Math.max(1, Number(e.target.value)) : undefined,
+                    })}
+                  />
                 </Field>
               </Box>
             )}

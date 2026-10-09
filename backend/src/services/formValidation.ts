@@ -29,6 +29,11 @@ export interface FormField {
   /** user_picker: sibling set to the count of people picked from the DIRECTORY (社内人数).
    *  Directory picks carry an id; names typed into 外部追加 do not. */
   count_internal_field?: string;
+  /** user_picker: the most people this field accepts. Absent = unlimited.
+   *  1 makes it a single-person picker (事務所閉鎖の申請's 一行につき担当者一人まで).
+   *  Enforced HERE as well as in the UI: a cap that lives only in the component is
+   *  not a cap, it is a suggestion that any direct POST ignores. */
+  max_users?: number;
   /** user_picker: sibling set to the count of 外部追加 names (社外人数). */
   count_external_field?: string;
   /** date field: name of the TEXT field to auto-fill with this date's 月度. */
@@ -415,6 +420,29 @@ function validateFieldList(
     }
 
     if (empty) continue;
+
+    /* user_picker cap. Checked before the `validation` bail-out below, because
+       max_users is a field prop rather than a validation rule — a field with a cap
+       and no other rules would otherwise never be looked at.
+
+       The value is a JSON array serialised to a string (react-hook-form stores
+       strings). Unparseable input counts as 0 rather than throwing: the shape is
+       the picker's business, and a cap must not become an accidental format check. */
+    if (field.type === 'user_picker' && typeof field.max_users === 'number') {
+      let picked = 0;
+      try {
+        const arr: unknown = typeof value === 'string' ? JSON.parse(value) : value;
+        if (Array.isArray(arr)) picked = arr.length;
+      } catch { picked = 0; }
+      if (picked > field.max_users) {
+        errors.push({
+          field: path,
+          message: field.max_users === 1
+            ? `${field.label ?? field.name} は1名のみ選択できます`
+            : `${field.label ?? field.name} は${field.max_users}名まで選択できます`,
+        });
+      }
+    }
 
     const validation = field.validation;
     if (!validation) continue;

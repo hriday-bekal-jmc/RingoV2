@@ -688,7 +688,7 @@ function RouteRail({ steps, currentStep, lang }: {
 export default function Approvals() {
   const queryClient = useQueryClient();
   const { toast, show: showToast, dismiss } = useToast();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [selectedApp, setSelectedApp] = useState<Application | null>(null);
   const [systemView, setSystemView] = useState(searchParams.get('system') === '1');
   const [proxyView, setProxyView] = useState(searchParams.get('proxy') === '1');
@@ -700,6 +700,24 @@ export default function Approvals() {
     if (searchParams.get('system') === '1') setSystemView(true);
     if (searchParams.get('action') === 'confirm') setConfirmFilter(true);
   }, [searchParams]);
+
+  /* Filters live in the URL, not only in state.
+     申請詳細 returns with navigate(-1), which REMOUNTS this page — so anything held
+     purely in useState came back reset, and the filters had to be set again every
+     time a row was opened. Mirroring them into the query string fixes that, and
+     makes the filtered view shareable and refresh-proof as a side effect.
+
+     { replace: true } rather than push: tweaking three filters must not cost three
+     presses of 戻る. Defaults are omitted so an unfiltered list keeps a clean URL.
+     Same shape as Accounting.tsx, which already worked this way. */
+  useEffect(() => {
+    const next = new URLSearchParams();
+    if (systemView)    next.set('system', '1');
+    if (proxyView)     next.set('proxy', '1');
+    if (confirmFilter) next.set('action', 'confirm');
+    setSearchParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [systemView, proxyView, confirmFilter]);
   const [selectedProxyApp, setSelectedProxyApp] = useState<Application | null>(null);
   // ── Selection / bulk-approve state ────────────────────────────────────────
   const [selectionMode, setSelectionMode] = useState(false);

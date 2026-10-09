@@ -167,7 +167,14 @@ const ADMIN_REF_KEYS: Record<string, KeyList> = {
   allowance:     [['admin', 'users']],
   /* 勤務地 and the 通勤手当 bands. Also invalidates the user list, which renders a
      location name per row and would otherwise keep a renamed place on screen. */
-  commute:       [['admin', 'work-locations'], ['admin', 'users']],
+  commute:       [['admin', 'work-locations'], ['admin', 'users'],
+                  /* The 会社休日 list, and the two places a holiday or a rate shows up
+                     on a form a user has OPEN: the 日数 preview for 休暇/在宅
+                     (date_diff_excludes) and the server context behind 通勤手当・支給額.
+                     Without these three the event refreshed only the admin tables it
+                     was fired from, and an applicant kept the old number on screen
+                     until staleTime expired. */
+                  ['admin', 'holidays'], ['commute', 'calendar'], ['commute', 'context']],
   templates:     [['admin', 'templates'], ['form-templates'], ['templates'], ['template']],
   routes:        [['admin', 'approval-patterns'], ['admin', 'approval-slots'],
                   ['admin', 'template-patterns'], ['admin', 'template-conditions'],
