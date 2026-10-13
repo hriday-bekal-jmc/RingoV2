@@ -7,6 +7,7 @@ import {
   createSlotSchema, type CreateSlotBody,
   bulkUpdateSlotSchema, type BulkUpdateSlotBody,
   replaceApproverSchema, type ReplaceApproverBody,
+  slotPaymentEntrySchema, type SlotPaymentEntryBody,
 } from '../../schemas/adminSchemas';
 
 const router = Router();
@@ -23,13 +24,51 @@ const SYSTEM_SLOT_CODES = new Set([
 router.get('/approval-slots', async (_req: Request, res: Response): Promise<void> => {
   try {
     const r = await query(
-      `SELECT id, slot_code, label_ja, slot_type, sort_order
+      `SELECT id, slot_code, label_ja, slot_type, sort_order, payment_entry
        FROM approval_slots ORDER BY sort_order ASC`,
     );
     res.json(r.rows);
   } catch (err) {
     console.error('[admin] approval-slots list failed:', err);
     res.status(500).json({ error: 'スロット一覧の取得に失敗しました' });
+  }
+});
+
+/**
+ * 振込予定日・金額調整 を入力するスロットの切り替え。
+ *
+ * SETTLEMENT only. buildChain stamps the flag onto a step with
+ * `slot_type === 'SETTLEMENT' && payment_entry`, so setting it on a 稟議 or 確認必須
+ * slot would store a value that is silently ignored — a setting that appears to be on
+ * and does nothing. Refused here instead, so the stored state always matches behaviour.
+ *
+ * Takes effect on NEWLY BUILT routes. Steps already pending keep the flag they were
+ * created with (migration 123), so an approver mid-task is never asked for a field
+ * that was not on their screen when they opened it.
+ */
+router.patch('/approval-slots/:id/payment-entry', validateBody(slotPaymentEntrySchema), async (req: Request, res: Response): Promise<void> => {
+  const { id } = req.params;
+  const { payment_entry } = req.body as SlotPaymentEntryBody;
+  try {
+    const r = await query(
+      `UPDATE approval_slots
+          SET payment_entry = $2
+        WHERE id = $1 AND slot_type = 'SETTLEMENT'
+        RETURNING id, slot_code, label_ja, slot_type, sort_order, payment_entry`,
+      [id, payment_entry],
+    );
+    if (r.rows.length === 0) {
+      /* Either no such slot, or not a SETTLEMENT one. Same answer either way: this
+         slot cannot carry the setting. */
+      res.status(422).json({ error: '振込予定日の入力は精算スロットにのみ設定できます' });
+      return;
+    }
+    // Global catalog change — every open admin editor needs it, not just this browser.
+    emitAll('ROUTE_CHANGED');
+    res.json(r.rows[0]);
+  } catch (err) {
+    console.error('[admin] slot payment-entry failed:', err);
+    res.status(500).json({ error: '設定の更新に失敗しました' });
   }
 });
 

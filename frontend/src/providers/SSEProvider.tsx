@@ -48,7 +48,6 @@ function keysForApprovalAction(d: ApprovalPayload): KeyList {
     ['dashboard', 'admin-overview'],
     ['pendingApprovals'],
     ['pendingApprovalsFull'],           // dashboard "pending approvals" drawer
-    ['proxyApprovals'],                 // 代理承認 list — same actions move it
     ['unsettledApps'],                  // dashboard "awaiting settlement" drawer
     ['approvalHistory'],
     ['admin', 'applications'],          // admin list view
@@ -76,7 +75,6 @@ function keysForApplicationSubmitted(d: SubmitPayload): KeyList {
     ['myApplications'],
     ['pendingApprovals'],         // approver's inbox flips
     ['pendingApprovalsFull'],     // dashboard "pending approvals" drawer
-    ['proxyApprovals'],
     ['admin', 'applications'],    // admin list view
     ['auditLogs'], ['auditActions'],    // 監査ログ + its action filter list
     ['search'],                         // global search rows carry a status

@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import { z } from 'zod';
 import { query, withTransaction } from '../config/db';
 import { isAdminUser, requireAuth } from '../middlewares/authMiddleware';
 import { assertCanActOnStep, httpErr } from '../middlewares/authz';
@@ -12,9 +13,21 @@ import { extractRowPreview } from '../services/rowPreview';
 import { swrJson, SWR_HARD_TTL_SEC, invalidateCachePattern } from '../services/cache';
 import type pg from 'pg';
 import { canSeeAllApplications } from '../services/capabilities';
-import { ROUTE_ACTIVE_STATUSES, canActOnStatus, stepActionable, proxyCoveringStep } from '../services/stepGate';
+import { ROUTE_ACTIVE_STATUSES, canActOnStatus, stepActionable } from '../services/stepGate';
 import { resolveActingAuthority } from '../middlewares/authz';
 import { nextApplicationNumber } from '../services/applicationNumber';
+
+/* 承認時に支払情報を入力するステップ用 (migration 123).
+   There was no body schema here at all — `const { comment } = req.body`. A payment
+   date and an adjusted amount are not free text, so they get validated. */
+const ApproveSchema = z.object({
+  comment:           z.string().max(2000).optional(),
+  /* YYYY-MM-DD only. The same shape accountingRoutes uses, and the same shape the
+     column is read back as — anything else and the batch grouping stops matching. */
+  transfer_date:     z.string().regex(/^\d{4}-\d{2}-\d{2}$/, '振込予定日の形式が不正です').optional(),
+  adjusted_amount:   z.number().nonnegative().finite().optional(),
+  adjustment_reason: z.string().trim().min(1).max(2000).optional(),
+});
 
 const router = Router();
 router.use(requireAuth);
@@ -29,36 +42,22 @@ router.get('/pending/count', async (req: Request, res: Response): Promise<void> 
   try {
     const r = await query(
       systemView
-        ? `SELECT COUNT(*)::int AS total, 0::int AS proxy_total
+        ? `SELECT COUNT(*)::int AS total
            FROM approval_steps s
            JOIN applications a ON a.id = s.application_id
            WHERE s.status = 'PENDING'
              AND ${stepActionable('s')}
              AND a.archived_at IS NULL`
-        : `SELECT
-             (SELECT COUNT(*)::int FROM approval_steps s
-              JOIN applications a ON a.id = s.application_id
-              WHERE s.status = 'PENDING'
-                AND ${stepActionable('s')}
-                AND a.archived_at IS NULL
-                AND s.approver_id = $1) AS total,
-             (SELECT COUNT(DISTINCT a.id)::int
-              FROM applications a
-              JOIN approval_steps ps ON ps.application_id = a.id AND ps.status = 'PENDING'
-              WHERE ${stepActionable('ps')}
-                AND a.archived_at IS NULL
-                AND EXISTS (
-                  SELECT 1 FROM approval_steps ms
-                  WHERE ms.application_id = a.id
-                    AND ms.stage = ps.stage
-                    AND ms.status = 'WAITING'
-                    AND ms.approver_id = $1
-                    AND ms.step_order > ps.step_order
-                    AND ${proxyCoveringStep('ms')}
-                )) AS proxy_total`,
+        : `SELECT COUNT(*)::int AS total
+           FROM approval_steps s
+           JOIN applications a ON a.id = s.application_id
+           WHERE s.status = 'PENDING'
+             AND ${stepActionable('s')}
+             AND a.archived_at IS NULL
+             AND s.approver_id = $1`,
       systemView ? [] : [userId],
     );
-    res.json({ total: r.rows[0]?.total ?? 0, proxy_total: r.rows[0]?.proxy_total ?? 0 });
+    res.json({ total: r.rows[0]?.total ?? 0 });
   } catch (err) {
     console.error('[approvals] count failed:', err);
     res.status(500).json({ error: 'カウント取得に失敗しました' });
@@ -78,8 +77,74 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
   const cursor = decodeCursor(req.query.cursor);
   // 承認 / 確認 tab split must happen HERE, not on the client: filtering a fetched
   // page hides matches that live on later pages and reports the wrong total.
+  // The same reasoning governs every 絞り込み below — all of them are SQL predicates.
   const actionType = req.query.action_type === 'CONFIRM' || req.query.action_type === 'APPROVE'
     ? req.query.action_type : null;
+
+  const { template_id, date_from, date_to, applicant, keyword } =
+    req.query as Record<string, string | undefined>;
+  /* 稟議 / 精算. `stage` only ever holds RINGI | SETTLEMENT (migration 091 keeps the
+     acknowledgement phases in slot_type instead), so the whitelist is those two. */
+  const stage = req.query.stage === 'RINGI' || req.query.stage === 'SETTLEMENT'
+    ? req.query.stage : null;
+  /* template_id goes to a uuid column. Postgres raises 22P02 on a malformed value, which
+     would surface as a 500 for what is really a bad request, so it is shape-checked here
+     and otherwise ignored. */
+  const templateId = typeof template_id === 'string'
+    && /^[0-9a-f-]{36}$/i.test(template_id) ? template_id : null;
+  /* Condition array, same shape GET /approvals/history uses. Positional placeholders
+     were fine while the filter set was fixed at five; with nine optional ones, a fixed
+     $1..$n list means every addition renumbers the rest — and a renumbering mistake is
+     silent, because the types still line up. */
+  const conditions: string[] = [stepActionable('s'), 'a.archived_at IS NULL'];
+  const params: unknown[] = [];
+  let idx = 1;
+
+  /* Not systemView = only your own steps. systemView adds no predicate at all, which is
+     the point: it is capability-gated above, not filtered here. */
+  if (!systemView) {
+    conditions.push(`s.approver_id = $${idx++}`);
+    params.push(userId);
+  }
+  if (actionType) {
+    // COALESCE: legacy steps predate action_type and are approvals.
+    conditions.push(`COALESCE(s.action_type, 'APPROVE') = $${idx++}`);
+    params.push(actionType);
+  }
+  if (templateId) {
+    conditions.push(`a.template_id = $${idx++}`);
+    params.push(templateId);
+  }
+  if (date_from) {
+    conditions.push(`a.created_at >= $${idx++}`);
+    params.push(date_from);
+  }
+  if (date_to) {
+    // Inclusive end-of-day: 「～10/13」 must include everything submitted ON the 13th.
+    conditions.push(`a.created_at < ($${idx++}::date + INTERVAL '1 day')`);
+    params.push(date_to);
+  }
+  if (applicant) {
+    conditions.push(`u.full_name ILIKE $${idx++}`);
+    params.push(`%${applicant}%`);
+  }
+  if (keyword) {
+    // One param, three columns — 申請番号 or either title.
+    params.push(`%${keyword}%`);
+    const k = idx++;
+    conditions.push(`(a.application_number ILIKE $${k} OR t.title_ja ILIKE $${k} OR t.title ILIKE $${k})`);
+  }
+  if (stage) {
+    conditions.push(`s.stage = $${idx++}`);
+    params.push(stage);
+  }
+  if (cursor) {
+    conditions.push(`(a.created_at, a.id) < ($${idx++}::timestamptz, $${idx++}::uuid)`);
+    params.push(cursor.created_at, cursor.id);
+  }
+  const limitIdx  = idx++; params.push(limit + 1);
+  const offsetIdx = idx++; params.push(cursor ? 0 : offset);
+
   try {
     const result = await query(
       `SELECT
@@ -113,17 +178,10 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
          FROM approval_steps
          WHERE application_id = a.id AND stage = s.stage AND step_order / 100 = s.step_order / 100
        ) step_cnt ON TRUE
-       WHERE ${stepActionable('s')}
-         AND a.archived_at IS NULL
-         AND ($1 OR s.approver_id = $2)
-         AND ($7::text IS NULL OR COALESCE(s.action_type, 'APPROVE') = $7)
-         AND (
-           $3::timestamptz IS NULL
-           OR (a.created_at, a.id) < ($3::timestamptz, $4::uuid)
-         )
+       WHERE ${conditions.join('\n         AND ')}
        ORDER BY a.created_at DESC, a.id DESC
-       LIMIT $5 OFFSET $6`,
-      [systemView, userId, cursor?.created_at ?? null, cursor?.id ?? null, limit + 1, cursor ? 0 : offset, actionType],
+       LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+      params,
     );
     const rows    = result.rows;
     const total   = Number(rows[0]?.total_count ?? 0);
@@ -182,117 +240,21 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
   }
 });
 
-// GET /approvals/pending/proxy — apps the current user can proxy-approve
-// A user can proxy-approve when they have a WAITING step with step_order > the current PENDING step
-// in the same application+stage (i.e. they are a downstream approver in the chain).
-router.get('/pending/proxy', async (req: Request, res: Response): Promise<void> => {
-  const { id: userId } = req.user!;
-  const limit  = parsePageLimit(req.query.limit, APPROVAL_PAGE_SIZE, 100);
-  const cursor = decodeCursor(req.query.cursor);
-  try {
-    const result = await query(
-      `SELECT
-         a.id, a.application_number, a.status, a.created_at,
-         a.form_data, a.settlement_data, a.template_id, a.template_version_id,
-         t.title_ja AS template_name, t.title AS template_title_en,
-         t.pattern_id,
-         u.full_name   AS applicant_name,
-         u.avatar_url  AS applicant_avatar,
-         COALESCE(d.name, '—') AS department_name,
-         ps.id          AS current_step_id,
-         step_cnt.current_step,
-         ps.stage       AS current_stage,
-         ps.label       AS current_step_label,
-         ps.action_type AS current_step_action,
-         approver.full_name  AS current_approver_name,
-         approver.avatar_url AS current_approver_avatar,
-         step_cnt.total_steps,
-         COUNT(*) OVER() AS total_count
-       FROM applications a
-       JOIN form_templates t ON a.template_id = t.id
-       LEFT JOIN users u ON a.applicant_id = u.id
-       LEFT JOIN departments d ON d.id = u.department_id
-       JOIN approval_steps ps ON ps.application_id = a.id AND ps.status = 'PENDING'
-       LEFT JOIN users approver ON ps.approver_id = approver.id
-       LEFT JOIN LATERAL (
-         SELECT
-           COUNT(*) FILTER (WHERE status != 'CANCELLED' AND step_order <= ps.step_order)::int AS current_step,
-           COUNT(*) FILTER (WHERE status != 'CANCELLED')::int AS total_steps
-         FROM approval_steps
-         WHERE application_id = a.id AND stage = ps.stage AND step_order / 100 = ps.step_order / 100
-       ) step_cnt ON TRUE
-       WHERE ${stepActionable('ps')}
-         AND a.archived_at IS NULL
-         AND EXISTS (
-           SELECT 1 FROM approval_steps ms
-           WHERE ms.application_id = a.id
-             AND ms.stage       = ps.stage
-             AND ms.status      = 'WAITING'
-             AND ms.approver_id = $1
-             AND ms.step_order  > ps.step_order
-             AND ${proxyCoveringStep('ms')}
-         )
-         AND (
-           $2::timestamptz IS NULL
-           OR (a.created_at, a.id) < ($2::timestamptz, $3::uuid)
-         )
-       ORDER BY a.created_at DESC, a.id DESC
-       LIMIT $4`,
-      [userId, cursor?.created_at ?? null, cursor?.id ?? null, limit + 1],
-    );
-
-    const rows  = result.rows;
-    const total = Number(rows[0]?.total_count ?? 0);
-    const hasMore = rows.length > limit;
-    if (hasMore) rows.pop();
-
-    // Locked-version resolution — see /pending above for why (editing a form
-    // later must never corrupt an older row's subject/amount display).
-    const versionIds  = [...new Set(rows.map((r: any) => r.template_version_id).filter(Boolean) as string[])];
-    const templateIds = [...new Set(rows.map((r: any) => r.template_id as string))];
-    const byVersion  = new Map<string, { schema_definition: any; settlement_schema: any }>();
-    const byTemplate = new Map<string, { schema_definition: any; settlement_schema: any }>();
-    if (versionIds.length > 0) {
-      const sr = await query(
-        `SELECT id, schema_definition, settlement_schema
-         FROM form_template_versions WHERE id = ANY($1::uuid[])`,
-        [versionIds],
-      );
-      for (const s of sr.rows) byVersion.set(s.id as string, { schema_definition: s.schema_definition, settlement_schema: s.settlement_schema });
-    }
-    if (templateIds.length > 0) {
-      const sr = await query(
-        `SELECT template_id, schema_definition, settlement_schema
-         FROM form_template_versions
-         WHERE is_active = TRUE AND template_id = ANY($1::uuid[])`,
-        [templateIds],
-      );
-      for (const s of sr.rows) byTemplate.set(s.template_id as string, { schema_definition: s.schema_definition, settlement_schema: s.settlement_schema });
-    }
-
-    const items = rows.map((r: any) => {
-      const schemas = (r.template_version_id && byVersion.get(r.template_version_id)) || byTemplate.get(r.template_id);
-      const row_preview = extractRowPreview(schemas?.schema_definition, r.form_data, schemas?.settlement_schema, r.settlement_data);
-      const { form_data: _fd, settlement_data: _sd, template_id: _tid, template_version_id: _tvid, total_count: _, ...rest } = r;
-      return { ...rest, row_preview };
-    });
-
-    res.json({ items, hasMore, total, nextCursor: hasMore ? encodeCursor(items[items.length - 1]) : null });
-  } catch (err) {
-    console.error('[approvals] proxy pending failed:', err);
-    res.status(500).json({ error: '代理承認待ち一覧の取得に失敗しました' });
-  }
-});
-
-// ── Shared approve logic — used by single /:id/approve, bulk /bulk-approve, and /:id/proxy-approve ──
+// ── Shared approve logic — used by POST /:id/approve ──
 // Takes the WHOLE actor, never loose fields: the authority resolver needs cap_overrides, and
 // dropping it is exactly how per-user grants have silently stopped working before.
 type Actor = NonNullable<Request['user']>;
+interface PaymentEntry {
+  transfer_date?:     string;
+  adjusted_amount?:   number;
+  adjustment_reason?: string;
+}
+
 async function processSingleApprove(
   appId: string,
   actor: Actor,
   comment: string | undefined,
-  proxyUserId?: string, // When set: proxy route — records acted_as='PROXY'
+  payment: PaymentEntry = {},
 ): Promise<Record<string, unknown>> {
   const userId  = actor.id;
   const isAdmin = isAdminUser(actor);
@@ -306,7 +268,7 @@ async function processSingleApprove(
     const appStatus = String(appRow.rows[0].status);
 
     const currentStepRes = await client.query(
-      `SELECT id, step_order, approver_id, stage, action_type, label FROM approval_steps
+      `SELECT id, step_order, approver_id, stage, action_type, label, payment_entry FROM approval_steps
        WHERE application_id = $1 AND status = 'PENDING'
        ORDER BY step_order ASC LIMIT 1`,
       [appId],
@@ -316,7 +278,7 @@ async function processSingleApprove(
     }
     const currentStep = currentStepRes.rows[0] as {
       id: string; step_order: number; approver_id: string | null; stage: string;
-      action_type: string | null; label: string | null;
+      action_type: string | null; label: string | null; payment_entry: boolean;
     };
 
     // Status gate — must run AFTER the step is known, because the answer depends on
@@ -327,36 +289,13 @@ async function processSingleApprove(
       throw Object.assign(new Error(`Cannot approve from status: ${appStatus}`), { status: 409 });
     }
 
-    if (proxyUserId && !isAdmin) {
-      // Proxy-specific precondition: the actor must hold a WAITING step further down the same
-      // stage, AND that step must be part of the route. A 確認必須 slot is downstream of
-      // everyone by step_order but is circulation only, so it confers no authority over the
-      // approvals before it. 精算管理 is on the path and keeps proxy. See proxyCoveringStep.
-      const myStepRes = await client.query(
-        `SELECT id FROM approval_steps
-         WHERE application_id = $1 AND stage = $2 AND status = 'WAITING'
-           AND approver_id = $3 AND step_order > $4
-           AND ${proxyCoveringStep('')}
-         LIMIT 1`,
-        [appId, currentStep.stage, proxyUserId, currentStep.step_order],
-      );
-      if (myStepRes.rows.length === 0) {
-        throw Object.assign(
-          new Error('この申請を代理承認する権限がありません'),
-          { status: 403 },
-        );
-      }
-    }
-
     // Single authority gate, shared with return/reject. Also writes the audit row for an
     // override, and tells us what to persist as acted_as.
-    const actedAs = await resolveActingAuthority(client, actor, appId, currentStep, {
-      proxy: Boolean(proxyUserId),
-    });
+    const actedAs = await resolveActingAuthority(client, actor, appId, currentStep);
 
     // Segregation of duties on legacy unassigned steps: whoever approved the previous step
     // may not approve the next one too. Admins excepted (they unblock stuck routes).
-    if (!proxyUserId && !isAdmin && !currentStep.approver_id) {
+    if (!isAdmin && !currentStep.approver_id) {
       const prevActorRes = await client.query(
         `SELECT acted_by FROM approval_steps
          WHERE application_id = $1 AND stage = 'RINGI' AND status = 'APPROVED'
@@ -371,12 +310,98 @@ async function processSingleApprove(
       }
     }
 
+    /* 振込予定日・金額調整 — only the step an admin designated collects them.
+     *
+     * Placed AFTER resolveActingAuthority deliberately: an actor with no authority over
+     * this step must be refused before anything of theirs is written, and before the
+     * error message tells them what the step wants.
+     *
+     * Everything here runs inside the transaction processSingleApprove already opened,
+     * so the payment data and the approval commit together. There is no state where the
+     * route advanced without the date it was supposed to carry.
+     */
+    const wantsPayment = payment.transfer_date !== undefined
+                      || payment.adjusted_amount !== undefined;
+
+    /* BOTH FIELDS ARE OPTIONAL. The designated step OFFERS 振込予定日 and 金額調整;
+       it does not demand them. An approver who does not yet know the payment date
+       approves without one, and 経理 fills it in on the 精算管理 page exactly as before —
+       which is the behaviour every settlement had before this feature existed, so
+       nothing regresses when the field is left blank. */
+    /* Refuse payment data on a step that was never given that job. Cheap, and it stops
+       any approver writing a payment instruction through a step the admin did not
+       designate — the client only sends these when the step asks for them, so a request
+       that carries them anyway is either stale or hand-made. */
+    if (!currentStep.payment_entry && wantsPayment) {
+      throw Object.assign(
+        new Error('この承認ステップでは振込予定日・金額調整を入力できません'),
+        { status: 400 },
+      );
+    }
+    /* Same rule the accounting endpoint enforces: an adjusted payment amount with no
+       recorded reason is the thing an audit asks about later. */
+    if (payment.adjusted_amount !== undefined && !payment.adjustment_reason) {
+      throw Object.assign(new Error('調整理由を入力してください'), { status: 422 });
+    }
+
+    if (currentStep.payment_entry && wantsPayment) {
+      const adjusting = payment.adjusted_amount !== undefined;
+      /* Only the fields actually supplied are written. Blanking the whole row when an
+         approver skips a field would ERASE a 振込予定日 経理 had already set — the exact
+         kind of silent data loss that is hard to notice and impossible to recover.
+         Nothing supplied at all means no UPDATE runs (the `wantsPayment` guard above).
+
+         processed_by / processed_at are deliberately NOT touched. They mean "経理 handled
+         this"; an approver is not 経理, and overwriting them would make the accounting
+         page claim work that never happened. version is bumped on an amount change so
+         the accounting page's optimistic lock still notices the row moved under it. */
+      const sets: string[] = ['updated_at = CURRENT_TIMESTAMP'];
+      const vals: unknown[] = [appId];
+      if (payment.transfer_date !== undefined) {
+        vals.push(payment.transfer_date);
+        sets.push(`transfer_date = $${vals.length}::date`);
+      }
+      if (adjusting) {
+        vals.push(payment.adjusted_amount);   sets.push(`adjusted_amount = $${vals.length}`);
+        vals.push(payment.adjustment_reason); sets.push(`adjustment_reason = $${vals.length}`);
+        vals.push(userId);                    sets.push(`adjusted_by = $${vals.length}`);
+        sets.push('adjusted_at = CURRENT_TIMESTAMP', 'version = version + 1');
+      }
+      const upd = await client.query(
+        `UPDATE settlements SET ${sets.join(', ')} WHERE application_id = $1`,
+        vals,
+      );
+      if (upd.rowCount !== 1) {
+        throw Object.assign(new Error('精算記録が見つかりません'), { status: 409 });
+      }
+
+      if (adjusting) {
+        /* The SAME action name 経理's own adjuster writes, so one query still finds every
+           amount change whoever made it. Splitting it would hide half the history. */
+        await client.query(
+          `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+           VALUES ($3, 'SETTLEMENT_AMOUNT_ADJUSTED', 'application', $1, $2::jsonb)`,
+          [appId, JSON.stringify({
+            adjusted_amount:   payment.adjusted_amount,
+            adjustment_reason: payment.adjustment_reason,
+            via:               'approval',
+            step:              currentStep.step_order,
+            label:             currentStep.label,
+          }), userId],
+        );
+      }
+    }
+
     await client.query(
       `UPDATE approval_steps
        SET status = 'APPROVED', comment = $2, acted_at = CURRENT_TIMESTAMP,
-           acted_by = $3, acted_as = $4, proxy_approved_by = $5
+           acted_by = $3, acted_as = $4
        WHERE id = $1`,
-      [currentStep.id, comment ?? null, userId, actedAs, proxyUserId ?? null],
+      /* proxy_approved_by is deliberately NOT written any more — 代理承認 is retired.
+         The COLUMN stays: migration 092 backfilled acted_as from it, and rows approved
+         by proxy before the feature was withdrawn still carry both. Dropping it would
+         rewrite approved history. */
+      [currentStep.id, comment ?? null, userId, actedAs],
     );
 
     const nextStepRes = await client.query(
@@ -467,6 +492,9 @@ async function processSingleApprove(
         acted_as:    actedAs,
         assigned_to: currentStep.approver_id,
         comment:     comment ?? null,
+        ...(payment.transfer_date !== undefined
+          ? { transfer_date: payment.transfer_date }
+          : {}),
       }), userId],
     );
 
@@ -511,99 +539,18 @@ async function processSingleApprove(
   return result as Record<string, unknown>;
 }
 
-// POST /approvals/bulk-approve — approve multiple applications at once
-// Each runs in its own transaction → partial success allowed.
-// Body: { applicationIds: string[], comment?: string }
-router.post('/bulk-approve', async (req: Request, res: Response): Promise<void> => {
-  const { applicationIds, comment } = (req.body ?? {}) as {
-    applicationIds?: unknown;
-    comment?: string;
-  };
-  const { id: userId } = req.user!;
-  const isAdmin = isAdminUser(req.user);
-
-  if (!Array.isArray(applicationIds) || applicationIds.length === 0) {
-    res.status(400).json({ error: 'applicationIds (array) required' });
-    return;
-  }
-  if (applicationIds.length > 50) {
-    res.status(400).json({ error: 'Max 50 applications per bulk request' });
-    return;
-  }
-
-  try {
-    const results = await Promise.allSettled(
-      (applicationIds as string[]).map((id) =>
-        processSingleApprove(String(id), req.user!, comment),
-      ),
-    );
-
-    const succeeded: string[] = [];
-    const failed: { applicationId: string; reason: string }[] = [];
-    results.forEach((r, i) => {
-      if (r.status === 'fulfilled') {
-        succeeded.push((applicationIds as string[])[i]);
-      } else {
-        failed.push({
-          applicationId: (applicationIds as string[])[i],
-          reason: (r.reason as { message?: string })?.message ?? 'Unknown error',
-        });
-      }
-    });
-
-    void invalidateHistoryCache(userId);
-    res.json({ succeeded: succeeded.length, failed });
-  } catch (err) {
-    console.error('[approvals] bulk-approve failed:', err);
-    res.status(500).json({ error: '一括承認に失敗しました' });
-  }
-});
-
-// POST /approvals/bulk-proxy-approve — proxy-approve multiple applications at once
-// Body: { applicationIds: string[], comment?: string }
-router.post('/bulk-proxy-approve', async (req: Request, res: Response): Promise<void> => {
-  const { applicationIds, comment } = (req.body ?? {}) as { applicationIds?: unknown; comment?: string };
-  const { id: userId } = req.user!;
-  const isAdmin = isAdminUser(req.user);
-
-  if (!Array.isArray(applicationIds) || applicationIds.length === 0) {
-    res.status(400).json({ error: 'applicationIds (array) required' });
-    return;
-  }
-  if (applicationIds.length > 50) {
-    res.status(400).json({ error: 'Max 50 applications per bulk request' });
-    return;
-  }
-
-  try {
-    const results = await Promise.allSettled(
-      (applicationIds as string[]).map((id) =>
-        processSingleApprove(String(id), req.user!, comment, userId),
-      ),
-    );
-
-    const succeeded: string[] = [];
-    const failed: { applicationId: string; reason: string }[] = [];
-    results.forEach((r, i) => {
-      if (r.status === 'fulfilled') succeeded.push((applicationIds as string[])[i]);
-      else failed.push({ applicationId: (applicationIds as string[])[i], reason: (r.reason as { message?: string })?.message ?? 'Unknown error' });
-    });
-
-    void invalidateHistoryCache(userId);
-    res.json({ succeeded: succeeded.length, failed });
-  } catch (err) {
-    console.error('[approvals] bulk-proxy-approve failed:', err);
-    res.status(500).json({ error: '一括代理承認に失敗しました' });
-  }
-});
-
 // POST /approvals/:id/approve
 router.post('/:id/approve', async (req: Request, res: Response): Promise<void> => {
   const { id } = req.params;
-  const { comment } = (req.body ?? {}) as { comment?: string };
+  const parsed = ApproveSchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message ?? '入力内容が不正です' });
+    return;
+  }
+  const { comment, ...payment } = parsed.data;
   const { id: userId } = req.user!;
   try {
-    const result = await processSingleApprove(String(id), req.user!, comment);
+    const result = await processSingleApprove(String(id), req.user!, comment, payment);
     void invalidateHistoryCache(userId);
     const status = (result as { status?: string }).status;
     const isFinal = status === 'APPROVED' || status === 'COMPLETED' || status === 'SETTLEMENT_APPROVED';
@@ -626,31 +573,6 @@ router.post('/:id/approve', async (req: Request, res: Response): Promise<void> =
     if (e.status) { res.status(e.status).json({ error: e.message }); return; }
     console.error('[approvals] approve failed:', err);
     res.status(500).json({ error: '承認処理に失敗しました' });
-  }
-});
-
-// POST /approvals/:id/proxy-approve
-// Actor must be an assigned downstream approver (WAITING step at higher step_order).
-// Approves the current PENDING step on behalf of its assigned approver, then
-// advances the workflow — actor's own WAITING step becomes PENDING as usual.
-router.post('/:id/proxy-approve', async (req: Request, res: Response): Promise<void> => {
-  const { id } = req.params;
-  const { comment } = (req.body ?? {}) as { comment?: string };
-  const { id: userId } = req.user!;
-  try {
-    const result = await processSingleApprove(String(id), req.user!, comment, userId);
-    const status = (result as { status?: string }).status;
-    const isFinal = status === 'APPROVED' || status === 'COMPLETED' || status === 'SETTLEMENT_APPROVED';
-    res.json({
-      message: isFinal ? '代理承認（最終）しました' : '代理承認しました — 次のステップに送付しました',
-      application: result,
-      final: isFinal,
-    });
-  } catch (err: unknown) {
-    const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
-    console.error('[approvals] proxy-approve failed:', err);
-    res.status(500).json({ error: '代理承認処理に失敗しました' });
   }
 });
 

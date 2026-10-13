@@ -16,8 +16,13 @@ import { notifyApplicationEvent } from '../services/notificationService';
 import type pg from 'pg';
 
 // ── Request schemas ───────────────────────────────────────────────────────────
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
 const PatchSettlementSchema = z.object({
-  transfer_date:   z.string().nullable().optional(),
+  /* isoDate, not a bare string. This accepted ANY string and leaned on Postgres to
+     reject garbage — while the filter params on this same router already validated.
+     A 振込日 is a payment instruction; it gets the same check. */
+  transfer_date:   isoDate.nullable().optional(),
   accounting_note: z.string().max(2000).optional(),
 });
 
@@ -31,7 +36,6 @@ const AdjustAmountSchema = z.object({
 
 const yen = (n: number): string => Math.round(n).toLocaleString('ja-JP');
 
-const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const CsvExportSchema = z.object({
   ids:       z.array(z.string().uuid()).optional(),
   selectAll: z.boolean().optional(),
@@ -119,7 +123,13 @@ router.get('/settlements', async (req: Request, res: Response): Promise<void> =>
          s.actual_amount,
          s.currency,
          s.status        AS settlement_status,
-         s.transfer_date,
+         /* TO_CHAR, not the bare column. node-postgres has no DATE type parser here,
+            so a DATE arrives as a JS Date at server-local midnight and JSON-serialises
+            to the PREVIOUS day under JST (2026-05-14 -> "2026-05-13T15:00:00.000Z").
+            That already blanked the 振込日 input in DateEditor — the value is not
+            YYYY-MM-DD, so input[type=date] rejects it — and any client slicing the
+            first 10 chars booked the payment a day early. */
+         TO_CHAR(s.transfer_date, 'YYYY-MM-DD') AS transfer_date,
          s.accounting_note,
          s.adjusted_amount,
          s.adjustment_reason,
@@ -224,6 +234,74 @@ router.get('/settlements', async (req: Request, res: Response): Promise<void> =>
 // Approvals page; accounting only does the final close.
 
 // ── PATCH /accounting/settlements/:id ────────────────────────────────────────
+/* REGISTERED BEFORE /settlements/:id ON PURPOSE. Express matches in declaration
+   order and both are PATCH /settlements/<one segment>, so declared after the :id
+   route this would never run — 'transfer-date' would be read as an id and fail as
+   a malformed uuid. Keep it above. */
+// ── 振込予定日の一括変更 ─────────────────────────────────────────────
+// Operates on the EXPLICIT selection, not on "everything sharing a date": moving a
+// payment run is a selective act, closing one is not.
+router.patch('/settlements/transfer-date', async (req: Request, res: Response): Promise<void> => {
+  const parsed = z.object({
+    ids:           z.array(z.string().uuid()).min(1).max(MAX_BATCH),
+    transfer_date: isoDate.nullable(),
+  }).safeParse(req.body ?? {});
+  if (!parsed.success) { res.status(400).json({ error: '入力内容が不正です' }); return; }
+  const { ids, transfer_date } = parsed.data;
+
+  try {
+    const result = await withTransaction(async (client: pg.PoolClient) => {
+      /* The status guard stops a date being rewritten on a settlement that has already
+         been closed — that row's money has moved, and its date is now history. */
+      const upd = await client.query(
+        `UPDATE settlements
+            SET transfer_date = $2::date, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ANY($1::uuid[]) AND status = 'PENDING_VERIFICATION'
+          RETURNING application_id`,
+        [ids, transfer_date],
+      );
+      const appIds = (upd.rows as { application_id: string }[]).map((r) => r.application_id);
+
+      /* One audit row for the act. The single PATCH writes none at all — a pre-existing
+         gap this one does not inherit. */
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'SETTLEMENT_TRANSFER_DATE_BULK', 'settlement', NULL, $2::jsonb)`,
+        [req.user!.id, JSON.stringify({
+          transfer_date, requested: ids.length, updated: appIds.length,
+          application_ids: appIds,
+        })],
+      );
+
+      const recipients = new Set<string>();
+      for (const appId of appIds) {
+        const r = await computeApplicationRecipients(client, appId, { includeAccounting: true });
+        r.forEach((x) => recipients.add(x));
+        await insertOutboxEvent(client, {
+          event_type:         'SETTLEMENT_ACTION',
+          entity_type:        'application',
+          entity_id:          appId,
+          recipient_user_ids: r,
+          payload:            { type: 'update', applicationId: appId },
+        });
+      }
+      return { appIds, recipients: [...recipients] };
+    });
+
+    invalidateDashboardCache(result.recipients);
+    res.json({
+      message: `${result.appIds.length}件の振込予定日を更新しました`,
+      updated: result.appIds.length,
+      skipped: ids.length - result.appIds.length,
+    });
+  } catch (err: unknown) {
+    const e = err as { status?: number; message?: string };
+    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    console.error('[accounting] bulk transfer-date failed:', err);
+    res.status(500).json({ error: '振込予定日の一括変更に失敗しました' });
+  }
+});
+
 router.patch('/settlements/:id', async (req: Request, res: Response): Promise<void> => {
   const parsed = PatchSettlementSchema.safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }); return; }
@@ -261,7 +339,8 @@ router.patch('/settlements/:id', async (req: Request, res: Response): Promise<vo
         `UPDATE settlements
          SET ${setClauses.join(', ')}
          WHERE id = $${idx}
-         RETURNING id, application_id, transfer_date, accounting_note, processed_at`,
+         RETURNING id, application_id, TO_CHAR(transfer_date, 'YYYY-MM-DD') AS transfer_date,
+                   accounting_note, processed_at`,
         values,
       );
       if (r.rows.length === 0) {
@@ -404,66 +483,84 @@ router.patch('/settlements/:id/amount', async (req: Request, res: Response): Pro
 // ── POST /accounting/settlements/:id/close ────────────────────────────────────
 // Phase 2 closure: settlement workflow already done (SETTLEMENT_APPROVED),
 // accounting user confirms transfer_date then marks COMPLETED.
+/**
+ * Close ONE settlement. The single 確定 button and the 一括確定 batch both call this.
+ *
+ * Extracted rather than copied, and that is the whole reason a bulk close is
+ * defensible at all. Because the batch loops THIS function, it writes one
+ * `audit_logs` ACCOUNTING_CLOSE row and one outbox event PER APPLICATION — never one
+ * per batch. Nothing downstream (notifications, SSE, 承認履歴) can tell a batch from N
+ * individual clicks, which is the condition under which closing in bulk is the same
+ * act as closing one at a time.
+ *
+ * Caller owns the transaction and the row lock.
+ */
+async function closeOne(
+  client: pg.PoolClient,
+  settlementId: string,
+  actorId: string,
+): Promise<{ application_id: string; recipients: string[] }> {
+  const sRow = await client.query(
+    `SELECT s.id, TO_CHAR(s.transfer_date, 'YYYY-MM-DD') AS transfer_date,
+            a.id AS application_id, a.status
+     FROM settlements s
+     JOIN applications a ON a.id = s.application_id
+     WHERE s.id = $1 FOR UPDATE`,
+    [settlementId],
+  );
+  if (sRow.rows.length === 0) {
+    throw Object.assign(new Error('精算記録が見つかりません'), { status: 404 });
+  }
+  const row = sRow.rows[0] as {
+    id: string; transfer_date: string | null;
+    application_id: string; status: string;
+  };
+
+  if (row.status !== 'SETTLEMENT_APPROVED') {
+    throw Object.assign(
+      new Error(`承認が完了していないため精算を締めることができません (現在: ${row.status})`),
+      { status: 409 },
+    );
+  }
+  if (!row.transfer_date) {
+    throw Object.assign(new Error('振込日を入力してから締めてください'), { status: 422 });
+  }
+
+  await client.query(
+    `UPDATE applications SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP WHERE id = $1`,
+    [row.application_id],
+  );
+  await client.query(
+    `UPDATE settlements
+     SET status = 'PROCESSED', processed_at = CURRENT_TIMESTAMP, processed_by = $2
+     WHERE id = $1`,
+    [settlementId, actorId],
+  );
+  await client.query(
+    `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+     VALUES ($2, 'ACCOUNTING_CLOSE', 'application', $1, '{}'::jsonb)`,
+    [row.application_id, actorId],
+  );
+
+  const recipients = await computeApplicationRecipients(client, row.application_id, { includeAccounting: true });
+  await insertOutboxEvent(client, {
+    event_type:         'APPROVAL_ACTION',
+    entity_type:        'application',
+    entity_id:          row.application_id,
+    recipient_user_ids: recipients,
+    payload:            { type: 'accounting_close', applicationId: row.application_id },
+  });
+
+  return { application_id: row.application_id, recipients };
+}
+
 router.post('/settlements/:id/close', async (req: Request, res: Response): Promise<void> => {
   const { id } = req.params;
 
   try {
-    const result = await withTransaction(async (client: pg.PoolClient) => {
-      // Lock + validate
-      const sRow = await client.query(
-        `SELECT s.id, s.transfer_date, a.id AS application_id, a.status
-         FROM settlements s
-         JOIN applications a ON a.id = s.application_id
-         WHERE s.id = $1 FOR UPDATE`,
-        [id],
-      );
-      if (sRow.rows.length === 0) {
-        throw Object.assign(new Error('精算記録が見つかりません'), { status: 404 });
-      }
-      const row = sRow.rows[0] as {
-        id: string; transfer_date: string | null;
-        application_id: string; status: string;
-      };
-
-      if (row.status !== 'SETTLEMENT_APPROVED') {
-        throw Object.assign(
-          new Error(`承認が完了していないため精算を締めることができません (現在: ${row.status})`),
-          { status: 409 },
-        );
-      }
-      if (!row.transfer_date) {
-        throw Object.assign(new Error('振込日を入力してから締めてください'), { status: 422 });
-      }
-
-      // Mark application COMPLETED
-      await client.query(
-        `UPDATE applications SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP WHERE id = $1`,
-        [row.application_id],
-      );
-      // Mark settlement PROCESSED
-      await client.query(
-        `UPDATE settlements
-         SET status = 'PROCESSED', processed_at = CURRENT_TIMESTAMP, processed_by = $2
-         WHERE id = $1`,
-        [id, req.user!.id],
-      );
-      await client.query(
-        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
-         VALUES ($2, 'ACCOUNTING_CLOSE', 'application', $1, '{}'::jsonb)`,
-        [row.application_id, req.user!.id],
-      );
-
-      const recipients = await computeApplicationRecipients(client, row.application_id, { includeAccounting: true });
-      await insertOutboxEvent(client, {
-        event_type:         'APPROVAL_ACTION',
-        entity_type:        'application',
-        entity_id:          row.application_id,
-        recipient_user_ids: recipients,
-        payload:            { type: 'accounting_close', applicationId: row.application_id },
-      });
-
-      return { application_id: row.application_id, recipients };
-    });
+    const result = await withTransaction(
+      (client: pg.PoolClient) => closeOne(client, String(id), req.user!.id),
+    );
 
     // Bust Redis dashboard caches so the next refetch (triggered by SSE) gets fresh counts.
     // Same pattern as approvalRoutes / applicationRoutes.
@@ -578,6 +675,148 @@ router.get('/settlements/csv', async (_req: Request, res: Response): Promise<voi
     error:  'この同期エンドポイントは廃止されました。POST /accounting/settlements/csv/export を使用してください。',
     hint:   'See accountingRoutes.ts header comment for the new flow.',
   });
+});
+
+
+// ── 一括確定 ──────────────────────────────────────────────────────────
+// 「現在の精算を締める」— the batch is exactly what the operator TICKED.
+//
+// It was briefly keyed on 振込予定日 instead, so one click closed every settlement
+// scheduled for that date. That reads well — a date is a bank transfer run — but it
+// reaches rows beyond the page, refuses a mixed selection, and cannot touch the rows
+// that have no date yet, which in practice is most of them. Closing what is on screen
+// and ticked is both safer and what 一括確定 was actually asked for.
+//
+// WHY THIS IS NOT THE 一括承認 WE JUST DELETED. Bulk approve collapsed N distinct
+// authority decisions into one click: each step encodes who held authority over THAT
+// step, and resolveActingAuthority had to run per step with its own override audit row.
+// Closing has none of that shape. One actor, one capability (can_settle, enforced on the
+// whole router), and every row has ALREADY passed its full audited route —
+// `a.status = 'SETTLEMENT_APPROVED'` is the proof. This grants nothing the operator did
+// not already have on each row's own 確定 button, and because it loops closeOne the audit
+// trail is identical to clicking them one by one.
+
+const MAX_BATCH = 500;
+
+/** Rows a 一括確定 for this date would actually close, and how many it would skip. */
+const closeBatchIds = z.object({
+  ids: z.array(z.string().uuid()).min(1).max(MAX_BATCH),
+});
+
+/**
+ * What a 一括確定 of THIS selection would actually do.
+ *
+ * Takes ids rather than a date: the batch is exactly what the operator ticked, so a
+ * row they cannot see can never be closed by it. That also means mixed 振込予定日 and
+ * rows with no date at all are fine — the only thing that decides eligibility is
+ * whether the settlement finished its route.
+ *
+ * Still a server-side count rather than one taken from the page: some ticked rows may
+ * have been closed by another accountant since the list was loaded, and the dialog
+ * should say so before anything happens.
+ */
+router.post('/settlements/close-batch/preview', async (req: Request, res: Response): Promise<void> => {
+  const parsed = closeBatchIds.safeParse(req.body ?? {});
+  if (!parsed.success) { res.status(400).json({ error: '選択内容が不正です' }); return; }
+  try {
+    const r = await query(
+      `SELECT count(*) FILTER (WHERE a.status = 'SETTLEMENT_APPROVED'
+                                 AND s.status = 'PENDING_VERIFICATION')::int AS eligible,
+              count(*) FILTER (WHERE NOT (a.status = 'SETTLEMENT_APPROVED'
+                                      AND s.status = 'PENDING_VERIFICATION'))::int AS ineligible,
+              /* NAMED, not merely counted. 「3件に振込予定日がありません」 sends the
+                 operator hunting through the list; the application numbers tell them
+                 exactly which rows to fix. */
+              COALESCE(array_agg(a.application_number ORDER BY a.application_number)
+                       FILTER (WHERE s.transfer_date IS NULL
+                                 AND a.status = 'SETTLEMENT_APPROVED'
+                                 AND s.status = 'PENDING_VERIFICATION'), '{}') AS missing_date
+         FROM settlements s
+         JOIN applications a ON a.id = s.application_id
+        WHERE s.id = ANY($1::uuid[])`,
+      [parsed.data.ids],
+    );
+    const row = r.rows[0] as { eligible: number; ineligible: number; missing_date: string[] };
+    res.json({ selected: parsed.data.ids.length, ...row });
+  } catch (err) {
+    console.error('[accounting] close-batch preview failed:', err);
+    res.status(500).json({ error: '対象件数の取得に失敗しました' });
+  }
+});
+
+router.post('/settlements/close-batch', async (req: Request, res: Response): Promise<void> => {
+  const parsed = closeBatchIds.safeParse(req.body ?? {});
+  if (!parsed.success) { res.status(400).json({ error: '選択内容が不正です' }); return; }
+  const { ids } = parsed.data;
+
+  try {
+    const result = await withTransaction(async (client: pg.PoolClient) => {
+      /* ORDER BY s.id gives a deterministic lock order, so two accountants running a
+         batch at the same moment queue behind each other instead of deadlocking.
+         Deliberately NOT SKIP LOCKED: skipping would silently under-close and then
+         report a count that never happened.
+
+         The status filter means a row someone else closed a second ago is simply not
+         in the set, rather than throwing and losing the whole batch. */
+      const targets = (await client.query(
+        `SELECT s.id, s.transfer_date, a.application_number
+           FROM settlements s
+           JOIN applications a ON a.id = s.application_id
+          WHERE s.id = ANY($1::uuid[])
+            AND a.status = 'SETTLEMENT_APPROVED'
+            AND s.status = 'PENDING_VERIFICATION'
+          ORDER BY s.id
+          FOR UPDATE OF s`,
+        [ids],
+      )) as { rows: { id: string; transfer_date: string | null; application_number: string | null }[] };
+      if (targets.rows.length === 0) {
+        throw Object.assign(
+          new Error('確定できる精算が選択されていません（承認完了前または確定済みです）'),
+          { status: 422 },
+        );
+      }
+
+      /* FAIL FAST on a missing 振込予定日, before a single row is closed.
+         closeOne refuses one without a date — the same rule the per-row 確定 button has
+         always had — so without this check a batch of fifty containing one dateless row
+         would close nothing and roll the whole transaction back with an error naming
+         only that row's settlement. Checking here turns that into a clear refusal that
+         names every row needing attention, and nothing is attempted. */
+      const missing = targets.rows.filter((t) => !t.transfer_date);
+      if (missing.length > 0) {
+        const nums = missing.map((m) => m.application_number ?? m.id).join('、');
+        throw Object.assign(
+          new Error(`振込予定日が未入力の精算があります。先に入力してください：${nums}`),
+          { status: 422, missing: missing.map((m) => m.application_number) },
+        );
+      }
+
+      const applicationIds: string[] = [];
+      const recipients = new Set<string>();
+      for (const t of targets.rows) {
+        const one = await closeOne(client, t.id, req.user!.id);
+        applicationIds.push(one.application_id);
+        one.recipients.forEach((r) => recipients.add(r));
+      }
+      return { applicationIds, recipients: [...recipients] };
+    });
+
+    invalidateDashboardCache(result.recipients);
+    const skipped = ids.length - result.applicationIds.length;
+    res.json({
+      message: skipped > 0
+        ? `${result.applicationIds.length}件の精算を確定しました（${skipped}件は対象外）`
+        : `${result.applicationIds.length}件の精算を確定しました`,
+      closed:          result.applicationIds.length,
+      skipped,
+      application_ids: result.applicationIds,
+    });
+  } catch (err: unknown) {
+    const e = err as { status?: number; message?: string };
+    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    console.error('[accounting] close-batch failed:', err);
+    res.status(500).json({ error: '一括確定に失敗しました' });
+  }
 });
 
 export default router;

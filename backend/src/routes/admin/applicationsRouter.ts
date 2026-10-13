@@ -162,7 +162,12 @@ router.get('/applications/:id', async (req: Request, res: Response): Promise<voi
       ),
       query(
         `SELECT s.id, s.expected_amount, s.actual_amount, s.status,
-                s.transfer_date, s.transfer_proof_url, s.accounting_note,
+                /* TO_CHAR like every other read of this column. Left bare, this endpoint
+                   shipped an ISO timestamp while accountingRoutes and the detail page
+                   shipped YYYY-MM-DD — the same field in two formats, which is how a
+                   date silently lands a day out in one screen and not another. */
+                TO_CHAR(s.transfer_date, 'YYYY-MM-DD') AS transfer_date,
+                s.transfer_proof_url, s.accounting_note,
                 s.processed_at, s.processed_by, s.settlement_data,
                 s.created_at, s.updated_at,
                 proc.full_name AS processed_by_name

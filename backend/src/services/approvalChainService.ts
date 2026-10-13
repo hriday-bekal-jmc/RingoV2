@@ -31,6 +31,8 @@ interface SlotRow {
   label_ja:   string;
   slot_type:  SlotType;
   sort_order: number;
+  /** 振込予定日・金額調整 are entered at THIS slot's approval (migration 123). */
+  payment_entry?: boolean;
 }
 
 interface SlotAssignment extends SlotRow {
@@ -242,7 +244,7 @@ async function resolvePatternId(client: pg.PoolClient, ctx: ChainContext): Promi
 
 async function loadPatternSlots(client: pg.PoolClient, patternId: string): Promise<SlotRow[]> {
   const res = await client.query(
-    `SELECT s.id, s.slot_code, s.label_ja, s.slot_type, s.sort_order
+    `SELECT s.id, s.slot_code, s.label_ja, s.slot_type, s.sort_order, s.payment_entry
      FROM approval_pattern_slots aps
      JOIN approval_slots s ON s.id = aps.slot_id
      WHERE aps.pattern_id = $1
@@ -263,7 +265,7 @@ async function loadUserSlotAssignments(
   // Priority: user slot → dept slot fallback → NULL (skip)
   // COALESCE(uas.approver_id, das.approver_id): user assignment wins; dept is fallback when user row absent or NULL
   const res = await client.query(
-    `SELECT s.id AS slot_id, s.slot_code, s.label_ja, s.slot_type, s.sort_order,
+    `SELECT s.id AS slot_id, s.slot_code, s.label_ja, s.slot_type, s.sort_order, s.payment_entry,
             COALESCE(uas.approver_id, das.approver_id) AS approver_id
      FROM approval_slots s
      LEFT JOIN user_approval_slots uas ON uas.slot_id = s.id AND uas.user_id = $1
@@ -595,6 +597,11 @@ export function buildChain(
         action_type: (slot.slot_type === 'CONFIRM' || slot.slot_type === 'SETTLE_MGR')
           ? 'CONFIRM' : 'APPROVE',
         stage:       slot.slot_type,
+      /* Only a SETTLEMENT slot can carry this. A flag ticked on a RINGI or CONFIRM
+         slot is a deliberate NO-OP: there is no settlement row to write a 振込予定日
+         or a 金額調整 to at that point in the flow, so the obligation would be
+         unsatisfiable and the approval unpassable. */
+        payment_entry: slot.slot_type === 'SETTLEMENT' && slot.payment_entry === true,
         inactive:        true,
         inactive_reason: keepCut.reason(slot.slot_type),
       });
@@ -610,6 +617,11 @@ export function buildChain(
       label:       slot.label_ja,
       action_type: actionType,
       stage:       slot.slot_type,
+      /* Only a SETTLEMENT slot can carry this. A flag ticked on a RINGI or CONFIRM
+         slot is a deliberate NO-OP: there is no settlement row to write a 振込予定日
+         or a 金額調整 to at that point in the flow, so the obligation would be
+         unsatisfiable and the approval unpassable. */
+      payment_entry: slot.slot_type === 'SETTLEMENT' && slot.payment_entry === true,
     });
 
     // Condition matched on this phase → this slot is the last one it runs. Everything

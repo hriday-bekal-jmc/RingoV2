@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { canActOnStatus, stepActionable, ROUTE_ACTIVE_STATUSES, ACK_TAIL_STATUSES, proxyCoveringStep } from './stepGate';
+import { canActOnStatus, stepActionable, ROUTE_ACTIVE_STATUSES, ACK_TAIL_STATUSES } from './stepGate';
 
 // 1. Mid-route: everything is actionable.
 for (const st of ROUTE_ACTIVE_STATUSES) {
@@ -39,37 +39,32 @@ assert.ok(sql.includes("'PENDING_APPROVAL'") && sql.includes("'PENDING_SETTLEMEN
 assert.ok(!sql.includes("'REJECTED'") && !sql.includes("'CANCELLED'"), 'dead statuses excluded');
 assert.ok(stepActionable('ps').includes('ps.action_type'), 'alias is honoured');
 
-// 6. 代理承認 — a 確認必須 slot confers no authority over the approvals before it.
-//    `stage` is only RINGI | SETTLEMENT, so a 確認必須 step sits in stage RINGI with a HIGHER
-//    step_order than every 承認 step; on "same stage, later step_order" alone its holder was
-//    offered 代理承認 for the whole route ahead of them.
-//    Keyed on slot_type, NOT action_type: 精算管理 carries action_type='CONFIRM' as well but is
-//    on the settlement path and must keep its 代理承認.
-assert.equal(proxyCoveringStep('ms'), "COALESCE(ms.slot_type, '') <> 'CONFIRM'");
-assert.equal(proxyCoveringStep(''),   "COALESCE(slot_type, '') <> 'CONFIRM'", 'unaliased form for single-table queries');
-assert.ok(!proxyCoveringStep('ms').includes('action_type'), 'must not key on action_type — that catches 精算管理');
-
-// Every place that asks "may this actor proxy?" must apply it. Three call sites answer the same
-// question — the badge count, the 代理承認 list, and the write-side check — and a badge that
-// counts what the list will not show, or a list that offers what the server will refuse, is the
-// exact drift this fix is about.
+/* 6. 代理承認 is RETIRED — this is now a guard against it coming back.
+ *
+ * The old assertions pinned `proxyCoveringStep` and required exactly three call sites to
+ * apply it, because a badge that counts what the list will not show is its own bug. The
+ * feature is gone, so the useful assertion inverts: NO proxy predicate should exist.
+ *
+ * A proxy predicate is recognisable by the covering step it looked for — a WAITING step
+ * LATER in the chain. `status = 'WAITING'` alone is not enough: the file also cancels
+ * downstream WAITING steps and picks the next one, and neither is an authority question.
+ *
+ * Worth keeping rather than deleting: the thing that made this subtle the first time was a
+ * FOURTH copy in dashboardRoutes.ts that no test covered and that silently drifted. So this
+ * check now reads both files.
+ */
 {
-  // Path relative to the repo root: this file is run as `npx tsx src/services/stepGate.test.ts`.
-  const src   = readFileSync('src/routes/approvalRoutes.ts', 'utf8');
-  const lines = src.split('\n');
-  // A proxy predicate is recognisable by the covering step it looks for: a WAITING step LATER in
-  // the chain. `status = 'WAITING'` alone is not enough — the file also cancels downstream WAITING
-  // steps and picks the next one, and neither is an authority question.
-  const found = lines
-    .map((line, i) => ({ line, i }))
-    .filter(({ line, i }) =>
-      line.includes("'WAITING'") && /step_order\s*>/.test(lines.slice(i, i + 4).join('\n')));
+  // Paths relative to the repo root: run as `npx tsx src/services/stepGate.test.ts`.
+  for (const file of ['src/routes/approvalRoutes.ts', 'src/routes/dashboardRoutes.ts']) {
+    const lines = readFileSync(file, 'utf8').split('\n');
+    const found = lines
+      .map((line, i) => ({ line, i }))
+      .filter(({ line, i }) =>
+        line.includes("'WAITING'") && /step_order\s*>/.test(lines.slice(i, i + 4).join('\n')));
 
-  assert.equal(found.length, 3, `expected 3 proxy predicates in approvalRoutes, found ${found.length}`);
-  for (const { i } of found) {
-    assert.ok(
-      lines.slice(i, i + 6).join('\n').includes('proxyCoveringStep'),
-      `proxy predicate at approvalRoutes.ts:${i + 1} does not exclude acknowledgement steps`,
+    assert.equal(
+      found.length, 0,
+      `${file}: 代理承認 was removed, but a proxy predicate came back around line ${(found[0]?.i ?? -1) + 1}`,
     );
   }
 }

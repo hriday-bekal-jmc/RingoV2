@@ -103,7 +103,12 @@ export async function assertCanReadApp(
   if (r.rows.length === 0) throw httpErr(403, 'この申請を閲覧する権限がありません');
 }
 
-/** Under what authority an actor acted on a step. Persisted on approval_steps.acted_as. */
+/** Under what authority an actor acted on a step. Persisted on approval_steps.acted_as.
+ *
+ *  'PROXY' is no longer PRODUCED — 代理承認 was retired — but it stays in the union
+ *  because rows approved by proxy before then still carry it, and the history views read
+ *  it (components/common/ActedAs.tsx). Removing the member would make an audit trail
+ *  change its story, which is the one thing it must never do. */
 export type ActedAs = 'SELF' | 'PROXY' | 'ADMIN' | 'APPROVE_ALL';
 
 interface ActableStep {
@@ -114,33 +119,24 @@ interface ActableStep {
 }
 
 /**
- * THE authority gate for acting on an approval step. Every action path — approve, proxy,
- * return, reject, bulk — must resolve through this one function, so an override can never
- * be granted on one path and left unrecorded on another (it was: approve had its own
- * inline check and audited nothing, while return/reject audited 全社承認 only).
+ * THE authority gate for acting on an approval step. Every action path — approve, return,
+ * reject, bulk — must resolve through this one function, so an override can never be
+ * granted on one path and left unrecorded on another (it was: approve had its own inline
+ * check and audited nothing, while return/reject audited 全社承認 only).
  *
  * Returns the authority to persist in approval_steps.acted_as, and writes the audit row
  * for the overrides. Throws 403 when the actor has no authority at all.
  *
- * Order matters: SELF is checked before EVERYTHING (proxy included), so acting on your own
- * step is recorded as SELF — never as 管理者代行 or 代理承認 for yourself.
+ * Order matters: SELF is checked first, so acting on your own step is recorded as SELF —
+ * never as 管理者代行 for yourself.
  */
 export async function resolveActingAuthority(
   client: pg.PoolClient,
   actor: Actor,
   appId: string,
   step: ActableStep,
-  opts: { proxy?: boolean } = {},
 ): Promise<ActedAs> {
-  // SELF first, ALWAYS — including on the proxy route. Bulk-approving from the 代理承認
-  // list walks a whole chain, and some of those steps can be the actor's OWN. Stamping
-  // those PROXY produced "代理承認 · Acted for <themselves>", which is nonsense and makes
-  // the audit trail claim a delegation that never happened.
   if (step.approver_id === actor.id) return 'SELF';
-
-  // Proxy is an explicit, separately-authorized route (the caller has already verified the
-  // actor holds a downstream WAITING step), so it names itself.
-  if (opts.proxy) return 'PROXY';
 
   // Unassigned step — legacy routes only; the slot system always sets approver_id. Nobody
   // in particular was expected, so there is no discrepancy to surface: SELF.

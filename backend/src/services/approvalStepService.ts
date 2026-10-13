@@ -16,6 +16,11 @@ export interface ResolvedStep {
   approver_id:     string;
   label:           string;
   action_type:     string;
+  /** PERSISTED and load-bearing (migration 123). True on the one SETTLEMENT step an
+   *  admin designated to enter 振込予定日 / 金額調整. Stamped at chain-build time,
+   *  like action_type, so moving the flag cannot change what an already-pending step
+   *  demands out from under the approver looking at it. */
+  payment_entry?:  boolean;
   // Preview-only enrichment (not stored in approval_steps)
   approver_name?:   string;
   approver_avatar?: string | null;

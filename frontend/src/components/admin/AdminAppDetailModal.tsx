@@ -674,7 +674,7 @@ function SettlementCard({ s, lang, dateLocale }: { s: SettlementRow; lang: 'ja' 
         <KVField label={lang === 'en' ? 'Expected' : '概算金額'} value={`¥${Number(s.expected_amount ?? 0).toLocaleString()}`} />
         <KVField label={lang === 'en' ? 'Actual'   : '実費合計'} value={`¥${Number(s.actual_amount ?? 0).toLocaleString()}`} />
         <KVField label={lang === 'en' ? 'Delta'    : '差額'}     value={`${delta >= 0 ? '+' : ''}¥${Number(delta).toLocaleString()}`} />
-        <KVField label={lang === 'en' ? 'Transfer date' : '振込日'} value={s.transfer_date ? new Date(s.transfer_date).toLocaleDateString(dateLocale) : '—'} />
+        <KVField label={lang === 'en' ? 'Transfer date' : '振込日'} value={s.transfer_date ?? '—'}   /* YYYY-MM-DD from the server; new Date() on it renders the previous day west of UTC */ />
         <KVField label={lang === 'en' ? 'Processed'      : '処理日時'} value={fmtDate(s.processed_at, dateLocale)} />
         <KVField label={lang === 'en' ? 'Processed by'   : '処理者'}   value={s.processed_by_name ?? '—'} />
         <KVField label={lang === 'en' ? 'Created'        : '作成'}     value={fmtDate(s.created_at, dateLocale)} />

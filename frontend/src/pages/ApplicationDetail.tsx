@@ -1,9 +1,11 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
 import RingoLoader from '../components/common/RingoLoader';
+import ConfirmDialog from '../components/common/ConfirmDialog';
+import CalendarPicker from '../components/forms/CalendarPicker';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 import DynamicForm from '../components/forms/DynamicForm';
 import TransportationForm from '../components/forms/TransportationForm';
@@ -36,6 +38,9 @@ interface Step {
   label: string;
   status: string;
   action_type?: string | null;
+  /** This step collects 振込予定日 / 金額調整 (migration 123). Stamped at chain build,
+   *  so it reflects what the route demanded when it was created. */
+  payment_entry?: boolean;
   approver_id: string | null;
   approver_name: string | null;
   approver_avatar?: string | null;
@@ -141,8 +146,11 @@ function SettlementDataViewer({ app, t, view }: { app: ApplicationDetail; t: (k:
             {app.transfer_date && (
               <div>
                 <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">{t('accounting_col_transfer')}</dt>
-                <dd className="text-sm font-semibold text-warmgray-800">
-                  {new Date(app.transfer_date).toLocaleDateString('ja-JP')}
+                <dd className="text-sm font-semibold text-warmgray-800 tabular-nums">
+                  {/* Printed as-is. The server sends YYYY-MM-DD, and
+                      new Date('2026-05-14') parses as UTC midnight — which in any
+                      timezone west of UTC renders as the PREVIOUS day. */}
+                  {app.transfer_date}
                 </dd>
               </div>
             )}
@@ -531,7 +539,14 @@ export default function ApplicationDetail() {
 
   // Approval actions (visible when current user is a pending approver)
   const [approvalComment, setApprovalComment] = useState('');
-  const [approvalAction, setApprovalAction] = useState<'approve' | 'return' | 'reject' | null>(null);
+  /* 振込予定日・金額調整 — only the designated settlement step collects these. */
+  const [transferDate,  setTransferDate]  = useState('');
+  const [showAdjust,    setShowAdjust]    = useState(false);
+  const [adjustAmount,  setAdjustAmount]  = useState('');
+  const [adjustReason,  setAdjustReason]  = useState('');
+  /* Only ever 'return' | 'reject': the action waiting on the confirm dialog.
+     承認 has no dialog — it is the non-destructive one and submits immediately. */
+  const [pendingAction, setPendingAction] = useState<'return' | 'reject' | null>(null);
   // 精算管理 / 確認必須 steps ask for 確認 only — the API refuses 差し戻し/却下 on them, so
   // the panel must not offer buttons that can only error. Read it off the step the panel
   // is already gated on (can_approve = this user owns the PENDING step).
@@ -540,7 +555,22 @@ export default function ApplicationDetail() {
     (s) => s.status === 'PENDING' && s.approver_id === currentUser?.id,
   );
   const isConfirmStep = myPendingStep?.action_type === 'CONFIRM';
+  /* The step an admin designated to collect 振込予定日 / 金額調整.
+     Read off the STEP, not the slot catalog, so it says what this route demanded when
+     it was built — an admin moving the flag mid-flight cannot change the ask under an
+     approver who already has the page open. */
+  const needsPayment = myPendingStep?.payment_entry === true;
   const { toast: approvalToast, show: showToast, dismiss: dismissApprovalToast } = useToast();
+  /* Seed 振込予定日 from the settlement ONCE, and never again — re-seeding on every
+     query result is the documented way in-progress edits get wiped here. A 0-length
+     dependency guard is not enough because `app` arrives after mount, so the ref
+     tracks whether the seed has happened rather than when. */
+  const dateSeeded = useRef(false);
+  useEffect(() => {
+    if (dateSeeded.current || !app) return;
+    dateSeeded.current = true;
+    if (app.transfer_date) setTransferDate(app.transfer_date);
+  }, [app]);
   // Declared with the other hooks: the CANCELLED-redaction guard below returns early, and a
   // hook after it would run in a different order between renders.
   const [confirmCancel, setConfirmCancel] = useState(false);
@@ -551,36 +581,79 @@ export default function ApplicationDetail() {
   const { mode: viewMode, setMode: setViewMode, available: tableViewAvailable } =
     useDetailViewMode(app?.schema_definition, app?.template_name);
 
-  const invalidateApp = () => queryClient.invalidateQueries({ queryKey: ['application', id] });
+  /* Approving from HERE moves the same things approving from the 承認一覧 modal moved.
+     This used to invalidate only ['application', id], which was fine while approvers acted
+     in the modal and the page was read-only. Once 承認一覧 rows navigate here, that is the
+     whole approval flow — and with staleTime 30s the row stayed in the inbox, and the
+     sidebar badge kept its old number, for half a minute after 戻る.
 
+     ['pendingApprovals'] is a PREFIX match, so it also clears the sidebar's
+     ['pendingApprovals','badge'] without naming it. */
+  const invalidateApp = () => {
+    for (const key of [
+      ['application', id],
+      ['pendingApprovals'],
+      ['myApplications'],
+      ['approvalHistory'],
+      ['dashboard', 'summary'],
+    ]) {
+      queryClient.invalidateQueries({ queryKey: key });
+    }
+  };
+
+  interface ApprovePayload {
+    comment?: string;
+    transfer_date?: string;
+    adjusted_amount?: number;
+    adjustment_reason?: string;
+  }
   const approveMutation = useMutation({
-    mutationFn: async (comment: string) => (await apiClient.post(`/approvals/${id}/approve`, { comment })).data,
+    mutationFn: async (body: ApprovePayload) => (await apiClient.post(`/approvals/${id}/approve`, body)).data,
     onSuccess: (data) => {
       showToast(
         data.completed ? `🎉 ${t('status_completed')}`
         : data.final   ? `✅ ${t('approvals_final_btn')}`
         : isConfirmStep ? `✅ ${lang === 'en' ? 'Confirmed' : '確認しました'}`
         : `✅ ${t('toast_approved')}`);
-      setApprovalAction(null); setApprovalComment(''); invalidateApp();
+      setPendingAction(null); setApprovalComment('');
+      setShowAdjust(false); setAdjustAmount(''); setAdjustReason('');
+      invalidateApp();
     },
     onError: (err: any) => showToast(`${t('toast_approve_fail')}: ${err.message}`, 'error'),
   });
   const returnMutation = useMutation({
     mutationFn: async (comment: string) => (await apiClient.post(`/approvals/${id}/return`, { comment })).data,
-    onSuccess: () => { showToast(`↩ ${t('toast_returned')}`); setApprovalAction(null); setApprovalComment(''); invalidateApp(); },
+    onSuccess: () => { showToast(`↩ ${t('toast_returned')}`); setPendingAction(null); setApprovalComment(''); invalidateApp(); },
     onError: (err: any) => showToast(`${t('toast_return_fail')}: ${err.message}`, 'error'),
   });
   const rejectMutation = useMutation({
     mutationFn: async (comment: string) => (await apiClient.post(`/approvals/${id}/reject`, { comment })).data,
-    onSuccess: () => { showToast(`✕ ${t('toast_rejected')}`); setApprovalAction(null); setApprovalComment(''); invalidateApp(); },
+    onSuccess: () => { showToast(`✕ ${t('toast_rejected')}`); setPendingAction(null); setApprovalComment(''); invalidateApp(); },
     onError: (err: any) => showToast(`${t('toast_reject_fail')}: ${err.message}`, 'error'),
   });
   const isMutating = approveMutation.isPending || returnMutation.isPending || rejectMutation.isPending;
 
-  const handleApprovalSubmit = () => {
-    if (!approvalAction) return;
-    if (approvalAction === 'approve') approveMutation.mutate(approvalComment);
-    else if (approvalAction === 'return') returnMutation.mutate(approvalComment);
+  const submitApproval = (action: 'approve' | 'return' | 'reject') => {
+    if (action === 'approve') {
+      /* The payment fields go ONLY when the step asks for them. The server 400s an
+         unexpected 振込予定日, which is deliberate — it stops any approver writing a
+         payment instruction through a step the admin never designated — so a
+         conditional spread here is load-bearing, not tidiness. */
+      approveMutation.mutate({
+        comment: approvalComment,
+        /* Only when actually filled. Sending '' would be rejected by the server's
+           YYYY-MM-DD check, and sending the seeded value back unchanged is harmless
+           but pointless — omitting it leaves whatever 経理 already set alone. */
+        ...(needsPayment && transferDate ? { transfer_date: transferDate } : {}),
+        ...(needsPayment && showAdjust && adjustAmount.trim() !== ''
+          ? { adjusted_amount: Number(adjustAmount), adjustment_reason: adjustReason.trim() }
+          : {}),
+      });
+      return;
+    }
+    /* 差し戻し / 却下 never carry payment data: the route is going backwards, so there
+       is no payment to schedule. */
+    if (action === 'return') returnMutation.mutate(approvalComment);
     else rejectMutation.mutate(approvalComment);
   };
 
@@ -1154,55 +1227,180 @@ export default function ApplicationDetail() {
                     : (lang === 'en' ? 'Your approval is required' : 'あなたの承認が必要です')}
                 </p>
               </div>
-              {approvalAction ? (
-                <div className="space-y-3">
-                  <p className="text-xs font-semibold text-warmgray-600">
-                    {approvalAction === 'approve' && (lang === 'en' ? 'Comment (optional)' : 'コメント（任意）')}
-                    {approvalAction === 'return'  && (lang === 'en' ? 'Return reason (required)' : '差し戻し理由（必須）')}
-                    {approvalAction === 'reject'  && (lang === 'en' ? 'Rejection reason (required)' : '却下理由（必須）')}
-                  </p>
-                  <textarea
-                    value={approvalComment}
-                    onChange={(e) => setApprovalComment(e.target.value)}
-                    rows={3}
-                    className="input w-full resize-none text-sm"
-                    placeholder={approvalAction === 'approve' ? (lang === 'en' ? 'Add a comment…' : 'コメントを入力…') : (lang === 'en' ? 'Please provide a reason…' : '理由を入力してください…')}
-                  />
-                  <div className="flex gap-2">
-                    <button
-                      onClick={handleApprovalSubmit}
-                      disabled={isMutating || ((approvalAction === 'return' || approvalAction === 'reject') && !approvalComment.trim())}
-                      /* isConfirmStep splits the 'approve' action: 承認 is green, 確認 is amber.
-                         Without it a 確認 flow opened amber and submitted green. */
-                      className={`btn text-white text-sm ${
-                        approvalAction === 'approve'
-                          ? (isConfirmStep ? 'bg-amber-500 hover:bg-amber-600' : 'bg-emerald-600 hover:bg-emerald-700')
-                          : approvalAction === 'return' ? 'bg-mustard-500 hover:bg-mustard-600'
-                          : 'bg-red-600 hover:bg-red-700'} disabled:opacity-50`}
-                    >
-                      {isMutating ? '…'
-                        : approvalAction === 'approve' ? (isConfirmStep ? (lang === 'en' ? '✓ Confirm' : '✓ 確認する') : (lang === 'en' ? '✓ Approve' : '✓ 承認'))
-                        : approvalAction === 'return'  ? (lang === 'en' ? '↩ Return' : '↩ 差し戻し')
-                        : (lang === 'en' ? '✕ Reject' : '✕ 却下')}
-                    </button>
-                    <button onClick={() => { setApprovalAction(null); setApprovalComment(''); }} className="btn btn-ghost text-sm">{lang === 'en' ? 'Cancel' : 'キャンセル'}</button>
+              {/* 振込予定日・金額調整 — only on the step an admin designated, and BOTH
+                  OPTIONAL. The step offers them; it does not demand them. Leaving the
+                  date blank approves normally and 経理 fills it in on the 精算管理 page,
+                  which is what every settlement did before this feature existed. */}
+              {needsPayment && (
+                <div className="rounded-xl border border-teal-200/80 bg-teal-50/50 p-3 space-y-3">
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-semibold text-teal-900">
+                      {lang === 'en' ? 'Scheduled transfer date (optional)' : '振込予定日（任意）'}
+                    </p>
+                    <CalendarPicker value={transferDate} onChange={setTransferDate} />
+                    {/* Back-dating a transfer is legitimate — a typo is not. A warning,
+                        not a block. */}
+                    {transferDate && transferDate < new Date().toISOString().slice(0, 10) && (
+                      <p className="text-[11px] text-mustard-700">
+                        {lang === 'en'
+                          ? 'This date is in the past — check it is intended.'
+                          : '過去の日付です。ご確認ください。'}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-warmgray-500">
+                      {lang === 'en'
+                        ? 'Optional — leave blank and accounting will set it. Settlements sharing a date are closed together.'
+                        : '空欄のまま承認しても構いません（経理が入力します）。同じ振込予定日の精算はまとめて確定されます。'}
+                    </p>
                   </div>
-                </div>
-              ) : (
-                /* 確認 steps are acknowledge-only — the API refuses 差し戻し/却下 on them,
-                   so offer 確認する alone instead of buttons that always error. */
-                <div className="flex flex-wrap gap-2">
-                  {isConfirmStep ? (
-                    <button onClick={() => setApprovalAction('approve')} className="btn-confirm text-sm">✓ {lang === 'en' ? 'Confirm' : '確認する'}</button>
+
+                  {/* 金額調整 is optional, so it stays collapsed — the common case is
+                      "the amount is right", and that should remain one click. */}
+                  {!showAdjust ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowAdjust(true)}
+                      className="text-xs font-semibold text-teal-700 hover:text-teal-900 underline"
+                    >
+                      {lang === 'en' ? 'Adjust the amount' : '金額を調整する'}
+                    </button>
                   ) : (
-                    <>
-                      <button onClick={() => setApprovalAction('approve')} className="btn bg-emerald-600 text-white hover:bg-emerald-700 text-sm">✓ {lang === 'en' ? 'Approve' : '承認'}</button>
-                      <button onClick={() => setApprovalAction('return')}  className="btn-mustard text-sm">↩ {lang === 'en' ? 'Return' : '差し戻し'}</button>
-                      <button onClick={() => setApprovalAction('reject')}  className="btn bg-red-600    text-white hover:bg-red-700    text-sm">✕ {lang === 'en' ? 'Reject' : '却下'}</button>
-                    </>
+                    <div className="space-y-2 pt-2 border-t border-teal-200/70">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-semibold text-teal-900">
+                          {lang === 'en' ? 'Adjusted amount' : '調整後の金額'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => { setShowAdjust(false); setAdjustAmount(''); setAdjustReason(''); }}
+                          className="text-[11px] text-warmgray-400 hover:text-warmgray-700"
+                        >
+                          {lang === 'en' ? 'Cancel' : 'やめる'}
+                        </button>
+                      </div>
+                      <input
+                        inputMode="numeric"
+                        value={adjustAmount}
+                        onChange={(e) => setAdjustAmount(e.target.value.replace(/[^\d.]/g, ''))}
+                        className="input w-full text-sm text-right tabular-nums"
+                        placeholder={lang === 'en' ? 'Amount in yen' : '金額（円）'}
+                      />
+                      <input
+                        value={adjustReason}
+                        onChange={(e) => setAdjustReason(e.target.value)}
+                        className="input w-full text-sm"
+                        placeholder={lang === 'en' ? 'Reason (required)' : '調整理由（必須）'}
+                      />
+                      {/* The same rule the server enforces, said before the request is
+                          made rather than after it is refused. */}
+                      {adjustAmount.trim() !== '' && !adjustReason.trim() && (
+                        <p className="text-[11px] text-red-600">
+                          {lang === 'en' ? 'A reason is required to change the amount.'
+                                         : '金額を変更するには理由が必要です。'}
+                        </p>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
+
+              {/* Comment box is ALWAYS visible, so 承認 is one click.
+                  It used to appear only after picking an action, which made the common
+                  case — approve with no comment — cost two clicks and hid the field that
+                  差し戻し and 却下 require. */}
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-warmgray-600">
+                  {isConfirmStep
+                    ? (lang === 'en' ? 'Comment (optional)' : 'コメント（任意）')
+                    : (lang === 'en'
+                        ? 'Comment (required to return or reject)'
+                        : 'コメント（差し戻し・却下の場合は必須）')}
+                </p>
+                <textarea
+                  value={approvalComment}
+                  onChange={(e) => setApprovalComment(e.target.value)}
+                  rows={3}
+                  className="input w-full resize-none text-sm"
+                  placeholder={lang === 'en' ? 'Add a comment…' : 'コメントを入力…'}
+                />
+              </div>
+
+              {/* 確認 steps are acknowledge-only — the API refuses 差し戻し/却下 on them,
+                  so offer 確認する alone instead of buttons that always error. */}
+              <div className="flex flex-wrap gap-2">
+                {isConfirmStep ? (
+                  <button
+                    onClick={() => submitApproval('approve')}
+                    disabled={isMutating}
+                    className="btn-confirm text-sm disabled:opacity-50"
+                  >
+                    {isMutating ? '…' : `✓ ${lang === 'en' ? 'Confirm' : '確認する'}`}
+                  </button>
+                ) : (
+                  <>
+                    {/* 承認 submits immediately: it is the non-destructive action, and a
+                        confirm step on the happy path is the one everybody clicks through
+                        without reading. */}
+                    <button
+                      onClick={() => submitApproval('approve')}
+                      /* The ONLY remaining block is the server's one surviving 422: an
+                         amount change with no reason. A missing 振込予定日 is fine. */
+                      disabled={isMutating
+                        || (needsPayment && showAdjust && adjustAmount.trim() !== '' && !adjustReason.trim())}
+                      title={needsPayment && showAdjust && adjustAmount.trim() !== '' && !adjustReason.trim()
+                        ? (lang === 'en' ? 'A reason is required to change the amount'
+                                         : '金額を変更するには理由が必要です')
+                        : undefined}
+                      className="btn bg-emerald-600 text-white hover:bg-emerald-700 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isMutating ? '…' : `✓ ${lang === 'en' ? 'Approve' : '承認'}`}
+                    </button>
+                    {/* 差し戻し / 却下 go through a dialog — the last stop before the
+                        applicant is notified. Disabled until a reason is given, since the
+                        API rejects both without one. */}
+                    <button
+                      onClick={() => setPendingAction('return')}
+                      disabled={isMutating || !approvalComment.trim()}
+                      className="btn-mustard text-sm disabled:opacity-50"
+                      title={!approvalComment.trim()
+                        ? (lang === 'en' ? 'A reason is required' : '理由の入力が必要です') : undefined}
+                    >
+                      ↩ {lang === 'en' ? 'Return' : '差し戻し'}
+                    </button>
+                    <button
+                      onClick={() => setPendingAction('reject')}
+                      disabled={isMutating || !approvalComment.trim()}
+                      className="btn bg-red-600 text-white hover:bg-red-700 text-sm disabled:opacity-50"
+                      title={!approvalComment.trim()
+                        ? (lang === 'en' ? 'A reason is required' : '理由の入力が必要です') : undefined}
+                    >
+                      ✕ {lang === 'en' ? 'Reject' : '却下'}
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <ConfirmDialog
+                isOpen={pendingAction !== null}
+                title={pendingAction === 'reject'
+                  ? (lang === 'en' ? 'Reject this application' : '申請を却下します')
+                  : (lang === 'en' ? 'Return this application' : '申請を差し戻します')}
+                message={pendingAction === 'reject'
+                  ? (lang === 'en'
+                      ? 'The applicant is notified and the application is closed. This cannot be undone.'
+                      : '申請者に通知され、申請は終了します。この操作は取り消せません。')
+                  : (lang === 'en'
+                      ? 'The applicant is notified and can edit and resubmit.'
+                      : '申請者に通知され、修正して再提出できます。')}
+                confirmLabel={pendingAction === 'reject'
+                  ? (lang === 'en' ? '✕ Reject' : '✕ 却下する')
+                  : (lang === 'en' ? '↩ Return' : '↩ 差し戻す')}
+                confirmClass={pendingAction === 'reject'
+                  ? 'btn bg-red-600 text-white hover:bg-red-700'
+                  : 'btn-mustard'}
+                onConfirm={() => { const a = pendingAction; setPendingAction(null); if (a) submitApproval(a); }}
+                onCancel={() => setPendingAction(null)}
+              />
             </div>
           )}
 

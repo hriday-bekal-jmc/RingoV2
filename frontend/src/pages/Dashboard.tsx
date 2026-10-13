@@ -24,7 +24,7 @@ interface DashboardSummary {
   };
   settlement_returned?: number;
   recent_apps: Array<{ id: string; template_code: string; template_name: string; template_title_en?: string | null; status: string; created_at: string }>;
-  pending_approvals?: { items: PendingItem[]; total: number; proxy_total: number; confirm_count?: number };
+  pending_approvals?: { items: PendingItem[]; total: number; confirm_count?: number };
 }
 
 interface PendingItem {
@@ -561,7 +561,6 @@ export default function Dashboard() {
 
   const counts = summary?.status_counts;
   const pendingApprovalsTotal = summary?.pending_approvals?.total ?? 0;
-  const scheduledReviewTotal  = summary?.pending_approvals?.proxy_total ?? 0;
   const confirmTotal          = summary?.pending_approvals?.confirm_count ?? 0;
   const draftCount            = counts?.DRAFT ?? 0;
   // Settlement-phase returns are surfaced in the unsettled area (edit & resend),
@@ -794,7 +793,6 @@ export default function Dashboard() {
                   <Section title={lang === 'en' ? 'Approve' : '承認'}>
                     <ActionButton icon="inbox" tone="ringo" label={lang === 'en' ? 'Pending' : '未処理'} count={pendingApprovalsTotal} to="/approvals" />
                     <ActionButton icon="check" tone="warm" label={lang === 'en' ? 'Confirm request' : '確認依頼'} count={confirmTotal} to="/approvals?action=confirm" />
-                    <ActionButton icon="users" tone="warm" label={lang === 'en' ? 'Proxy Approval' : '代理承認'} count={scheduledReviewTotal} to="/approvals?proxy=1" />
                   </Section>
                 )}
 

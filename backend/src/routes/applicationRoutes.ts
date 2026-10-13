@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { query, pool, withTransaction } from '../config/db';
 import { requireAuth } from '../middlewares/authMiddleware';
 import { assertCanReadApp } from '../middlewares/authz';
+import { can } from '../services/capabilities';
 import { mutationLimiter } from '../middlewares/rateLimit';
 import { skipStepsThroughApplicant, type ResolvedStep } from '../services/approvalStepService';
 import { resolveChainFromUserSlots, previewChainForUser, type SlotType } from '../services/approvalChainService';
@@ -195,17 +196,19 @@ async function insertApprovalSteps(
   // Single bulk INSERT — one round-trip regardless of step count
   const values: unknown[] = [];
   const placeholders = steps.map((s, i) => {
-    const base = i * 8;
+    /* STRIDE MUST EQUAL THE COLUMN COUNT. Nine columns, so i * 9. TypeScript cannot
+       check this — a mismatch shifts every row's values one place and corrupts the
+       whole route silently. Count the list below before changing either. */
+    const base = i * 9;
     // `stage` = the phase group this chain was inserted under (RINGI | SETTLEMENT) — every
     // stage-scoped query depends on it. `slot_type` = the slot the step actually came from
-    // (…| SETTLE_MGR | CONFIRM), which distinguishes 精算管理 from 確認必須 in the timeline AND
-    // decides 代理承認 authority (services/stepGate.ts → proxyCoveringStep). NOT cosmetic:
-    // drop it and every 確認必須 holder silently regains proxy over the whole route.
-    values.push(appId, offset + s.step_order, stage, s.stage, s.approver_id, s.label, s.action_type, i === 0 ? 'PENDING' : 'WAITING');
-    return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8})`;
+    // (…| SETTLE_MGR | CONFIRM), which distinguishes 精算管理 from 確認必須 in the timeline.
+    // `payment_entry` = this step must collect 振込予定日 / 金額調整 (migration 123).
+    values.push(appId, offset + s.step_order, stage, s.stage, s.approver_id, s.label, s.action_type, i === 0 ? 'PENDING' : 'WAITING', s.payment_entry ?? false);
+    return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9})`;
   });
   await client.query(
-    `INSERT INTO approval_steps (application_id, step_order, stage, slot_type, approver_id, label, action_type, status)
+    `INSERT INTO approval_steps (application_id, step_order, stage, slot_type, approver_id, label, action_type, status, payment_entry)
      VALUES ${placeholders.join(', ')}`,
     values,
   );
@@ -1399,7 +1402,10 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
                  so read money from THIS one and the current rate only as a default
                  for a settlement not yet submitted. NULL = submitted before 105. */
               s.daily_rate_applied AS settlement_daily_rate,
-              s.transfer_date, s.transfer_proof_url, s.accounting_note,
+              /* YYYY-MM-DD on the wire — see accountingRoutes.ts. The approval panel
+                 prefills a date input from this. */
+              TO_CHAR(s.transfer_date, 'YYYY-MM-DD') AS transfer_date,
+              s.transfer_proof_url, s.accounting_note,
               s.expected_amount,
               COALESCE(s.adjusted_amount, s.actual_amount) AS settled_actual_amount,
               s.adjusted_amount, s.adjustment_reason, s.adjusted_at,
@@ -1463,6 +1469,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       // naming the authority (SELF / PROXY / ADMIN / APPROVE_ALL). Both are returned so the
       // timeline can show "藤原志帆 acted for 内木敦" instead of silently crediting either one.
       `SELECT s.step_order, s.stage, s.slot_type, s.status, s.label, s.action_type,
+             s.payment_entry,
               s.comment, s.acted_at, s.approver_id, u.full_name AS approver_name,
               u.avatar_url AS approver_avatar,
               s.acted_by, s.acted_as,
@@ -1475,19 +1482,44 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       [req.params.id],
     );
 
-    // can_approve = user has a PENDING step AND no earlier step in the same stage is still PENDING
+    /* can_approve — does the approval panel render on the detail page?
+     *
+     * It must MIRROR resolveActingAuthority (middlewares/authz.ts), because that is what
+     * decides whether the write is accepted. It did not: this was `approver_id === me` and
+     * nothing else, while the resolver also lets 全社承認 (can_approve_all) and admins act on
+     * someone else's step.
+     *
+     * That gap was invisible while 承認一覧 used a modal — the modal showed the buttons
+     * because it trusted the list, which is built with &all=true. The moment rows navigate
+     * here instead, a 全社承認 user would land on a page with no buttons and no explanation,
+     * while the API would happily have accepted their approval.
+     *
+     * Authority only. The server still re-authorises on write and writes the
+     * OUT_OF_ROUTE_APPROVAL audit row, so this flag never grants anything — it decides what
+     * to DRAW.
+     */
+    const isCurrentStep = (s: { stage: string; step_order: number; status: string }) =>
+      s.status === 'PENDING' &&
+      // same stage, lower order, still PENDING = someone ahead is holding it.
+      // Null-safe: legacy pre-stage rows compare null === null, so they share one implicit
+      // "ringi" group and ordering still applies.
+      !stepsRes.rows.some(
+        (e) => e.stage === s.stage && e.step_order < s.step_order && e.status === 'PENDING',
+      );
+
     const myPendingStep = stepsRes.rows.find(
       (s) => s.approver_id === req.user!.id && s.status === 'PENDING',
     );
-    // PENDING check: same stage, lower order, not cancelled. Null-safe: if stage is null
-    // (legacy pre-stage-migration rows) compare as null === null which is fine — all null-stage
-    // steps share the same implicit "ringi" group, so ordering still applies correctly.
-    const can_approve = !!myPendingStep && !stepsRes.rows.some(
-      (s) => s.stage === myPendingStep.stage &&
-             s.step_order < myPendingStep.step_order &&
-             s.status === 'PENDING' &&
-             s.status !== 'CANCELLED',
-    );
+    const ownTurn = !!myPendingStep && isCurrentStep(myPendingStep);
+
+    /* can() is the single capability resolver, and it already returns true for is_admin —
+     * so this one call covers both 管理者代行 and 全社承認. Never hand-roll the flag check:
+     * per-user grants live in cap_overrides and a raw `role === …` test misses them. */
+    const override = !ownTurn
+      && stepsRes.rows.some(isCurrentStep)
+      && await can(req.user, 'can_approve_all');
+
+    const can_approve = ownTurn || override;
 
     res.json({ ...appRes.rows[0], steps: stepsRes.rows, can_approve });
   } catch (err) {

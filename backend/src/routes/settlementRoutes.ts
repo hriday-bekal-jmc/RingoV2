@@ -25,12 +25,12 @@ async function insertSettlementApprovalSteps(
     const s = steps[i];
     await client.query(
       // slot_type keeps the originating slot (SETTLEMENT | SETTLE_MGR | CONFIRM); stage stays
-      // 'SETTLEMENT' because every stage-scoped query relies on it. slot_type also decides
-      // 代理承認 authority (services/stepGate.ts → proxyCoveringStep), so it is required, not
-      // decorative.
-      `INSERT INTO approval_steps (application_id, step_order, stage, slot_type, approver_id, label, action_type, status)
-       VALUES ($1, $2, 'SETTLEMENT', $3, $4, $5, $6, $7)`,
-      [applicationId, s.step_order, s.stage, s.approver_id, s.label, s.action_type, i === 0 ? 'PENDING' : 'WAITING'],
+      // 'SETTLEMENT' because every stage-scoped query relies on it, and slot_type is what
+      // distinguishes 精算管理 from 確認必須 in the timeline.
+      // payment_entry = this step must collect 振込予定日 / 金額調整 (migration 123).
+      `INSERT INTO approval_steps (application_id, step_order, stage, slot_type, approver_id, label, action_type, status, payment_entry)
+       VALUES ($1, $2, 'SETTLEMENT', $3, $4, $5, $6, $7, $8)`,
+      [applicationId, s.step_order, s.stage, s.approver_id, s.label, s.action_type, i === 0 ? 'PENDING' : 'WAITING', s.payment_entry ?? false],
     );
   }
 }

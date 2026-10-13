@@ -4,6 +4,8 @@ import { useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from 
 import { useScrollEnd } from '../hooks/useScrollEnd';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 import { Link, useSearchParams } from 'react-router-dom';
+import ConfirmDialog from '../components/common/ConfirmDialog';
+import Toast, { useToast } from '../components/common/Toast';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
 import RingoLoader from '../components/common/RingoLoader';
@@ -480,6 +482,11 @@ export default function Accounting() {
   const [transferFrom, setTransferFrom] = useState(searchParams.get('tf') ?? '');
   const [transferTo,   setTransferTo]   = useState(searchParams.get('tt') ?? '');
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const queryClient = useQueryClient();
+  /* The page used window.alert for every outcome — an OS dialog in the middle of a
+     warm-palette app, blocking the thread, and unstyleable. Toast is what the rest
+     of the app uses and it portals to <body> so the glass cards cannot trap it. */
+  const { toast, show: showToast, dismiss: dismissToast } = useToast();
 
   // Keep the URL in sync (replace, not push — filter tweaks shouldn't spam history).
   // Only non-default values are written, so the default view has a clean URL.
@@ -619,7 +626,7 @@ export default function Accounting() {
       }
 
       if (status !== 'ready') {
-        alert(status === 'failed' ? 'CSVエクスポートに失敗しました' : 'CSVの生成がタイムアウトしました');
+        showToast(status === 'failed' ? 'CSVエクスポートに失敗しました' : 'CSVの生成がタイムアウトしました', 'error');
         return;
       }
 
@@ -632,7 +639,7 @@ export default function Accounting() {
       a.remove();
     } catch (err) {
       console.error('[CSV] download failed', err);
-      alert('CSVエクスポートに失敗しました');
+      showToast('CSVエクスポートに失敗しました', 'error');
     } finally {
       setCsvBusy(false);
     }
@@ -641,8 +648,100 @@ export default function Accounting() {
   const fmt = (n: number | null | undefined) =>
     n != null ? `¥${Number(n).toLocaleString('ja-JP')}` : '—';
 
+  /* ── 一括確定 / 振込予定日の一括変更 ──────────────────────────────
+     Reuses the `selected` Set the CSV export already drives — the checkboxes, the
+     select-all header and the per-row boxes were all here already and had exactly one
+     consumer. */
+  const [batchBusy,   setBatchBusy]   = useState(false);
+  const [bulkDate,    setBulkDate]    = useState('');
+  const [closePreview, setClosePreview] = useState<
+    { selected: number; eligible: number; ineligible: number; missing_date: string[] } | null>(null);
+  /* Rows that cannot be confirmed yet, named. Shown in the bar itself rather than as a
+     toast, because a toast disappears after 3.5s and this is a list the operator works
+     through — it has to stay put while they fix each one. */
+  const [blockedBy, setBlockedBy] = useState<string[] | null>(null);
+
+  /* 一括確定 closes exactly what is ticked — no shared-date requirement. Rows with
+     different 振込予定日, or none at all, can be confirmed together; the only thing
+     deciding eligibility is whether the settlement finished its route, and the server
+     re-checks that under a row lock before closing anything. */
+
+  /* keepSelection: setting a date and then confirming those same rows is the normal
+     monthly flow, and clearing in between forced the operator to re-tick every one.
+     Closing DOES clear — those rows are finished. */
+  const refreshAfterBatch = (keepSelection = false) => {
+    queryClient.invalidateQueries({ queryKey: ['accountingSettlements'] });
+    queryClient.invalidateQueries({ queryKey: ['dashboard', 'summary'] });
+    if (!keepSelection) setSelected(new Set());
+  };
+
+  /* Ask the SERVER how many rows this date covers before confirming. The batch closes
+     everything sharing the date — including rows far beyond the page the operator can
+     see — so a count taken from `filtered` would understate what the button does. This
+     dialog is the whole safety net for the batch rule. */
+  const openCloseBatch = async () => {
+    if (selected.size === 0 || batchBusy) return;
+    setBatchBusy(true);
+    setBlockedBy(null);
+    try {
+      const r = await apiClient.post(
+        '/accounting/settlements/close-batch/preview', { ids: [...selected] });
+      const p = r.data as { missing_date: string[]; eligible: number };
+      /* A 振込予定日 is required to close — the per-row 確定 button has always refused
+         without one. Stop here and NAME the rows instead of opening a dialog that
+         would only fail: the server refuses the whole batch for one dateless row. */
+      if (p.missing_date.length > 0) { setBlockedBy(p.missing_date); return; }
+      if (p.eligible === 0) { setBlockedBy([]); return; }
+      setClosePreview(r.data);
+    } catch {
+      showToast('対象件数の取得に失敗しました', 'error');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const runCloseBatch = async () => {
+    if (!closePreview) return;
+    setBatchBusy(true);
+    try {
+      const r = await apiClient.post('/accounting/settlements/close-batch',
+        { ids: [...selected] });
+      setClosePreview(null);
+      refreshAfterBatch();
+      showToast(r.data.message);
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      showToast(msg ?? '一括確定に失敗しました', 'error');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  /* Acts on the EXPLICIT selection, not on everything sharing a date: moving a payment
+     run is a selective act, closing one is not. */
+  const applyBulkDate = async () => {
+    if (!bulkDate || selected.size === 0 || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const r = await apiClient.patch('/accounting/settlements/transfer-date',
+        { ids: [...selected], transfer_date: bulkDate });
+      setBulkDate('');
+      setBlockedBy(null);        // dates just changed — the old complaint is stale
+      refreshAfterBatch(true);   // keep them ticked so 一括確定 can follow
+      showToast(r.data.skipped > 0
+        ? `${r.data.message}（確定済み${r.data.skipped}件は対象外）`
+        : r.data.message);
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      showToast(msg ?? '振込予定日の一括変更に失敗しました', 'error');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   return (
     <Layout title={t('title_accounting')}>
+      {toast && <Toast message={toast.message} type={toast.type} onDismiss={dismissToast} />}
       <div className="max-w-[1800px] mx-auto space-y-6">
 
         {/* Header */}
@@ -745,6 +844,102 @@ export default function Accounting() {
               {lang === 'en' ? `Clear to export all ${totalCount} →` : `解除して全${totalCount}件を出力 →`}
             </button>
           </div>
+        )}
+
+        {/* Selection toolbar — FLOATS over the list instead of sitting in the flow.
+            As a block it pushed the whole table down the moment a row was ticked, so
+            the row you just clicked moved out from under the cursor. Portalled to
+            <body> so no ancestor's overflow or stacking context can clip it. */}
+        {selected.size > 0 && createPortal(
+          <div
+            className="fixed bottom-0 left-0 right-0 z-[60] p-3 sm:p-4 pointer-events-none"
+            style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom, 0px) + 52px)' }}
+          >
+            <div className="max-w-3xl mx-auto pointer-events-auto rounded-2xl bg-white/95 backdrop-blur shadow-xl border border-warmgray-200/80 p-3 space-y-2">
+              {/* Named, and kept on screen while they fix each one. */}
+              {blockedBy !== null && (
+                <div className="rounded-xl bg-red-50 border border-red-200 px-3 py-2 text-xs text-red-700">
+                  {blockedBy.length > 0 ? (
+                    <>
+                      <span className="font-bold">
+                        {lang === 'en'
+                          ? 'These need a scheduled transfer date before they can be confirmed:'
+                          : '以下の精算は振込予定日を入力してから確定してください：'}
+                      </span>
+                      <span className="ml-1 font-mono">{blockedBy.join('、')}</span>
+                    </>
+                  ) : (
+                    lang === 'en'
+                      ? 'Nothing in this selection can be confirmed (not yet approved, or already confirmed).'
+                      : '確定できる精算が選択されていません（承認完了前または確定済み）。'
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-3">
+            <span className="text-xs font-bold text-warmgray-600">
+              {lang === 'en' ? `${selected.size} selected` : `${selected.size}件選択中`}
+            </span>
+
+            {/* 一括確定 — one payment run, closed in one act. Only offered when the
+                selection names exactly ONE 振込予定日, because that date IS the batch. */}
+            <button
+              onClick={openCloseBatch}
+              disabled={batchBusy}
+              className="btn-primary text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {lang === 'en' ? `Confirm ${selected.size}` : `${selected.size}件を一括確定`}
+            </button>
+
+            {/* 振込予定日の一括変更 */}
+            <div className="flex items-center gap-2 ml-auto">
+              <span className="text-[11px] font-semibold text-warmgray-500 whitespace-nowrap">
+                {lang === 'en' ? 'Change date' : '振込予定日を変更'}
+              </span>
+              <div className="w-36"><CalendarPicker value={bulkDate} onChange={setBulkDate} /></div>
+              <button
+                onClick={applyBulkDate}
+                disabled={!bulkDate || batchBusy}
+                className="btn btn-ghost text-xs disabled:opacity-40"
+              >
+                {lang === 'en' ? 'Apply' : '適用'}
+              </button>
+              </div>
+              <button
+                onClick={() => { setSelected(new Set()); setBlockedBy(null); }}
+                className="text-[11px] text-warmgray-400 hover:text-warmgray-700 underline"
+              >
+                {lang === 'en' ? 'Clear selection' : '選択を解除'}
+              </button>
+            </div>
+          </div>
+          </div>,
+          document.body,
+        )}
+
+        {/* 一括確定 confirmation. The counts come from the SERVER — see openCloseBatch. */}
+        {closePreview && (
+          <ConfirmDialog
+            isOpen
+            title={lang === 'en' ? 'Close this payment run' : '精算を一括確定します'}
+            message={
+              (lang === 'en'
+                ? `Confirm ${closePreview.eligible} of ${closePreview.selected} selected settlement(s). This cannot be undone.`
+                : `選択中 ${closePreview.selected} 件のうち ${closePreview.eligible} 件を確定します。この操作は取り消せません。`)
+              + (closePreview.ineligible > 0
+                  ? (lang === 'en'
+                      ? ` ${closePreview.ineligible} not yet approved or already closed will be skipped.`
+                      : `（未承認・確定済み ${closePreview.ineligible} 件は対象外）`)
+                  : '')
+              /* No 「振込予定日が未入力」 note here any more: a dateless row now blocks
+                 BEFORE this dialog opens, so by the time it is on screen every row in
+                 the batch has a date. */
+            }
+            confirmLabel={lang === 'en' ? `Confirm ${closePreview.eligible}` : `${closePreview.eligible}件を確定`}
+            confirmClass="btn-primary"
+            onConfirm={() => void runCloseBatch()}
+            onCancel={() => setClosePreview(null)}
+          />
         )}
 
         {/* Table */}

@@ -125,6 +125,14 @@ export const createSlotSchema = z.object({
 });
 export type CreateSlotBody = z.infer<typeof createSlotSchema>;
 
+/* 振込予定日・金額調整 を入力する承認スロット (migration 123).
+   Only honoured on a SETTLEMENT slot — buildChain drops it anywhere else, so the
+   route below refuses to set it on a slot that could never act on it. */
+export const slotPaymentEntrySchema = z.object({
+  payment_entry: z.boolean(),
+});
+export type SlotPaymentEntryBody = z.infer<typeof slotPaymentEntrySchema>;
+
 export const upsertPatternSchema = z.object({
   name:        z.string().min(1).max(100),
   description: z.string().max(500).optional().nullable(),

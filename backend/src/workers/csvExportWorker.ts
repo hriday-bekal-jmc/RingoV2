@@ -59,7 +59,7 @@ function rowToCsvLine(r: Record<string, unknown>): string {
     csvEscape(r.form_type),
     r.expected_amount ?? 0,
     r.actual_amount   ?? 0,
-    r.transfer_date ? new Date(r.transfer_date as string).toLocaleDateString('ja-JP') : '',
+    r.transfer_date ?? '',   // already YYYY-MM-DD from the query; no Date round-trip
     csvEscape(r.accounting_note),
     csvEscape(r.settlement_status),
     new Date(r.created_at as string).toLocaleDateString('ja-JP'),
@@ -116,7 +116,11 @@ async function processCsvExport(job: Job<CsvExportPayload>): Promise<{ filename:
           ft.title_ja AS form_type,
           s.expected_amount,
           COALESCE(s.adjusted_amount, s.actual_amount) AS actual_amount,
-          s.transfer_date,
+          /* TO_CHAR for the same reason as accountingRoutes.ts: a bare DATE comes back
+             as a JS Date at server-local midnight. new Date(...).toLocaleDateString()
+             below only produced the right day because this box runs JST — on a UTC
+             server (the EC2 default) every 振込日 in the export would be a day early. */
+          TO_CHAR(s.transfer_date, 'YYYY-MM-DD') AS transfer_date,
           s.accounting_note,
           s.status    AS settlement_status,
           s.created_at

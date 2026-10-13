@@ -85,17 +85,15 @@ async function main(): Promise<void> {
   );
   assert.equal(c.audits.length, 0, 'a refused action must not leave an override trail');
 
-  // 7. Proxy route names itself, whoever the actor is (the caller verified the downstream step).
-  c = fakeClient();
-  assert.equal(await resolveActingAuthority(c as any, stranger, APPID, STEP, { proxy: true }), 'PROXY');
-  assert.equal(c.audits.length, 0, 'proxy is a sanctioned route, not an override');
-
-  // 7b. The assignee reaching their OWN step through the proxy route: still SELF.
-  //     Bulk 代理承認 walks the chain and hits the actor's own step; labelling that PROXY
-  //     rendered "Acted for <themselves>".
-  c.audits.length = 0;
-  assert.equal(await resolveActingAuthority(c as any, assignee, APPID, STEP, { proxy: true }), 'SELF');
-  assert.equal(c.audits.length, 0, 'own step via proxy route is not an override');
+  // 7. 代理承認 is retired: the resolver must never PRODUCE 'PROXY' again.
+  //    'PROXY' stays in the ActedAs union because rows approved before the feature was
+  //    withdrawn still carry it and the history views render it — but nothing writes it.
+  //    Asserted over every actor shape, so reintroducing a proxy branch trips this.
+  for (const who of [assignee, stranger, admin, auditor, granted]) {
+    c = fakeClient();
+    const got = await resolveActingAuthority(c as any, who, APPID, STEP).catch(() => 'THREW');
+    assert.notEqual(got, 'PROXY', 'nothing may stamp PROXY now that 代理承認 is removed');
+  }
 
   // 8. Legacy unassigned step: capability-gated, recorded as SELF (nobody specific was owed).
   const unassigned = { ...STEP, approver_id: null };

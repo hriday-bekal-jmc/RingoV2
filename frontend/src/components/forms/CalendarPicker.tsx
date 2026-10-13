@@ -69,6 +69,35 @@ export default function CalendarPicker({
 
   const containerRef = useRef<HTMLDivElement>(null);
 
+  /* Which way the calendar opens. It always dropped DOWN, which is wrong wherever the
+     field sits low in the viewport — the 精算管理 bulk bar is pinned to the bottom of
+     the screen, so the grid opened straight off the bottom edge and the days could not
+     be reached at all.
+     Measured rather than assumed: a caller cannot know where it will be on screen, and
+     "is it near the bottom" is only answerable at the moment it opens. */
+  const [dropUp, setDropUp] = useState(false);
+  const PANEL_H = 340;   // calendar is ~320px tall; a little slack for the shadow
+
+  useEffect(() => {
+    if (!open || !containerRef.current) return;
+    const place = () => {
+      const r = containerRef.current?.getBoundingClientRect();
+      if (!r) return;
+      const below = window.innerHeight - r.bottom;
+      /* Flip up only when there is genuinely more room above — on a short viewport
+         neither side fits, and dropping down keeps the usual behaviour. */
+      setDropUp(below < PANEL_H && r.top > below);
+    };
+    place();
+    /* Recheck while open: scrolling or a resize moves the field relative to the fold. */
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [open]);
+
   // Close on outside click
   useEffect(() => {
     if (!open) return;
@@ -176,10 +205,13 @@ export default function CalendarPicker({
 
       {/* Dropdown calendar */}
       {open && (
-        <div className="absolute z-50 mt-1.5 left-0 w-[min(280px,calc(100vw-32px))]
+        <div className={`absolute z-50 left-0 w-[min(280px,calc(100vw-32px))]
           bg-white/85 backdrop-blur-2xl border border-warmgray-200/60
           rounded-2xl shadow-[0_8px_28px_rgba(60,40,20,0.16),0_2px_8px_rgba(60,40,20,0.08)]
-          p-3 animate-scale-in origin-top-left">
+          p-3 animate-scale-in ${
+            dropUp
+              ? 'bottom-full mb-1.5 origin-bottom-left'
+              : 'top-full mt-1.5 origin-top-left'}`}>
 
           {/* Month navigation */}
           <div className="flex items-center justify-between mb-3 px-1">

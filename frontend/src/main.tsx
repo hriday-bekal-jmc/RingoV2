@@ -80,7 +80,6 @@ const EXCLUDED_PERSIST_KEYS = new Set([
   'myApplications',        // History list (infinite)
   'approvalHistory',       // Approval history (infinite)
   'pendingApprovals',      // Approvals inbox (infinite)
-  'proxyApprovals',        // Proxy inbox (infinite)
 ]);
 
 export const localPersister = createSyncStoragePersister({

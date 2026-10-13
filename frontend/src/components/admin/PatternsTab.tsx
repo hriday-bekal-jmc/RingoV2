@@ -14,7 +14,9 @@ import {
 interface PatternSlot { slot_id: string; slot_code: string; label_ja: string; slot_type: string }
 interface Pattern { id: string; name: string; description: string | null; is_active: boolean; slots: PatternSlot[] }
 interface Template { id: string; code: string; title_ja: string }
-interface ApprovalSlot { id: string; slot_code: string; label_ja: string; slot_type: string; sort_order: number }
+interface ApprovalSlot { id: string; slot_code: string; label_ja: string; slot_type: string; sort_order: number;
+  /** 振込予定日・金額調整 are entered when THIS slot approves (migration 123). */
+  payment_entry?: boolean }
 interface TemplatePattern { pattern_id: string; pattern_name: string; is_default: boolean; priority: number }
 interface Condition {
   id?: string;
@@ -573,6 +575,13 @@ export default function PatternsTab({ showToast }: {
         </div>
       </div>
 
+
+      {/* 振込予定日の入力スロット — a property of the SLOT, not of a pattern, which
+          is why it sits in its own card rather than inside the pattern editor. Ticking
+          it here applies to every form and every applicant whose route includes that
+          slot; there is nothing to set per form. */}
+      <PaymentEntryCard slots={slots} showToast={showToast} />
+
       {/* Template-level settings */}
       <div className="card space-y-4">
         <div>
@@ -943,6 +952,90 @@ function DeptMultiSelect({ value, onChange, departments }: {
       {departments.length === 0 && (
         <span className="text-[10px] text-warmgray-400">部署を読み込み中...</span>
       )}
+    </div>
+  );
+}
+
+
+/**
+ * 「振込予定日・金額調整を入力する承認者」を選ぶカード。
+ *
+ * SETTLEMENT slots only: buildChain ignores the flag anywhere else, so offering it on
+ * a 稟議 or 確認必須 slot would let an admin switch on something that does nothing.
+ * The server refuses those too (422) — this just never asks.
+ *
+ * Not a per-pattern setting and not a per-user one: you mark the POSITION, and whoever
+ * fills it for a given applicant inherits the job. That is what survives someone
+ * leaving — reassign the slot in ユーザー管理 and the obligation follows.
+ */
+function PaymentEntryCard({ slots, showToast }: {
+  slots: ApprovalSlot[];
+  showToast: (m: string, t?: 'success' | 'error' | 'info') => void;
+}) {
+  const queryClient = useQueryClient();
+  const settleSlots = slots.filter(s => s.slot_type === 'SETTLEMENT');
+
+  const toggle = useMutation({
+    mutationFn: async ({ id, on }: { id: string; on: boolean }) =>
+      (await apiClient.patch(`/admin/approval-slots/${id}/payment-entry`, { payment_entry: on })).data,
+    onSuccess: (_d, v) => {
+      queryClient.invalidateQueries({ queryKey: ['admin', 'approval-slots'] });
+      showToast(v.on ? '振込予定日の入力スロットに設定しました' : '設定を解除しました');
+    },
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      showToast(`設定の更新に失敗しました: ${msg ?? ''}`, 'error');
+    },
+  });
+
+  const enabled = settleSlots.filter(s => s.payment_entry);
+
+  return (
+    <div className="card space-y-3">
+      <div>
+        <p className="section-title">振込予定日・金額調整の入力</p>
+        <p className="text-xs text-warmgray-500 mt-0.5">
+          選んだ精算スロットの承認者が、承認するときに振込予定日を入力します（必須）。金額調整もここでできます（任意）。
+        </p>
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {settleSlots.map(s => {
+          const on = s.payment_entry === true;
+          return (
+            <button
+              key={s.id}
+              type="button"
+              disabled={toggle.isPending}
+              onClick={() => toggle.mutate({ id: s.id, on: !on })}
+              className={`text-xs font-semibold px-3 py-1.5 rounded-full border transition-all disabled:opacity-50 ${
+                on
+                  ? 'bg-teal-100 text-teal-800 border-teal-300 shadow-sm'
+                  : 'bg-warmgray-50 text-warmgray-400 border-warmgray-200 hover:bg-white'
+              }`}
+            >
+              {on ? '✓ ' : ''}{s.label_ja}
+            </button>
+          );
+        })}
+      </div>
+
+      {enabled.length === 0 && (
+        <p className="text-[11px] text-warmgray-400">
+          未設定です。このままでも振込予定日は精算管理画面で入力できます。
+        </p>
+      )}
+      {enabled.length > 1 && (
+        /* Not an error — just pointless. Both steps would demand a date and the later
+           one would overwrite the earlier. Said rather than enforced: a hard rule would
+           have to hold across every pattern, which the schema cannot express. */
+        <p className="text-[11px] text-mustard-700">
+          設定が{enabled.length}件あります。後の承認者の入力で上書きされるため、通常は1つで十分です。
+        </p>
+      )}
+      <p className="text-[11px] text-warmgray-400">
+        変更はこれから作成される申請に適用されます。進行中の申請は、提出時の設定のまま進みます。
+      </p>
     </div>
   );
 }
