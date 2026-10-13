@@ -15,11 +15,23 @@ import type pg from 'pg';
 import { canSeeAllApplications } from '../services/capabilities';
 import { ROUTE_ACTIVE_STATUSES, canActOnStatus, stepActionable } from '../services/stepGate';
 import { resolveActingAuthority } from '../middlewares/authz';
+import {
+  selectableReturnTargets, planRewoundRound, nextRoundOffset, ordinalOf,
+  type StepRow,
+} from '../services/returnTarget';
 import { nextApplicationNumber } from '../services/applicationNumber';
 
 /* 承認時に支払情報を入力するステップ用 (migration 123).
    There was no body schema here at all — `const { comment } = req.body`. A payment
    date and an adjusted amount are not free text, so they get validated. */
+/* 差し戻し先. 'APPLICANT' is the historical behaviour; a number is an absolute
+   step_order in the same stage and round. There is deliberately NO default — the
+   approver must choose, so a rewind is never the result of muscle memory. */
+const ReturnSchema = z.object({
+  comment:   z.string().max(2000).optional(),
+  return_to: z.union([z.literal('APPLICANT'), z.number().int().nonnegative()]).optional(),
+});
+
 const ApproveSchema = z.object({
   comment:           z.string().max(2000).optional(),
   /* YYYY-MM-DD only. The same shape accountingRoutes uses, and the same shape the
@@ -296,11 +308,17 @@ async function processSingleApprove(
     // Segregation of duties on legacy unassigned steps: whoever approved the previous step
     // may not approve the next one too. Admins excepted (they unblock stuck routes).
     if (!isAdmin && !currentStep.approver_id) {
+      /* Scoped to THIS stage and THIS round. It was stage = 'RINGI' hardcoded with no
+         round filter, which is wrong two ways and was already wrong before rewinds
+         existed: on a SETTLEMENT step it inspected the wrong phase entirely, and after
+         any resubmit it could match the PREVIOUS round's last approver and refuse a
+         legitimate step. A rewind only makes that collision more frequent. */
       const prevActorRes = await client.query(
         `SELECT acted_by FROM approval_steps
-         WHERE application_id = $1 AND stage = 'RINGI' AND status = 'APPROVED'
+         WHERE application_id = $1 AND stage = $2 AND status = 'APPROVED'
+           AND step_order / 100 = $3
          ORDER BY step_order DESC LIMIT 1`,
-        [appId],
+        [appId, currentStep.stage, Math.floor(currentStep.step_order / 100)],
       );
       if (prevActorRes.rows.length > 0 && prevActorRes.rows[0].acted_by === userId) {
         throw Object.assign(
@@ -579,9 +597,16 @@ router.post('/:id/approve', async (req: Request, res: Response): Promise<void> =
 // POST /approvals/:id/return
 router.post('/:id/return', async (req: Request, res: Response): Promise<void> => {
   const { id } = req.params;
-  const { comment } = (req.body ?? {}) as { comment?: string };
-  const { id: userId, role } = req.user!;
+  const parsedReturn = ReturnSchema.safeParse(req.body ?? {});
+  if (!parsedReturn.success) {
+    res.status(400).json({ error: '入力内容が不正です' });
+    return;
+  }
+  const { comment, return_to } = parsedReturn.data;
+  const { id: userId } = req.user!;
   let returnRecipients: string[] = [];
+  let rewound = false;   // true = sent back to a step, not to the applicant
+  let returnedToLabel = '申請者';
   try {
     await withTransaction(async (client: pg.PoolClient) => {
       // ── Authorization: only assigned approver / role-gated MANAGER+ on
@@ -600,26 +625,94 @@ router.post('/:id/return', async (req: Request, res: Response): Promise<void> =>
 
       const pendingStage = currentStep.stage;
 
-      await client.query(
-        `UPDATE applications SET status = 'RETURNED' WHERE id = $1`,
-        [id],
+      /* 差し戻し先を決める. Every row of this stage, locked, so a concurrent approve
+         or a second return cannot move the route under us between the validation and
+         the insert. */
+      const stageRes = await client.query(
+        `SELECT step_order, stage, status, action_type, approver_id, slot_type, label,
+                payment_entry
+           FROM approval_steps
+          WHERE application_id = $1 AND stage = $2
+          ORDER BY step_order
+          FOR UPDATE`,
+        [id, pendingStage],
       );
+      const stageRows = stageRes.rows as StepRow[];
+
+      if (return_to === undefined) {
+        throw httpErr(400, '差し戻し先を選択してください');
+      }
+      if (return_to !== 'APPLICANT') {
+        const allowed = selectableReturnTargets(stageRows, currentStep.step_order);
+        if (!allowed.includes(return_to)) {
+          throw httpErr(400, '差し戻し先が不正です');
+        }
+      }
+      rewound = return_to !== 'APPLICANT';
+      /* A name for the destination, for the response, the audit-adjacent notification
+         var and the toast. Resolved here while the rows are already loaded. */
+      returnedToLabel = rewound
+        ? (stageRows.find((r) => r.step_order === return_to)?.label
+            || `${ordinalOf(return_to as number)}番目のステップ`)
+        : '申請者';
+
+      /* THE STATUS IS ONLY WRITTEN ON THE APPLICANT PATH.
+         RETURNED means "back with the applicant" in six places — resubmit,
+         resubmit-settlement, the DRAFT/RETURNED edit gate, the settlement_returned
+         derivation, the dashboard buckets, and the PENDING inner-join that puts an
+         application in an inbox. A rewind leaves the application PENDING_* and moves
+         the PENDING step backwards instead, so all six stay correct without one of
+         them being touched. */
+      if (return_to === 'APPLICANT') {
+        await client.query(
+          `UPDATE applications SET status = 'RETURNED' WHERE id = $1`,
+          [id],
+        );
+      } else {
+        /* Copy the round BEFORE anything is mutated — the plan is built from the rows
+           as they stand, and the cancel below would otherwise eat the new WAITING
+           rows we are about to insert. */
+        const maxOrder = Math.max(...stageRows.map((r) => r.step_order));
+        const offset   = nextRoundOffset(maxOrder);
+        const planned  = planRewoundRound(stageRows, currentStep.step_order, return_to, offset);
+
+        const values: unknown[] = [];
+        const rows = planned.map((pl, i) => {
+          const b = i * 9;
+          values.push(id, pl.step_order, pl.stage, pl.slot_type, pl.approver_id,
+                      pl.label, pl.action_type, pl.status, pl.payment_entry);
+          return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9})`;
+        });
+        await client.query(
+          `INSERT INTO approval_steps
+             (application_id, step_order, stage, slot_type, approver_id, label,
+              action_type, status, payment_entry)
+           VALUES ${rows.join(', ')}`,
+          values,
+        );
+      }
 
       // Mark the pending step as RETURNED (with comment)
       await client.query(
         `UPDATE approval_steps
          SET status = 'RETURNED', comment = $2, acted_at = CURRENT_TIMESTAMP,
-             acted_by = $3, acted_as = $4
+             acted_by = $3, acted_as = $4, returned_to_order = $5
          WHERE id = $1`,
-        [currentStep.id, comment ?? null, userId, currentStep.acted_as],
+        /* NULL = to the applicant, which is what every pre-existing row means. */
+        [currentStep.id, comment ?? null, userId, currentStep.acted_as,
+         rewound ? return_to : null],
       );
 
-      // Cancel any downstream WAITING steps in the same stage — they are dead branches now.
-      // This prevents stale WAITING rows from polluting the next round's step chain.
+      /* Cancel the dead branch — the WAITING steps of THIS round only.
+         The round filter is load-bearing, not tidiness: without it this cancels every
+         WAITING row in the stage, which now includes the rewound round inserted a few
+         lines above. The application would be left with a PENDING step and no way
+         forward. */
       await client.query(
         `UPDATE approval_steps SET status = 'CANCELLED'
-         WHERE application_id = $1 AND stage = $2 AND status = 'WAITING'`,
-        [id, pendingStage],
+         WHERE application_id = $1 AND stage = $2 AND status = 'WAITING'
+           AND step_order / 100 = $3`,
+        [id, pendingStage, Math.floor(currentStep.step_order / 100)],
       );
       await client.query(
         `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
@@ -629,6 +722,9 @@ router.post('/:id/return', async (req: Request, res: Response): Promise<void> =>
           acted_as:    currentStep.acted_as,
           assigned_to: currentStep.approver_id,
           comment:     comment ?? null,
+          /* Stated here as well as on the step row, so the trail says where it went
+             even if the column is ever changed by later code. */
+          target:      rewound ? return_to : 'APPLICANT',
         }), userId],
       );
 
@@ -646,8 +742,24 @@ router.post('/:id/return', async (req: Request, res: Response): Promise<void> =>
     });
     invalidateDashboardCache(returnRecipients);
     void invalidateHistoryCache(userId);
-    notifyApplicationEvent('APP_RETURNED', String(id), { actor_id: userId, comment: comment ?? '' });
-    res.json({ message: '差し戻しました' });
+    /* 「通知は差し戻した人と申請者にいく」.
+       APP_RETURNED resolves to the applicant. STEP_ACTION_REQUIRED is an EXISTING event
+       that resolves to the first PENDING step's approver — which, after a rewind, is the
+       person it was returned to. So both audiences are covered with no new event type,
+       no new template and no change to VALID_EVENT_TYPES.
+       On the applicant path there IS no PENDING step, so the second call resolves to an
+       empty recipient list and sends nothing. Correct by construction, not by a flag. */
+    notifyApplicationEvent('APP_RETURNED', String(id), {
+      actor_id: userId,
+      comment:  comment ?? '',
+      return_to: returnedToLabel,
+    });
+    if (rewound) {
+      notifyApplicationEvent('STEP_ACTION_REQUIRED', String(id), {
+        actor_id: userId, comment: comment ?? '',
+      });
+    }
+    res.json({ message: rewound ? `${returnedToLabel}に差し戻しました` : '差し戻しました' });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
     if (e.status) { res.status(e.status).json({ error: e.message }); return; }

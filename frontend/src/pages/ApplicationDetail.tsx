@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
@@ -15,16 +15,18 @@ import Toast, { useToast } from '../components/common/Toast';
 import CancelApplicationDialog, { canCancel } from '../components/applications/CancelApplicationDialog';
 import { useLang } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
-import { flattenFieldGroups } from '../components/forms/fieldLayout';
 import PatternBadge from '../components/common/PatternBadge';
 import CustomSelect from '../components/forms/CustomSelect';
 import RouteTimeline from '../components/common/RouteTimeline';
 import { ActedForBox } from '../components/common/ActedAs';
 import DetailFieldGrid from '../components/forms/DetailFieldGrid';
+import { showOnDetail } from '../components/forms/fieldVisibility';
+import { flattenFieldGroups } from '../components/forms/fieldLayout';
 import ViewModeToggle, { useDetailViewMode } from '../components/forms/ViewModeToggle';
 import type { DetailViewMode } from '../components/forms/detailView';
 import CollapsibleComment from '../components/common/CollapsibleComment';
-import { visibleRoundHeaders, roundOf } from '../utils/timelineRounds';
+import { visibleRoundHeaders, roundOf, ordinalOf, rewindTargetOrder } from '../utils/timelineRounds';
+import { settlementDiff, diffCounts } from '../utils/settlementDiff';
 import UserAvatar from '../components/common/UserAvatar';
 import { badgeClass, statusLabelKey } from '../utils/statusStyles';
 
@@ -51,6 +53,10 @@ interface Step {
   actor_avatar?: string | null;
   comment: string | null;
   acted_at: string | null;
+  /** Only on a RETURNED step: the step_order it was sent back to (migration 124).
+   *  NULL/absent = sent back to the applicant, which is what every row before that
+   *  migration means. */
+  returned_to_order?: number | null;
 }
 
 interface ApplicationDetail {
@@ -111,9 +117,76 @@ function FormDataViewer({ app, view }: { app: ApplicationDetail; view: DetailVie
 function SettlementDataViewer({ app, t, view }: { app: ApplicationDetail; t: (k: any) => string; view: DetailViewMode }) {
   const { lang } = useLang();
 
+  /* 申請／精算の差分. Recomputed from form_data + both schemas rather than stored: the
+     copier is pure and form_data is immutable once submitted, so re-running it
+     reproduces exactly what the settlement form mounted with. See utils/settlementDiff.ts.
+     Both schemas here are the VERSION-LOCKED ones the detail endpoint served, so an admin
+     editing the template later cannot retroactively change what this application's diff
+     says. */
+  const diff = useMemo(
+    () => settlementDiff(
+      app.form_data, app.schema_definition?.fields,
+      app.settlement_schema?.fields, app.settlement_data,
+    ),
+    [app.form_data, app.schema_definition, app.settlement_schema, app.settlement_data],
+  );
+
+  /* Counted over the fields the grid ACTUALLY DRAWS, not over the whole schema.
+     Two reasons, both real: showOnDetail hides empty fields, and a copied value can
+     legitimately vanish — 出張伺い seeds has_accommodation from 稟議 "no" but renders no
+     input for it, so settlement_data never gets it. That is a genuine difference and
+     settlementDiff reports it, but it is never on screen. A chip counting it would send
+     the approver hunting for a 変更 that is not there. */
+  const [diffOnly, setDiffOnly] = useState(false);
+  const counts = useMemo(() => {
+    const record = app.settlement_data ?? {};
+    const visible = new Set(
+      flattenFieldGroups(app.settlement_schema?.fields ?? [])
+        .filter((f: any) => showOnDetail(f, record))
+        .map((f: any) => f.name),
+    );
+    return diffCounts(diff, (n) => visible.has(n));
+  }, [diff, app.settlement_schema, app.settlement_data]);
+
+  const hasDiff = counts.changed > 0 || counts.added > 0;
+
   return (
     <div className="space-y-4">
-      <DetailFieldGrid schemaFields={app.settlement_schema?.fields} data={app.settlement_data} settlement view={view} />
+      {/* Hidden when there is nothing to say — a chip that always reads 0件 is furniture.
+          On 出張伺い the settlement form runs to 38 fields, which is the difference between
+          seeing the change and hunting for it. */}
+      {hasDiff && (
+        <div className="flex items-center justify-between gap-3 flex-wrap rounded-xl border border-white/80 bg-white/60 px-3 py-2">
+          <div className="flex items-center gap-3 text-[11px] font-bold">
+            {counts.changed > 0 && (
+              <span className="inline-flex items-center gap-1 text-amber-700">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                {lang === 'en' ? `${counts.changed} changed` : `変更 ${counts.changed}件`}
+              </span>
+            )}
+            {counts.added > 0 && (
+              <span className="inline-flex items-center gap-1 text-warmgray-500">
+                <span className="w-1.5 h-1.5 rounded-full bg-warmgray-300" />
+                {lang === 'en' ? `${counts.added} new` : `新規 ${counts.added}件`}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            aria-pressed={diffOnly}
+            onClick={() => setDiffOnly((v) => !v)}
+            className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
+              diffOnly
+                ? 'bg-amber-500 text-white shadow-sm'
+                : 'text-warmgray-500 hover:text-warmgray-800 hover:bg-white/80 border border-white/80'
+            }`}
+          >
+            {lang === 'en' ? 'Differences only' : '差分のみ表示'}
+          </button>
+        </div>
+      )}
+
+      <DetailFieldGrid schemaFields={app.settlement_schema?.fields} data={app.settlement_data} settlement view={view} diff={diff} diffOnly={diffOnly} />
 
       {/* Amount adjustment notice — accounting corrected the final total */}
       {app.adjusted_amount != null && (
@@ -547,6 +620,13 @@ export default function ApplicationDetail() {
   /* Only ever 'return' | 'reject': the action waiting on the confirm dialog.
      承認 has no dialog — it is the non-destructive one and submits immediately. */
   const [pendingAction, setPendingAction] = useState<'return' | 'reject' | null>(null);
+  /* 差し戻し先, asked for in the dialog rather than in the panel: the destination
+     only matters once 差し戻し is actually clicked, and a permanent dropdown above the
+     comment box is noise on the 承認 path everyone takes.
+     Two steps — pick, then confirm — because the confirmation has to name where it is
+     going, which it cannot do until the choice exists. */
+  const [returnTo, setReturnTo] = useState<string>('');
+  const [returnStage, setReturnStage] = useState<'pick' | 'confirm'>('pick');
   // 精算管理 / 確認必須 steps ask for 確認 only — the API refuses 差し戻し/却下 on them, so
   // the panel must not offer buttons that can only error. Read it off the step the panel
   // is already gated on (can_approve = this user owns the PENDING step).
@@ -560,6 +640,48 @@ export default function ApplicationDetail() {
      it was built — an admin moving the flag mid-flight cannot change the ask under an
      approver who already has the page open. */
   const needsPayment = myPendingStep?.payment_entry === true;
+  /* 差し戻し先. The same whitelist the server enforces in services/returnTarget.ts,
+     repeated here only to build the dropdown — the POST is re-validated server-side,
+     so this copy can never widen what is actually allowed. */
+  const returnTargets = useMemo(() => {
+    if (!myPendingStep) return [] as Step[];
+    const round = roundOf(myPendingStep.step_order);
+    return (app?.steps ?? [])
+      .filter((s) =>
+        s.stage === myPendingStep.stage &&
+        roundOf(s.step_order) === round &&
+        s.step_order < myPendingStep.step_order &&
+        s.status === 'APPROVED' &&
+        s.action_type !== 'CONFIRM' &&
+        s.approver_id !== null)
+      .sort((a, b) => a.step_order - b.step_order);
+  }, [app?.steps, myPendingStep]);
+
+  /* A rewind leaves applications.status PENDING_* on purpose (RETURNED means "back
+     with the applicant" in six other queries), so the big RETURNED banner further
+     down never fires for one. Without this line the applicant's page silently jumps
+     backwards with no explanation. Only the rewind that opened the CURRENT round is
+     shown — an older one is history the timeline already tells. */
+  const rewindNotice = useMemo(() => {
+    const steps = app?.steps ?? [];
+    if (steps.length === 0) return null;
+    const maxRound = Math.max(...steps.map((s) => roundOf(s.step_order)));
+    const target = rewindTargetOrder(steps, maxRound);
+    if (target === null) return null;
+    /* The non-null returned_to_order is what identifies the rewind SOURCE. Matching
+       on status alone would pick the wrong row when both 稟議 and 精算 hold a RETURNED
+       step in that round, and the banner would then name the other phase's step. */
+    const from = steps.find((s) =>
+      roundOf(s.step_order) === maxRound - 1 && s.status === 'RETURNED' &&
+      s.returned_to_order !== null && s.returned_to_order !== undefined);
+    const to   = steps.find((s) => s.stage === from?.stage && s.step_order === target);
+    return {
+      by:      from?.actor_name || from?.approver_name || '',
+      label:   to?.label ?? '',
+      ordinal: ordinalOf(target),
+      comment: from?.comment ?? null,
+    };
+  }, [app?.steps]);
   const { toast: approvalToast, show: showToast, dismiss: dismissApprovalToast } = useToast();
   /* Seed 振込予定日 from the settlement ONCE, and never again — re-seeding on every
      query result is the documented way in-progress edits get wiped here. A 0-length
@@ -580,6 +702,18 @@ export default function ApplicationDetail() {
      name — and the preference is only worth having if it is the SAME key on both screens. */
   const { mode: viewMode, setMode: setViewMode, available: tableViewAvailable } =
     useDetailViewMode(app?.schema_definition, app?.template_name);
+
+  /* 申請内容 / 精算内容 — one pane at a time. They used to be two stacked cards with the
+     approval panel BETWEEN them, so comparing them meant scrolling past the decision you
+     were being asked to make.
+
+     null = "the reader has not chosen", which resolves to 精算 whenever settlement data
+     exists (精算時は精算画面優先). It is a sentinel rather than a seeded value because
+     `app` arrives after mount — seeding would need an effect, and an effect that re-seeds
+     on every query result is the documented way state gets clobbered on this page.
+     Deliberately NOT persisted to localStorage, unlike 表示形式: the right default is a
+     property of the application being looked at, not of last week's click. */
+  const [phase, setPhase] = useState<'ringi' | 'settlement' | null>(null);
 
   /* Approving from HERE moves the same things approving from the 承認一覧 modal moved.
      This used to invalidate only ['application', id], which was fine while approvers acted
@@ -622,8 +756,9 @@ export default function ApplicationDetail() {
     onError: (err: any) => showToast(`${t('toast_approve_fail')}: ${err.message}`, 'error'),
   });
   const returnMutation = useMutation({
-    mutationFn: async (comment: string) => (await apiClient.post(`/approvals/${id}/return`, { comment })).data,
-    onSuccess: () => { showToast(`↩ ${t('toast_returned')}`); setPendingAction(null); setApprovalComment(''); invalidateApp(); },
+    mutationFn: async (body: { comment: string; return_to: 'APPLICANT' | number }) =>
+      (await apiClient.post(`/approvals/${id}/return`, body)).data,
+    onSuccess: () => { showToast(`↩ ${t('toast_returned')}`); setPendingAction(null); setApprovalComment(''); setReturnTo(''); invalidateApp(); },
     onError: (err: any) => showToast(`${t('toast_return_fail')}: ${err.message}`, 'error'),
   });
   const rejectMutation = useMutation({
@@ -653,8 +788,14 @@ export default function ApplicationDetail() {
     }
     /* 差し戻し / 却下 never carry payment data: the route is going backwards, so there
        is no payment to schedule. */
-    if (action === 'return') returnMutation.mutate(approvalComment);
-    else rejectMutation.mutate(approvalComment);
+    if (action === 'return') {
+      returnMutation.mutate({
+        comment: approvalComment,
+        return_to: returnTo === 'APPLICANT' ? 'APPLICANT' : Number(returnTo),
+      });
+      return;
+    }
+    rejectMutation.mutate(approvalComment);
   };
 
   if (showLoader) return <Layout title={t('loading')}><RingoLoader.Block /></Layout>;
@@ -758,6 +899,10 @@ export default function ApplicationDetail() {
   // at every settlement-stage step regardless of which phase card it renders in.
   const settleStageSteps = live.filter((s) => s.stage === 'SETTLEMENT');
   const hasSettlementData = app.settlement_data && Object.keys(app.settlement_data).length > 0;
+  /* Resolved here, not in useState, because `app` only exists past the early returns above. */
+  const showPhaseTabs = !!hasSettlementData && !!app.settlement_schema;
+  const activePhase: 'ringi' | 'settlement' =
+    phase ?? (showPhaseTabs ? 'settlement' : 'ringi');
 
   /* One colour per meaning, and "current" is a LINE rather than a fill.
      Two things were wrong here:
@@ -776,6 +921,10 @@ export default function ApplicationDetail() {
       step.status === 'REJECTED' ? 'bg-red-500' :
       step.status === 'RETURNED' ? 'bg-amber-500' :
       step.status === 'PENDING'  ? 'bg-white ring-2 ring-warmgray-600 animate-pulse' :
+      /* Carried from the previous round so the step counter still reads 2/5. It did
+         act, just not in this round — a muted green says that without claiming the
+         approval twice. */
+      step.status === 'SKIPPED'  ? 'bg-emerald-200' :
       'bg-warmgray-300'
     }`;
 
@@ -785,7 +934,7 @@ export default function ApplicationDetail() {
   const renderStep = (step: Step, stale = false) => (
     <div
       key={`${step.stage}-${step.step_order}`}
-      className={`relative pl-6 ${stale ? 'opacity-55 saturate-50' : ''}`}
+      className={`relative pl-6 ${stale || step.status === 'SKIPPED' ? 'opacity-55 saturate-50' : ''}`}
     >
       <div className={stepDot(step)} />
       <div className="-mt-1">
@@ -796,6 +945,13 @@ export default function ApplicationDetail() {
           {step.status === 'PENDING' && !stale && (
             <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-white border border-warmgray-400 text-[10px] font-bold text-warmgray-700 leading-none">
               {lang === 'en' ? 'NOW' : '現在'}
+            </span>
+          )}
+          {/* Says WHY this step is sitting there with no date and no actor. Without
+              it a carried row reads as an approver who has not acted. */}
+          {step.status === 'SKIPPED' && (
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700 leading-none">
+              {lang === 'en' ? 'Approved in the previous round' : '前ラウンドで承認済み'}
             </span>
           )}
         </div>
@@ -875,7 +1031,13 @@ export default function ApplicationDetail() {
        drained by renderStep's `stale`. */
     const maxRound = Math.max(...sorted.map((s) => roundOf(s.step_order)), 0);
 
-    const roundDivider = (round: number, key: string) => (
+    /* 再提出N is wrong for a rewind — the applicant did not resubmit, an approver
+       sent it back. Name the destination instead. */
+    const roundDivider = (round: number, key: string) => {
+      const rewoundTo = rewindTargetOrder(sorted, round);
+      const rewoundLabel = rewoundTo === null ? null
+        : (sorted.find((s) => s.step_order === rewoundTo)?.label ?? `${ordinalOf(rewoundTo)}`);
+      return (
       <div key={key} className="relative pl-6 my-3">
         <div className={`absolute -left-[1px] top-0 bottom-0 border-l-2 border-dashed ${
           round === 0 ? 'border-warmgray-300' : 'border-amber-400'
@@ -892,7 +1054,10 @@ export default function ApplicationDetail() {
               </svg>
             )}
             <span className={`text-[11px] font-bold ${round === 0 ? 'text-warmgray-600' : 'text-amber-800'}`}>
-              {round === 0 ? t('round_original') : `${t('round_resubmit')}${round}`}
+              {round === 0 ? t('round_original')
+               : rewoundLabel !== null
+                 ? (lang === 'en' ? `Returned to ${rewoundLabel}` : `差し戻し（${rewoundLabel}へ）`)
+                 : `${t('round_resubmit')}${round}`}
             </span>
           </div>
           {/* A rule across the full width, so the boundary reads as a break in the
@@ -900,7 +1065,8 @@ export default function ApplicationDetail() {
           <div className={`flex-1 border-t-2 ${round === 0 ? 'border-warmgray-200' : 'border-amber-300'}`} />
         </div>
       </div>
-    );
+      );
+    };
 
     /* Header placement is decided by the pure helper at the top of this file, so the
        collapsed case is covered by a test rather than by reading the loop. */
@@ -1197,22 +1363,58 @@ export default function ApplicationDetail() {
 
             <div>
               <div className="flex items-center justify-between gap-2 mb-4">
-                <p className="section-title mb-0">{t('detail_content')}</p>
+                {/* One tab is not a tab: before 精算 exists this is the plain 申請内容
+                    heading it has always been. */}
+                {showPhaseTabs ? (
+                  <div role="tablist" className="inline-flex items-center gap-1 rounded-xl bg-white/50 border border-white/70 p-1">
+                    {([
+                      { v: 'ringi' as const,      label: t('detail_content'),           dot: 'bg-ringo-400' },
+                      { v: 'settlement' as const, label: t('detail_settle_data_title'), dot: 'bg-teal-500'  },
+                    ]).map((o) => {
+                      const on = activePhase === o.v;
+                      return (
+                        <button
+                          key={o.v}
+                          type="button"
+                          role="tab"
+                          aria-selected={on}
+                          onClick={() => setPhase(o.v)}
+                          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
+                            on ? 'bg-warmgray-800 text-white shadow-sm'
+                               : 'text-warmgray-500 hover:text-warmgray-800 hover:bg-white/60'
+                          }`}
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${on ? 'bg-white/70' : o.dot}`} />
+                          {o.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="section-title mb-0">{t('detail_content')}</p>
+                )}
                 {/* Custom-rendered forms (transportation) own their whole layout, so the switch
-                    would promise something it cannot deliver — not offered there. */}
-                {tableViewAvailable && app.component_type !== 'transportation' && (
+                    would promise something it cannot deliver — not offered there.
+                    One 表示形式 for both panes: they must never disagree about how a field reads. */}
+                {tableViewAvailable && (activePhase === 'settlement' || app.component_type !== 'transportation') && (
                   <ViewModeToggle mode={viewMode} onChange={setViewMode} />
                 )}
               </div>
-              {app.component_type === 'transportation' ? (
-                <TransportationDetail
-                  formData={app.form_data}
-                  dailyAllowanceRate={app.applicant_daily_rate}
-                  schema={app.schema_definition ?? undefined}
-                />
-              ) : (
-                <FormDataViewer app={app} view={viewMode} />
-              )}
+              {/* `key` so switching panes remounts rather than diffing one form's fields into
+                  the other's — they share nothing but their shape. */}
+              <div key={activePhase} className="animate-fade-up">
+                {activePhase === 'settlement' && app.settlement_schema ? (
+                  <SettlementDataViewer app={app} t={t} view={viewMode} />
+                ) : app.component_type === 'transportation' ? (
+                  <TransportationDetail
+                    formData={app.form_data}
+                    dailyAllowanceRate={app.applicant_daily_rate}
+                    schema={app.schema_definition ?? undefined}
+                  />
+                ) : (
+                  <FormDataViewer app={app} view={viewMode} />
+                )}
+              </div>
             </div>
           </div>
 
@@ -1359,11 +1561,20 @@ export default function ApplicationDetail() {
                         applicant is notified. Disabled until a reason is given, since the
                         API rejects both without one. */}
                     <button
-                      onClick={() => setPendingAction('return')}
+                      onClick={() => {
+                        /* 承認1 has nobody in front of them, so the applicant is the only
+                           destination — a one-option dropdown is a click that asks
+                           nothing. Skip straight to the confirmation. */
+                        const only = returnTargets.length === 0;
+                        setReturnTo(only ? 'APPLICANT' : '');
+                        setReturnStage(only ? 'confirm' : 'pick');
+                        setPendingAction('return');
+                      }}
                       disabled={isMutating || !approvalComment.trim()}
                       className="btn-mustard text-sm disabled:opacity-50"
                       title={!approvalComment.trim()
-                        ? (lang === 'en' ? 'A reason is required' : '理由の入力が必要です') : undefined}
+                        ? (lang === 'en' ? 'A reason is required' : '理由の入力が必要です')
+                        : undefined}
                     >
                       ↩ {lang === 'en' ? 'Return' : '差し戻し'}
                     </button>
@@ -1380,8 +1591,42 @@ export default function ApplicationDetail() {
                 )}
               </div>
 
+              {/* STEP 1 — where does it go? Separate from the confirmation below
+                  because that confirmation has to name the destination, and it cannot
+                  do that until one has been chosen. */}
               <ConfirmDialog
-                isOpen={pendingAction !== null}
+                isOpen={pendingAction === 'return' && returnStage === 'pick'}
+                title={lang === 'en' ? 'Where should this go back to?' : '差し戻し先を選択'}
+                message={lang === 'en'
+                  ? 'The applicant can edit and resubmit. An approver re-decides only — everything after them approves again.'
+                  : '申請者に戻すと修正して再提出できます。承認者に戻す場合は再判断のみで、それ以降の承認はやり直しになります。'}
+                confirmLabel={lang === 'en' ? 'Next' : '次へ'}
+                confirmClass="btn-mustard"
+                confirmDisabled={returnTo === ''}
+                onConfirm={() => setReturnStage('confirm')}
+                onCancel={() => { setPendingAction(null); setReturnStage('pick'); }}
+              >
+                <CustomSelect
+                  value={returnTo}
+                  onChange={setReturnTo}
+                  placeholder={lang === 'en' ? 'Choose a destination…' : '差し戻し先を選択…'}
+                  options={[
+                    { value: 'APPLICANT', tone: 'ringo',
+                      label: `${app.applicant_name}${lang === 'en' ? ' (applicant)' : '（申請者）'}` },
+                    /* Earlier approvers of THIS round only — the same whitelist the
+                       server re-checks. */
+                    ...returnTargets.map((st) => ({
+                      value: String(st.step_order),
+                      tone: 'mustard' as const,
+                      label: `${ordinalOf(st.step_order)}. ${st.label}${st.approver_name ? ` — ${st.approver_name}` : ''}`,
+                    })),
+                  ]}
+                />
+              </ConfirmDialog>
+
+              {/* STEP 2 — the last stop before anyone is notified. */}
+              <ConfirmDialog
+                isOpen={pendingAction === 'reject' || (pendingAction === 'return' && returnStage === 'confirm')}
                 title={pendingAction === 'reject'
                   ? (lang === 'en' ? 'Reject this application' : '申請を却下します')
                   : (lang === 'en' ? 'Return this application' : '申請を差し戻します')}
@@ -1389,36 +1634,60 @@ export default function ApplicationDetail() {
                   ? (lang === 'en'
                       ? 'The applicant is notified and the application is closed. This cannot be undone.'
                       : '申請者に通知され、申請は終了します。この操作は取り消せません。')
-                  : (lang === 'en'
-                      ? 'The applicant is notified and can edit and resubmit.'
-                      : '申請者に通知され、修正して再提出できます。')}
+                  : returnTo === 'APPLICANT' || returnTo === ''
+                    ? (lang === 'en'
+                        ? 'The applicant is notified and can edit and resubmit.'
+                        : '申請者に通知され、修正して再提出できます。')
+                    : (() => {
+                        /* Say the destination out loud. This is the one screen where a
+                           mis-click is expensive: it sends the route backwards and makes
+                           everyone after the target approve again. */
+                        const st = returnTargets.find((x) => String(x.step_order) === returnTo);
+                        const who = `${st ? ordinalOf(st.step_order) : ''}. ${st?.label ?? ''}${st?.approver_name ? `（${st.approver_name}）` : ''}`;
+                        return lang === 'en'
+                          ? `Returned to ${who}. They and the applicant are notified, and every step after it approves again.`
+                          : `${who} に差し戻します。差し戻し先と申請者に通知され、それ以降の承認はやり直しになります。`;
+                      })()}
                 confirmLabel={pendingAction === 'reject'
                   ? (lang === 'en' ? '✕ Reject' : '✕ 却下する')
                   : (lang === 'en' ? '↩ Return' : '↩ 差し戻す')}
                 confirmClass={pendingAction === 'reject'
                   ? 'btn bg-red-600 text-white hover:bg-red-700'
                   : 'btn-mustard'}
-                onConfirm={() => { const a = pendingAction; setPendingAction(null); if (a) submitApproval(a); }}
-                onCancel={() => setPendingAction(null)}
+                onConfirm={() => { const a = pendingAction; setPendingAction(null); setReturnStage('pick'); if (a) submitApproval(a); }}
+                /* Back to the panel, not back to the picker: the chosen destination is
+                   kept in state, so reopening 差し戻し resumes where it left off. */
+                onCancel={() => { setPendingAction(null); setReturnStage('pick'); }}
               />
             </div>
           )}
 
-          {/* Settlement data (filled after PENDING_SETTLEMENT / COMPLETED) */}
-          {hasSettlementData && app.settlement_schema && (
-            <div className="card space-y-4 border border-teal-200/40">
-              <div className="flex items-center gap-2 pb-3 border-b border-white/30">
-                <span className="w-5 h-5 rounded-full bg-teal-500 flex items-center justify-center text-white text-[10px] font-bold shrink-0">💴</span>
-                <p className="text-sm font-bold text-teal-800 uppercase tracking-widest">{t('detail_settle_data_title')}</p>
-              </div>
-              <SettlementDataViewer app={app} t={t} view={viewMode} />
-            </div>
-          )}
+          {/* 精算内容 is no longer a card of its own — it is the second tab above, so the
+              approval panel sits AFTER both panes instead of between them. */}
         </div>
 
         {/* Right: timeline */}
         <div className="space-y-4">
           <p className="section-title ml-2">{t('detail_timeline')}</p>
+
+          {/* A rewind keeps the application PENDING_*, so the big RETURNED banner above
+              never fires for one. Everyone who opens the page — the applicant included —
+              would otherwise see the route silently sitting on an earlier step. */}
+          {rewindNotice && (
+            <div className="card border border-amber-300 bg-amber-50/70 space-y-1.5">
+              <p className="text-sm font-bold text-amber-900">
+                ↩ {lang === 'en'
+                  ? `${rewindNotice.by} returned this to ${rewindNotice.ordinal}. ${rewindNotice.label}`
+                  : `${rewindNotice.by} が ${rewindNotice.ordinal}. ${rewindNotice.label} に差し戻しました`}
+              </p>
+              {rewindNotice.comment && (
+                <div className="text-xs text-amber-800">
+                  <span className="font-bold">{t('detail_comment')}:</span>
+                  <CollapsibleComment text={rewindNotice.comment} className="mt-0.5" />
+                </div>
+              )}
+            </div>
+          )}
 
           {/* RINGI steps — hidden for pattern_id=2 (direct settlement, no ringi phase) */}
           {ringiSteps.length > 0 && (

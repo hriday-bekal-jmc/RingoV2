@@ -13,12 +13,15 @@ import { fieldLabel } from '../../i18n';
 import { FieldValueContent } from './FieldValueDisplay';
 import RepeatGroupDisplay from './RepeatGroupDisplay';
 import { buildDetailView } from './detailView';
+import { DiffBadge, RingiBaseline } from './DiffMarks';
+import type { FieldDiff } from '../../utils/settlementDiff';
 
 export default function DetailTableView({
   schemaFields,
   data,
   settlement = false,
   dense = false,
+  diff,
 }: {
   schemaFields: any[] | undefined | null;
   data: Record<string, any> | undefined | null;
@@ -26,6 +29,8 @@ export default function DetailTableView({
   settlement?: boolean;
   /** approval modal — tighter padding, smaller type */
   dense?: boolean;
+  /** 申請／精算の差分 — same marks as the field view, so the two never disagree. */
+  diff?: Map<string, FieldDiff>;
 }) {
   const { lang } = useLang();
   const record = data ?? {};
@@ -42,8 +47,9 @@ export default function DetailTableView({
           const f = block.fields[0];
           return (
             <div key={bi} className="space-y-1.5">
-              <p className="text-[11px] font-bold uppercase tracking-widest text-warmgray-400">
+              <p className="flex items-center gap-1.5 flex-wrap text-[11px] font-bold uppercase tracking-widest text-warmgray-400">
                 {fieldLabel(f, lang)}
+                <DiffBadge diff={diff?.get(f.name)} lang={lang} />
               </p>
               {/* display_mode is forced rather than read: in table view the reader has asked for
                   tables, so a group left on the default card layout would be the one block that
@@ -57,7 +63,9 @@ export default function DetailTableView({
           <div key={bi} className="overflow-x-auto rounded-xl border border-white/80 bg-white/70">
             <table className="w-full border-collapse text-sm">
               <tbody>
-                {block.fields.map((f: any) => (
+                {block.fields.map((f: any) => {
+                  const d = diff?.get(f.name);
+                  return (
                   <tr key={f.name} className="border-b border-warmgray-100/70 last:border-0 align-top">
                     {/* Fixed-width label column: a ragged first column is what makes a
                         key/value table harder to scan than the boxes it replaces. */}
@@ -67,20 +75,29 @@ export default function DetailTableView({
                                   w-[34%] sm:w-[26%] break-words [overflow-wrap:anywhere]
                                   ${dense ? 'text-[10px]' : 'text-[11px]'} uppercase tracking-widest`}
                     >
-                      {fieldLabel(f, lang)}
+                      <span className="inline-flex items-center gap-1.5 flex-wrap">
+                        {fieldLabel(f, lang)}
+                        <DiffBadge diff={d} lang={lang} />
+                      </span>
                     </th>
                     <td
-                      className={`${pad} text-warmgray-800 break-words [overflow-wrap:anywhere] ${
-                        settlement && f.computed ? 'text-teal-800 font-bold bg-teal-50/40' : ''}`}
+                      className={`${pad} break-words [overflow-wrap:anywhere] ${
+                        d?.changed ? 'text-amber-800 font-bold bg-amber-50/60'
+                        : settlement && f.computed ? 'text-teal-800 font-bold bg-teal-50/40'
+                        : 'text-warmgray-800'}`}
                     >
                       <FieldValueContent
                         field={f}
                         value={record[f.name]}
                         renderRepeat={(field, value) => <RepeatGroupDisplay field={field} value={value} compact={dense} />}
                       />
+                      {/* `long` is false here: a table cell is already compact, and the
+                          repeat groups it would blow up are drawn as their own blocks. */}
+                      <RingiBaseline field={f} diff={d} long={false} lang={lang} compact />
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

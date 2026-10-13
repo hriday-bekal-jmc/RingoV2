@@ -12,13 +12,8 @@ import { showOnDetail } from './fieldVisibility';
 import RepeatGroupDisplay from './RepeatGroupDisplay';
 import DetailTableView from './DetailTableView';
 import type { DetailViewMode } from './detailView';
-
-// ── Detail-page visibility rules ───────────────────────────────────────────────
-// Moved to fieldVisibility.ts (pure, no React) so the 表形式 view model can share the exact
-// same rule without importing this component. Re-exported here: every existing caller imports
-// them from this file, and two views disagreeing about what is visible is the one bug this
-// feature must not have.
-export { isEmptyDetailValue, conditionMet, showOnDetail } from './fieldVisibility';
+import type { FieldDiff } from '../../utils/settlementDiff';
+import { DiffBadge, RingiBaseline, changedValueClass, filterToDiff } from './DiffMarks';
 
 // ── The grid ───────────────────────────────────────────────────────────────────
 export default function DetailFieldGrid({
@@ -27,6 +22,8 @@ export default function DetailFieldGrid({
   settlement = false,
   dense = false,
   view = 'fields',
+  diff,
+  diffOnly = false,
 }: {
   schemaFields: any[] | undefined | null;
   data: Record<string, any> | undefined | null;
@@ -40,10 +37,20 @@ export default function DetailFieldGrid({
    * read surface at once instead of each page growing its own copy.
    */
   view?: DetailViewMode;
+  /**
+   * 申請／精算の差分, keyed by settlement field name (utils/settlementDiff.ts). Optional:
+   * the admin modal and the 稟議 pane pass nothing and render exactly as before.
+   */
+  diff?: Map<string, FieldDiff>;
+  /** 差分のみ表示 — draw only the 変更 / 新規 fields. */
+  diffOnly?: boolean;
 }) {
   const { lang } = useLang();
   const record = data ?? {};
-  const fields = flattenFieldGroups(schemaFields ?? []).filter((f: any) => showOnDetail(f, record));
+  /* Pruned on the SCHEMA, before either view reads it, so 通常 and 表形式 filter
+     identically — the table view re-reads this tree to keep a repeat_group whole. */
+  const schema = diffOnly && diff ? filterToDiff(schemaFields ?? [], diff) : (schemaFields ?? []);
+  const fields = flattenFieldGroups(schema).filter((f: any) => showOnDetail(f, record));
 
   if (fields.length === 0) {
     return <p className="text-xs text-warmgray-300">—</p>;
@@ -54,7 +61,7 @@ export default function DetailFieldGrid({
   // table of rows. Visibility is decided by showOnDetail in both paths, so neither view can show
   // a field the other hides.
   if (view === 'table') {
-    return <DetailTableView schemaFields={schemaFields} data={record} settlement={settlement} dense={dense} />;
+    return <DetailTableView schemaFields={schema} data={record} settlement={settlement} dense={dense} diff={diff} />;
   }
 
   // ── Dense: same white-box field style as the detail page (label above value,
@@ -67,13 +74,19 @@ export default function DetailFieldGrid({
         {fields.map((f: any) => {
           const val = record[f.name];
           const long = isLongField(f, val);
+          const d = diff?.get(f.name);
           return (
             <div key={f.name} className={long ? 'sm:col-span-2' : ''}>
-              <dt className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">{fieldLabel(f, lang)}</dt>
+              <dt className="flex items-center gap-1.5 flex-wrap text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">
+                {fieldLabel(f, lang)}
+                <DiffBadge diff={d} lang={lang} />
+              </dt>
               <dd className={`text-sm font-medium text-warmgray-800 bg-white/60 border border-white/80 px-3.5 py-2.5 rounded-xl break-words min-h-[42px] ${
-                settlement && f.computed ? 'border-teal-200/60 bg-teal-50/40 text-teal-800 font-bold' : ''
+                changedValueClass(d)
+                || (settlement && f.computed ? 'border-teal-200/60 bg-teal-50/40 text-teal-800 font-bold' : '')
               }`}>
                 <FieldValueContent field={f} value={val} renderRepeat={(field, value) => <RepeatGroupDisplay field={field} value={value} />} />
+                <RingiBaseline field={f} diff={d} long={long} lang={lang} />
               </dd>
             </div>
           );
@@ -87,17 +100,23 @@ export default function DetailFieldGrid({
       {fields.map((f: any) => {
         const val = record[f.name];
         const long = isLongField(f, val);
+        const d = diff?.get(f.name);
         return (
           <div key={f.name} className={long ? 'col-span-1 md:col-span-12' : fieldColSpanClass(f)}>
-            <dt className="text-[11px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">{fieldLabel(f, lang)}</dt>
+            <dt className="flex items-center gap-1.5 flex-wrap text-[11px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">
+              {fieldLabel(f, lang)}
+              <DiffBadge diff={d} lang={lang} />
+            </dt>
             <dd className={`text-sm font-medium text-warmgray-800 bg-white/60 border border-white/80 px-3.5 py-2.5 rounded-xl break-words min-h-[42px] ${
-              settlement && f.computed ? 'border-teal-200/60 bg-teal-50/40 text-teal-800 font-bold' : ''
+              changedValueClass(d)
+              || (settlement && f.computed ? 'border-teal-200/60 bg-teal-50/40 text-teal-800 font-bold' : '')
             }`}>
               <FieldValueContent
                 field={f}
                 value={val}
                 renderRepeat={(field, value) => <RepeatGroupDisplay field={field} value={value} />}
               />
+              <RingiBaseline field={f} diff={d} long={long} lang={lang} />
             </dd>
           </div>
         );

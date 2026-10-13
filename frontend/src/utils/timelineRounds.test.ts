@@ -12,7 +12,7 @@
  * appeared with no 再提出 label — precisely the reported 「差し戻しを受けて再申請をした
  * 状態での承認タイムラインに分かりにくい。再申請できているか不安になる」.
  */
-import { visibleRoundHeaders, roundOf } from './timelineRounds';
+import { visibleRoundHeaders, roundOf, rewindTargetOrder } from './timelineRounds';
 
 /* Local, so this file needs no node types and stays inside the app's own typecheck. */
 const assert = {
@@ -80,6 +80,35 @@ function main(): void {
   /* Once per step, never twice: the first visible step of a round satisfies both
      rules and must not emit a duplicate header. */
   assert.deepEqual(visibleRoundHeaders(three, new Set([2, 3])), [{ index: 2, round: 1 }]);
+
+  /* ── rewindTargetOrder ────────────────────────────────────────────────────
+     Decides whether a round divider says 再提出N or 差し戻し（承認2へ）. Getting it
+     wrong tells the applicant they resubmitted something they never touched. */
+  const st = (o: number, status: string, to?: number | null) =>
+    ({ step_order: o, status, returned_to_order: to });
+
+  /* Round 0 is the original submission — never a rewind. */
+  assert.equal(rewindTargetOrder([st(1, 'APPROVED')], 0), null);
+
+  /* A rewind: round 0's RETURNED step names its target. */
+  assert.equal(
+    rewindTargetOrder([st(1, 'APPROVED'), st(2, 'APPROVED'), st(3, 'RETURNED', 2),
+                       st(101, 'SKIPPED'), st(102, 'PENDING')], 1),
+    2, '差し戻し先を名乗る');
+
+  /* A resubmission: returned_to_order is NULL, which is also every pre-124 row. */
+  assert.equal(
+    rewindTargetOrder([st(1, 'APPROVED'), st(2, 'RETURNED', null), st(101, 'PENDING')], 1),
+    null, '申請者への差し戻し＝再提出');
+  assert.equal(
+    rewindTargetOrder([{ step_order: 2, status: 'RETURNED' }, { step_order: 101, status: 'PENDING' }], 1),
+    null, 'カラム未設定の既存行は再提出扱い');
+
+  /* Only round N-1 is consulted — an older rewind must not relabel a later round. */
+  assert.equal(
+    rewindTargetOrder([st(3, 'RETURNED', 2), st(101, 'SKIPPED'), st(103, 'RETURNED', null),
+                       st(201, 'PENDING')], 2),
+    null, '古い差し戻しは後のラウンドに波及しない');
 
   console.log('timelineRounds: all checks passed');
 }

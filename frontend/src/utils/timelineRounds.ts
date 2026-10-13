@@ -15,6 +15,38 @@
 /** Round a step belongs to, from its step_order. */
 export const roundOf = (stepOrder: number): number => Math.floor(stepOrder / 100);
 
+/** Position within the round — 承認3 is 3 whether it is step 3, 103 or 703. */
+export const ordinalOf = (stepOrder: number): number => stepOrder % 100;
+
+/**
+ * Where a round came from: the step_order a previous approver returned to, or null
+ * when the round started with a resubmission by the applicant.
+ *
+ * A round is opened by one of two things, and the divider has to name the right one:
+ *   - the applicant resubmitting   -> 再提出N
+ *   - an approver rewinding        -> 差し戻し（承認2へ）
+ *
+ * Both produce a new hundreds block, so the round number alone cannot tell them
+ * apart. The previous round's RETURNED step can: `returned_to_order` is NULL for a
+ * return to the applicant (which is also true of every row written before migration
+ * 124) and holds the target step_order for a rewind.
+ *
+ * Rounds are contiguous — both offsets are `ceil((max+1)/100)*100` — so round N-1 is
+ * the one to look at.
+ */
+export function rewindTargetOrder(
+  steps: ReadonlyArray<{ step_order: number; status: string; returned_to_order?: number | null }>,
+  round: number,
+): number | null {
+  if (round <= 0) return null;
+  const prev = steps.find(
+    (s) => roundOf(s.step_order) === round - 1 &&
+           s.status === 'RETURNED' &&
+           s.returned_to_order !== null && s.returned_to_order !== undefined,
+  );
+  return prev ? prev.returned_to_order! : null;
+}
+
 /**
  * Which drawn steps should carry a round header.
  *

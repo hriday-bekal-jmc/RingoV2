@@ -21,6 +21,11 @@ interface ConfirmDialogProps {
   onCancel: () => void;
   /** Extra actions rendered between Cancel and Confirm (e.g. soft-delete) */
   extraActions?: React.ReactNode;
+  /** Body rendered under the message — for a confirmation that needs one input
+   *  (差し戻し先). Anything bigger than a single control belongs in its own modal. */
+  children?: React.ReactNode;
+  /** Gate the confirm button while that input is still empty. */
+  confirmDisabled?: boolean;
 }
 
 export default function ConfirmDialog({
@@ -33,6 +38,8 @@ export default function ConfirmDialog({
   onConfirm,
   onCancel,
   extraActions,
+  children,
+  confirmDisabled = false,
 }: ConfirmDialogProps) {
   // Lock <main> scroll while open so backdrop dim isn't undermined by user
   // accidentally scrolling. <main> is the scroll container, not <body>.
@@ -56,8 +63,13 @@ export default function ConfirmDialog({
             <p className="text-sm text-warmgray-500 mt-1 leading-relaxed">{message}</p>
           </div>
         </div>
+        {children}
         <div className="flex flex-col gap-2 pt-1">
-          <button className={confirmClass} onClick={onConfirm}>
+          <button
+            className={`${confirmClass} disabled:opacity-50 disabled:cursor-not-allowed`}
+            onClick={onConfirm}
+            disabled={confirmDisabled}
+          >
             {confirmLabel}
           </button>
           {extraActions}

@@ -1,4 +1,8 @@
-interface MinField {
+/* SKIP_TYPES, typesCompatible, flattenForLookup and MinField are exported for
+   settlementDiff.ts, which has to decide whether a settlement field COULD have been
+   copied. Re-stating those rules there would make the diff and the copy two sources of
+   truth for one rule — they would drift the first time a type pair is added to COMPAT. */
+export interface MinField {
   name:      string;
   type:      string;
   computed?: boolean;
@@ -8,7 +12,7 @@ interface MinField {
 }
 
 // Types that can never be copied
-const SKIP_TYPES = new Set(['header', 'field_group', 'ai_file_reader', 'file']);
+export const SKIP_TYPES = new Set(['header', 'field_group', 'ai_file_reader', 'file']);
 
 // Type groups that are mutually compatible
 const COMPAT: string[][] = [
@@ -16,12 +20,12 @@ const COMPAT: string[][] = [
   ['number', 'allowance_days'],
 ];
 
-function typesCompatible(a: string, b: string): boolean {
+export function typesCompatible(a: string, b: string): boolean {
   if (a === b) return true;
   return COMPAT.some((g) => g.includes(a) && g.includes(b));
 }
 
-function flattenForLookup(fields: MinField[]): Map<string, MinField> {
+export function flattenForLookup(fields: MinField[]): Map<string, MinField> {
   const map = new Map<string, MinField>();
   for (const f of fields) {
     map.set(f.name, f);

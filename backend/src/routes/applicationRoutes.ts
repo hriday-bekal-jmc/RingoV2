@@ -1470,6 +1470,9 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       // timeline can show "藤原志帆 acted for 内木敦" instead of silently crediting either one.
       `SELECT s.step_order, s.stage, s.slot_type, s.status, s.label, s.action_type,
              s.payment_entry,
+             /* NULL = returned to the applicant. The timeline resolves the name by
+                finding the sibling step with this step_order in the same stage. */
+             s.returned_to_order,
               s.comment, s.acted_at, s.approver_id, u.full_name AS approver_name,
               u.avatar_url AS approver_avatar,
               s.acted_by, s.acted_as,
