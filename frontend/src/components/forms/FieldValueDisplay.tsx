@@ -11,6 +11,7 @@ import { useLang } from '../../context/LanguageContext';
 import { optionLabel } from '../../i18n';
 import { TRANSPORT_MODE_OPTIONS } from './TransportationForm';
 import FileThumb from '../common/FileThumb';
+import { parseEvidence } from '../../utils/evidenceValue';
 
 export interface DisplayField {
   name: string;
@@ -41,6 +42,10 @@ export function isLongField(field: DisplayField, value: unknown): boolean {
     field.type === 'file' ||
     field.type === 'ai_file_reader' ||
     field.type === 'user_picker' ||
+    /* A list of thumbnails and long URLs, same as a file field. Without this the
+       catch-all below would decide by string length and a short-URL field would get a
+       half-width box its own link overflows. */
+    field.type === 'evidence' ||
     (typeof value === 'string' && !isFileValue(value) && value.length > 60)
   );
 }
@@ -73,7 +78,7 @@ function FileLinks({ val }: { val: unknown }) {
   );
 }
 
-interface RouteRow { id?: string; mode?: string; mode_custom?: string; from_station?: string; to_station?: string; fare?: number; travel_date?: string; _gid?: string }
+interface RouteRow { id?: string; mode?: string; mode_custom?: string; from_station?: string; to_station?: string; fare?: number; travel_date?: string; _gid?: string; proof?: string }
 
 // "2026-07-01" → "2026/7/1" (ja) / "Jul 1, 2026" (en)
 function formatTravelDate(d: string | undefined, lang: 'ja' | 'en'): string | null {
@@ -147,6 +152,22 @@ function RouteEntryDisplay({ value, lang, options }: { value: unknown; lang: 'ja
                     ¥{(Number(r.fare) || 0).toLocaleString('ja-JP')}
                   </span>
                 </div>
+                {/* 証拠 for THIS leg, directly under the fare it proves — which is the
+                    whole reason it is stored per leg rather than per day. */}
+                {parseEvidence(r.proof).map((ev) => (
+                  <div key={ev.value} className="flex items-center gap-1.5 pl-1 min-w-0">
+                    {ev.kind === 'upload' && <FileThumb url={ev.value} name={ev.label} />}
+                    <a href={ev.value} target="_blank" rel="noopener noreferrer" title={ev.value}
+                       className="text-[11px] text-ringo-600 hover:text-ringo-700 underline break-all">
+                      {ev.label}
+                    </a>
+                    {/* An anchor is only text once printed, so paper needs the URL itself
+                        or the proof is lost. */}
+                    {ev.kind === 'url' && (
+                      <span className="hidden print:inline text-[9px] text-warmgray-500 break-all">（{ev.value}）</span>
+                    )}
+                  </div>
+                ))}
               </div>
             ))}
           </div>
@@ -223,6 +244,37 @@ export function FieldValueContent({
 
   if (field.type === 'user_picker') {
     return <UserPickerDisplay val={value} lang={lang} />;
+  }
+
+  /* 証拠添付 — a mixed list, so it cannot go through FileLinks: that renders every
+     comma-part as a file, which would turn a pasted URL into a broken attachment link.
+     Each line is rendered by its own shape instead. One branch here covers the detail
+     page, the approval view, the admin modal AND the printed PDF, because every read
+     view routes through this function. */
+  if (field.type === 'evidence') {
+    const items = parseEvidence(value);
+    if (items.length === 0) return <span className="text-warmgray-300 text-xs">—</span>;
+    return (
+      <ul className="space-y-1">
+        {items.map((it) => (
+          <li key={it.value} className="flex items-center gap-1.5 min-w-0">
+            {it.kind === 'upload' && <FileThumb url={it.value} name={it.label} />}
+            <a href={it.value} target="_blank" rel="noopener noreferrer"
+               className="text-xs text-ringo-600 hover:text-ringo-700 underline break-all"
+               title={it.value}>
+              {it.label}
+            </a>
+            {/* On paper an anchor is just text, so a bare host would lose the proof
+                entirely. The full URL is printed underneath, print-only. */}
+            {it.kind === 'url' && (
+              <span className="hidden print:inline text-[9px] text-warmgray-500 break-all">
+                （{it.value}）
+              </span>
+            )}
+          </li>
+        ))}
+      </ul>
+    );
   }
 
   const isFile = field.type === 'file' || field.type === 'ai_file_reader' || isFileValue(value);

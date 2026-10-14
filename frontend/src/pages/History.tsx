@@ -753,6 +753,14 @@ export default function History() {
                               ...(app.status === 'COMPLETED' && app.template_code ? [
                                 { label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
                               ] : []),
+                              ...(app.status !== 'DRAFT' && app.status !== 'RETURNED' ? [
+                                /* Hands off to the detail page, which owns the printed
+                                   document. DRAFT and RETURNED render an EDITOR there,
+                                   not the read view — printing one would commit a
+                                   half-filled form to paper and call it a record. */
+                                { label: lang === 'en' ? 'Save as PDF' : 'PDFで保存',
+                                  onClick: () => navigate(`/applications/${app.id}?print=1`) },
+                              ] : []),
                               // Anything submitted and not finished can be withdrawn. COMPLETED is
                               // excluded because it is finished work — and on a settlement form,
                               // already paid.
@@ -789,6 +797,15 @@ export default function History() {
                   ] : []),
                   ...(app.status === 'COMPLETED' && app.template_code ? [
                     { label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
+                  ] : []),
+                  ...(app.status !== 'DRAFT' && app.status !== 'RETURNED' ? [
+                    /* The PDF is produced by printing the detail page, so this hands off
+                       to it rather than duplicating the document here. DRAFT and RETURNED
+                       are excluded because the detail route renders an EDITOR for those,
+                       not the read view — printing one would put a half-filled form on
+                       paper and call it a record. */
+                    { label: lang === 'en' ? 'Save as PDF' : 'PDFで保存',
+                      onClick: () => navigate(`/applications/${app.id}?print=1`) },
                   ] : []),
                   ...(canCancel(app.status) ? [
                     { label: lang === 'en' ? 'Cancel application' : '申請を取り消す', onClick: () => setConfirmCancel(app), danger: true },

@@ -568,6 +568,66 @@ export default function PropertiesPanel({
               </Box>
             )}
 
+            {/* 証拠添付 — what the applicant is allowed to attach, and how much.
+                Everything else a field needs (必須, 条件表示, ラベル, 詳細表示) comes from
+                the shared sections, so turning this on or off for a form is just adding
+                or removing the field. */}
+            {field.type === 'evidence' && (
+              <Box tone="slate" title={en ? 'Evidence settings' : '証拠添付の設定'}>
+                <Field label={en ? 'Allowed kinds' : '添付できる種類'}
+                  hint={en ? 'Unticking all three leaves nothing to attach — at least one must stay on.'
+                           : '3つとも外すと何も添付できません。最低1つは残してください。'}>
+                  <div className="flex flex-col gap-1">
+                    {([
+                      { k: 'image' as const, ja: '画像（写真・スクショ）', en: 'Image (photo / screenshot)' },
+                      { k: 'file'  as const, ja: 'ファイル（PDF・Excel等）', en: 'File (PDF, Excel…)' },
+                      { k: 'url'   as const, ja: 'URL（乗換案内などのリンク）', en: 'URL (e.g. a transit search)' },
+                    ]).map((o) => {
+                      /* Unset means "all three", so the checkbox reads as ticked until an
+                         admin narrows it — otherwise a brand-new field would look as
+                         though nothing were allowed. */
+                      const on = (field.evidence_kinds ?? ['image', 'file', 'url']).includes(o.k);
+                      return (
+                        <label key={o.k} className="flex items-center gap-2 text-xs text-warmgray-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={on}
+                            onChange={(e) => {
+                              const cur = field.evidence_kinds ?? ['image', 'file', 'url'];
+                              const next = e.target.checked
+                                ? [...cur, o.k].filter((v, i, a) => a.indexOf(v) === i)
+                                : cur.filter((v) => v !== o.k);
+                              /* Never persist an empty list: a field offering no buttons
+                                 is a dead field the admin cannot tell is broken. */
+                              if (next.length === 0) return;
+                              onUpdate({
+                                evidence_kinds: next.length === 3 ? undefined
+                                  : (next as ('image' | 'file' | 'url')[]),
+                              });
+                            }}
+                          />
+                          {en ? o.en : o.ja}
+                        </label>
+                      );
+                    })}
+                  </div>
+                </Field>
+                <Field label={en ? 'Drive folder' : 'Driveフォルダ'}>
+                  <FileCategorySelect value={field.file_category} onChange={(v) => onUpdate({ file_category: v })} en={en} />
+                </Field>
+                <Field label={en ? 'Max items (blank = unlimited)' : '最大件数（空欄＝無制限）'}>
+                  <input
+                    type="number" min={1}
+                    value={field.max_items ?? ''}
+                    onChange={(e) => {
+                      const n = Number(e.target.value);
+                      onUpdate({ max_items: e.target.value === '' || !Number.isFinite(n) || n < 1 ? undefined : n });
+                    }}
+                    className="input text-xs w-full" placeholder={en ? 'Unlimited' : '無制限'} />
+                </Field>
+              </Box>
+            )}
+
             {/* repeat group — rows config; child fields are managed in the canvas */}
             {isRepeatGroup && (
               <Box tone="teal" title={en ? 'Repeatable table' : '繰り返し表'}>
@@ -652,6 +712,12 @@ export default function PropertiesPanel({
                 <Toggle checked={!!field.show_mode} accent="emerald"
                   onChange={(v) => onUpdate({ show_mode: v || undefined })}
                   label={en ? 'Transport mode per row' : '各経路に交通手段'} />
+                {/* Per LEG, not per day: a 乗換案内 link proves one journey, so the
+                    evidence belongs beside the fare it proves. Collapsed behind a small
+                    button in the form so a multi-leg day stays readable. */}
+                <Toggle checked={!!field.show_proof} accent="emerald"
+                  onChange={(v) => onUpdate({ show_proof: v || undefined })}
+                  label={en ? 'Evidence per route (image / file / URL)' : '各経路に証拠添付（画像・ファイル・URL）'} />
                 {field.show_mode && (
                   <Field label={en ? 'Selectable modes' : '交通手段の選択肢'}>
                     <OptionsEditor options={field.options ?? []} onChange={(opts) => onUpdate({ options: opts })} />

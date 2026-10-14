@@ -58,6 +58,8 @@ export const FIELD_CATALOG: CatalogEntry[] = [
     desc_ja: '領収書を撮って自動入力', desc_en: 'Scan receipt, auto-fill', category: 'smart' },
   { type: 'user_picker',    icon: '👥', label_ja: '参加者選択', label_en: 'People picker',
     desc_ja: '社員を選択・人数自動', desc_en: 'Pick staff, auto-count', category: 'smart' },
+  { type: 'evidence',       icon: '🧾', label_ja: '証拠添付',   label_en: 'Evidence',
+    desc_ja: '画像・ファイル・URLから選んで添付', desc_en: 'Attach an image, a file or a URL', category: 'smart' },
 
   // ── Layout ──
   { type: 'header', icon: '⊟', label_ja: '見出し', label_en: 'Section heading',

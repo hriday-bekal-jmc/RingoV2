@@ -120,7 +120,7 @@ export default function Sidebar() {
           ══════════════════════════════════════════════════════════════════════ */}
       <aside
         className={`
-          hidden
+          hidden no-print
           md:flex md:flex-col select-none glass-dark overflow-hidden
           md:relative md:shrink-0
           md:rounded-3xl md:border md:border-white/10
@@ -273,7 +273,7 @@ export default function Sidebar() {
           Warm cream glass container, ringo-gradient active capsule
           ══════════════════════════════════════════════════════════════════════ */}
       <div
-        className="md:hidden fixed z-50 left-1/2 -translate-x-1/2"
+        className="md:hidden fixed z-50 left-1/2 -translate-x-1/2 no-print"
         style={{ bottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))', willChange: 'transform' }}
       >
         {/* Outer pill container — warm cream frosted glass */}

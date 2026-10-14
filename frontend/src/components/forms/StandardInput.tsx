@@ -18,6 +18,7 @@ import DistanceLookupInput from './DistanceLookupInput';
 import UserPickerInput from './UserPickerInput';
 import TripToggle from './TripToggle';
 import FileThumb from '../common/FileThumb';
+import EvidenceInput from './EvidenceInput';
 import { TRANSPORT_MODE_OPTIONS } from './TransportationForm';
 import { evalFormula, formulaDeps } from '../../utils/formulaEval';
 import {
@@ -79,6 +80,9 @@ interface FormField {
   show_copy_return?:  boolean;  // route_entry: show copy-return button (default true)
   show_round_trip?:   boolean;  // route_entry: per-leg 片道/往復 toggle (往復 doubles fare)
   show_date?:         boolean;  // route_entry: show travel date per row
+  /** route_entry: a 証拠 slot on EACH leg. A 乗換案内 URL proves one journey, so the
+   *  evidence belongs beside the fare it proves rather than beside the whole day. */
+  show_proof?:        boolean;
   target_date_field?:   string;
   target_amount_field?: string;
   date_diff_from?: string;
@@ -93,6 +97,10 @@ interface FormField {
   target_distance_field?: string;
   date_diff_to?:   string;
   extract_fields?:      Array<{ target: string; hint: string }>;
+  /** evidence: which attach buttons to offer. Unset = all three. */
+  evidence_kinds?: ('image' | 'file' | 'url')[];
+  /** evidence: cap on how many items one field may hold. Unset = unlimited. */
+  max_items?: number;
   file_category?:       string;
   accept?:              string;
   options?: string[] | { value: string; label?: string; label_ja?: string; label_en?: string }[];
@@ -677,6 +685,23 @@ export default function StandardInput({
         <ComputedNumberDisplay field={field} watch={watch} setValue={setValue} register={register} />
       )}
 
+      {/* 証拠添付 — same hidden-input pattern as the file field below, because the
+          value is just a string. EvidenceInput is controlled, which is what lets the
+          identical component serve this, a repeat-group cell and the 交通費 entry editor. */}
+      {field.type === 'evidence' && (
+        <div className="space-y-2">
+          <input type="hidden" {...register(field.name, { required: requiredRule })} />
+          <EvidenceInput
+            value={watch ? String(watch(field.name) ?? '') : ''}
+            onChange={(next) => setValue?.(field.name, next, { shouldValidate: true, shouldDirty: true })}
+            fieldName={field.name}
+            fileCategory={field.file_category}
+            kinds={field.evidence_kinds}
+            maxItems={field.max_items}
+          />
+        </div>
+      )}
+
       {/* File upload — immediate upload, URL stored in hidden field */}
       {field.type === 'file' && (
         <div className="space-y-2">
@@ -1038,6 +1063,9 @@ interface RouteRow {
   fare: number;
   travel_date?: string;
   round_trip?: boolean; // 往復 → this leg's fare counts twice
+  /** 証拠添付 for THIS leg — newline-joined, same format as the evidence field.
+   *  See utils/evidenceValue.ts. */
+  proof?: string;
   /** Client-only date-group id — lets two groups keep separate even with the
    *  same/blank travel_date. Ignored by the backend (only fare/date are read). */
   _gid?: string;
@@ -1058,6 +1086,7 @@ interface Leg {
   to_station: string;
   fare: number;
   round_trip?: boolean;
+  proof?: string;
 }
 // One travel date holding one or more legs. The date is shown once per group.
 interface DateGroup {
@@ -1079,7 +1108,7 @@ function toGroups(val: unknown): DateGroup[] {
     id: r.id ?? crypto.randomUUID(),
     mode: r.mode, mode_custom: r.mode_custom,
     from_station: r.from_station ?? '', to_station: r.to_station ?? '',
-    fare: Number(r.fare) || 0, round_trip: r.round_trip,
+    fare: Number(r.fare) || 0, round_trip: r.round_trip, proof: r.proof,
   });
 
   if (rows.every((r) => r._gid)) {
@@ -1105,12 +1134,15 @@ function toGroups(val: unknown): DateGroup[] {
 
 // Flatten groups back to the stored array shape (one row per leg, date copied
 // onto each row — the backend/rowPreview only ever reads a flat routes array).
-function toFlat(groups: DateGroup[], showDate: boolean): RouteRow[] {
+function toFlat(groups: DateGroup[], showDate: boolean, showProof: boolean): RouteRow[] {
   return groups.flatMap((g) =>
     g.legs.map((l) => ({
       id: l.id, mode: l.mode, mode_custom: l.mode_custom,
       from_station: l.from_station, to_station: l.to_station,
       fare: l.fare, round_trip: l.round_trip,
+      /* Only written when the admin asked for it, so a form with the option off never
+         grows a key — and turning it off later leaves no orphan data behind. */
+      proof: showProof ? l.proof : undefined,
       travel_date: showDate ? g.travel_date : undefined,
       _gid: g.id,
     })),
@@ -1128,7 +1160,11 @@ function RouteEntryInput({
   isDraft?: boolean;
 }) {
   const { lang } = useLang();
-  const showDate = !!field.show_date;
+  const showDate  = !!field.show_date;
+  const showProof = !!field.show_proof;
+  /* Which legs have the chooser open. Keyed on the leg id, so adding or removing a
+     leg above does not shift someone else's panel open. */
+  const [openProof, setOpenProof] = useState<Set<string>>(() => new Set());
 
   // STATELESS: react-hook-form is the single source of truth. We derive the
   // grouped view from the current form value on every render and write mutations
@@ -1138,7 +1174,7 @@ function RouteEntryInput({
   const rawVal = watch?.(field.name);
   // Stable empty seed so an untouched field keeps consistent leg ids across
   // renders (no remount/flicker). Regenerated only if showDate changes.
-  const emptyFlat = useMemo(() => toFlat([newGroup()], showDate), [showDate]);
+  const emptyFlat = useMemo(() => toFlat([newGroup()], showDate, showProof), [showDate, showProof]);
   const value: RouteRow[] = Array.isArray(rawVal) && rawVal.length > 0 ? (rawVal as RouteRow[]) : emptyFlat;
   const groups = useMemo(() => toGroups(value), [value]);
 
@@ -1154,7 +1190,7 @@ function RouteEntryInput({
   }, []);
 
   const commit = (next: DateGroup[]) =>
-    setValue?.(field.name, toFlat(next, showDate), { shouldDirty: true, shouldTouch: false, shouldValidate: false });
+    setValue?.(field.name, toFlat(next, showDate, showProof), { shouldDirty: true, shouldTouch: false, shouldValidate: false });
 
   const setDate   = (gi: number, val: string) => commit(groups.map((g, i) => i === gi ? { ...g, travel_date: val || undefined } : g));
   const updateLeg = (gi: number, li: number, patch: Partial<Leg>) => commit(groups.map((g, i) => i === gi ? { ...g, legs: g.legs.map((l, j) => j === li ? { ...l, ...patch } : l) } : g));
@@ -1259,6 +1295,34 @@ function RouteEntryInput({
             <span className="text-[11px] text-ringo-600 font-semibold tabular-nums">= ¥{routeRowFare(l).toLocaleString('ja-JP')}</span>
           )}
         </div>
+      )}
+      {/* 証拠 per leg, collapsed behind one small button. A five-leg day would be a
+          wall of controls if the three attach buttons were always on show, so the
+          chooser only appears once asked for — and stays open while anything is
+          attached, since that is when 追加 and 削除 are wanted. */}
+      {showProof && (
+        openProof.has(l.id) || (l.proof ?? '') !== '' ? (
+          <div className="pl-1 border-l-2 border-ringo-200">
+            <EvidenceInput
+              value={l.proof ?? ''}
+              onChange={(v) => updateLeg(gi, li, { proof: v })}
+              fieldName={`${field.name}.${l.id}.proof`}
+              fileCategory={field.file_category ?? 'transportation'}
+              compact
+            />
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setOpenProof((s) => new Set(s).add(l.id))}
+            className="self-start inline-flex items-center gap-1 text-[11px] font-semibold text-warmgray-500 hover:text-ringo-600 transition-colors"
+          >
+            <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+            </svg>
+            {lang === 'ja' ? '証拠を追加' : 'Add evidence'}
+          </button>
+        )
       )}
     </div>
   );
@@ -1770,6 +1834,22 @@ function RepeatCell({
           field={field}
           value={String(value ?? '')}
           onChange={onChange}
+        />
+      )}
+
+      {/* 証拠添付 per row — the evidence sits beside the fare it proves, which is what
+          makes it checkable at a glance. No RepeatEvidenceInput wrapper is needed:
+          EvidenceInput is already controlled, so the row's value and setter go straight
+          in. field_name carries the row so uploads stay attributable. */}
+      {field.type === 'evidence' && (
+        <EvidenceInput
+          value={String(value ?? '')}
+          onChange={onChange}
+          fieldName={`${groupName}.${rowIndex}.${field.name}`}
+          fileCategory={field.file_category}
+          kinds={field.evidence_kinds}
+          maxItems={field.max_items}
+          compact
         />
       )}
 

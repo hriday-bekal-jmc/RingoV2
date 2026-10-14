@@ -106,6 +106,8 @@ export interface FormField {
   show_round_trip?: boolean;
   /** route_entry: show a per-route travel date picker. */
   show_date?: boolean;
+  /** route_entry: a 証拠 slot on EACH leg — the 乗換案内 URL / screenshot proving its fare. */
+  show_proof?: boolean;
   /** route_entry: show transport-mode selector per route row. Options = selectable modes */
   show_mode?: boolean;
   /**
@@ -121,6 +123,10 @@ export interface FormField {
   /** ai_file_reader: custom semantic fields — [{target: fieldName, hint: "plain language description"}] */
   extract_fields?: Array<{ target: string; hint: string }>;
   /** ai_file_reader / file: Drive folder category for uploaded files */
+  /** evidence: which attach buttons to offer. Unset = all three. */
+  evidence_kinds?: ('image' | 'file' | 'url')[];
+  /** evidence: cap on how many items one field may hold. Unset = unlimited. */
+  max_items?: number;
   file_category?: 'receipts' | 'invoices' | 'transportation' | 'other';
   /** ai_file_reader / file: accepted file extensions, comma-separated (e.g. ".pdf,.jpg,.jpeg,.png"). Unset = no restriction. */
   accept?: string;
@@ -254,6 +260,9 @@ export const GRADIENT_OPTIONS = [
 ];
 
 // ── Field type registry ─────────────────────────────────────────────────────────
+/** evidence: which attach buttons the applicant is offered. Unset = all three. */
+export type EvidenceKindProp = 'image' | 'file' | 'url';
+
 export const FIELD_TYPES = [
   { value: 'text',           label_ja: 'テキスト',             label_en: 'Text' },
   { value: 'textarea',       label_ja: 'テキスト（複数行）',   label_en: 'Textarea' },
@@ -275,6 +284,10 @@ export const FIELD_TYPES = [
   // Fetches a route distance from Google Maps into a sibling number field. Degrades
   // to a note when GOOGLE_MAPS_API_KEY is unset; the distance stays hand-typeable.
   { value: 'distance_lookup', label_ja: '通勤距離の取得',                     label_en: 'Distance lookup' },
+  // 証拠添付 — the applicant picks WHAT they are attaching (画像 / ファイル / URL) and
+  // then attaches it. Several per field, kinds mixable. Exists because a fare is proved
+  // either by a screenshot or by a 乗換案内 link, and a paid transit API was ruled out.
+  { value: 'evidence',        label_ja: '証拠添付（画像・ファイル・URL）',    label_en: 'Evidence (image / file / URL)' },
 ];
 
 export const REPEAT_CHILD_FIELD_TYPES = FIELD_TYPES.filter((ft) => ft.value !== 'header');

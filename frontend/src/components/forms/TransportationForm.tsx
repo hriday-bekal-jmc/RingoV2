@@ -6,6 +6,7 @@ import CustomSelect from './CustomSelect';
 import TripToggle from './TripToggle';
 import FormTitleHeader from './FormTitleHeader';
 import FileUploadInput from './FileUploadInput';
+import EvidenceInput from './EvidenceInput';
 
 // ── Exported types ─────────────────────────────────────────────────────────────
 
@@ -17,6 +18,8 @@ export interface TransportRoute {
   to_station: string;
   fare: number;
   round_trip?: boolean; // 往復 → the entered fare counts twice
+  /** 証拠添付 for THIS leg — newline-joined, see utils/evidenceValue.ts. */
+  proof?: string;
 }
 
 export const TRANSPORT_MODE_OPTIONS = [
@@ -73,8 +76,16 @@ interface SchemaField {
   show_copy_return?: boolean;
   /** route_entry: show a per-route 片道/往復 toggle (往復 doubles the fare) */
   show_round_trip?: boolean;
+  /** route_entry: a 証拠 slot on each leg — the 乗換案内 URL that proves its fare. */
+  show_proof?: boolean;
   /** route_entry: show mode selector per route row. Options array defines choices */
   show_mode?: boolean;
+  /** evidence: which attach buttons to offer. Unset = all three. */
+  evidence_kinds?: ('image' | 'file' | 'url')[];
+  /** evidence: cap on how many items one field may hold. Unset = unlimited. */
+  max_items?: number;
+  /** Hint shown under the input. */
+  helper_text?: string;
   /** file: Drive folder category for uploaded files */
   file_category?: string;
   /** file: accepted extensions, comma-separated (e.g. ".pdf,.jpg,.png") */
@@ -458,6 +469,10 @@ export default function TransportationForm({
   }, [entries, onSubmit, buildPayload, lang, scrollToEntryForm]);
 
   // ── Route row helpers ─────────────────────────────────────────────────────
+  /* Which legs have the 証拠 chooser open. Keyed on the route id so deleting a leg
+     above does not pop someone else's panel open. */
+  const [openProof, setOpenProof] = useState<Set<string>>(() => new Set());
+
   const updateRoute = useCallback((ri: number, updated: TransportRoute) => {
     if (!routeField) return;
     const name = routeField.name;
@@ -626,6 +641,32 @@ export default function TransportationForm({
                       )}
                     </div>
                   )}
+                  {/* 証拠 for this leg, collapsed behind one small button so a five-leg
+                      day stays readable. Opens automatically once anything is attached,
+                      because that is when 追加 and 削除 are wanted. */}
+                  {f.show_proof && (
+                    openProof.has(route.id) || (route.proof ?? '') !== '' ? (
+                      <div className="pl-1 border-l-2 border-ringo-200">
+                        <EvidenceInput
+                          value={route.proof ?? ''}
+                          onChange={(v) => updateRoute(ri, { ...route, proof: v })}
+                          fieldName={`${f.name}.${route.id}.proof`}
+                          fileCategory={f.file_category ?? 'transportation'}
+                          disabled={busy}
+                          compact
+                        />
+                      </div>
+                    ) : (
+                      <button type="button" disabled={busy}
+                        onClick={() => setOpenProof((st) => new Set(st).add(route.id))}
+                        className="self-start inline-flex items-center gap-1 text-[11px] font-semibold text-warmgray-500 hover:text-ringo-600 transition-colors">
+                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94A3 3 0 1119.5 7.372L8.552 18.32m.009-.01l-.01.01m5.699-9.941l-7.81 7.81a1.5 1.5 0 002.112 2.13" />
+                        </svg>
+                        {lang === 'ja' ? '証拠を追加' : 'Add evidence'}
+                      </button>
+                    )
+                  )}
                 </div>
               ))}
 
@@ -760,6 +801,30 @@ export default function TransportationForm({
               className={hasError ? 'border-red-400' : ''}
             />
             {hasError && <p className="text-xs text-red-500">⚠ {errors[f.name]}</p>}
+          </div>
+        );
+      }
+
+      case 'evidence': {
+        /* Without this case the switch falls through to `default` and silently renders
+           a bare text input — the applicant would see a box with no way to attach
+           anything and no hint that one was expected. */
+        return (
+          <div key={f.name} className="flex flex-col gap-1.5">
+            <label className="label">
+              {fieldLabel}
+              {f.required && <span className="text-red-500 ml-0.5">*</span>}
+            </label>
+            <EvidenceInput
+              value={(currentEntry[f.name] as string | undefined) ?? ''}
+              onChange={(v) => setEntryField(f.name, v)}
+              fieldName={f.name}
+              fileCategory={f.file_category}
+              kinds={f.evidence_kinds}
+              maxItems={f.max_items}
+              disabled={busy}
+            />
+            {f.helper_text && <p className="text-[11px] text-warmgray-400">{f.helper_text}</p>}
           </div>
         );
       }

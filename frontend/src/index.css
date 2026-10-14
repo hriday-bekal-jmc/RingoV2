@@ -497,6 +497,49 @@
    `.clampable` is applied by RepeatGroupDisplay to any cell it truncates, and
    `.no-print` to every control that only makes sense on screen. */
 @media print {
+  /* ── Unclip the shell ──────────────────────────────────────────────────
+     THE rule that makes printing work at all. The app is a fixed-height
+     single-screen layout: html/body/#root are `height:100%; overflow:hidden`
+     (see the base layer above), Layout nests three more `overflow-hidden`
+     wrappers, and <main> is the actual scroll container. Printed, that
+     produces exactly ONE page — the current viewport — and silently drops the
+     rest of the document. Everything else in this block was written against
+     that invisible ceiling and had never been seen working. */
+  html, body, #root {
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .overflow-hidden { overflow: visible !important; }
+  main {
+    overflow: visible !important;
+    height: auto !important;
+    padding: 0 !important;      /* @page owns the margins now */
+  }
+  /* The flex column that holds Header + main also carries a height cap. */
+  .h-full, .min-h-0 { height: auto !important; min-height: 0 !important; }
+
+  @page { margin: 12mm; }
+
+  /* ── Paper is white ───────────────────────────────────────────────────
+     .glass is translucent white with a WHITE border over a cream page — on
+     paper it has no edges at all, so every card bleeds into the next. Give
+     cards a real border and drop the effects that cost ink and mean nothing
+     printed. */
+  body { background: #fff !important; }
+  .glass, .card, .card-sm {
+    background: #fff !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+    border: 1px solid #ddd6cc !important;
+  }
+
+  /* ── Keep the colour that carries meaning ─────────────────────────────
+     Browsers drop background graphics by default, which would erase the
+     status badges and the amber 変更 marks on a settlement — i.e. exactly the
+     information the reader is printing the page to keep. */
+  * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+
   .clampable {
     -webkit-line-clamp: unset !important;
     display: block !important;
@@ -509,8 +552,48 @@
      simply be cut off. On paper let it lay out at full width and wrap instead. */
   .overflow-x-auto { overflow: visible !important; }
 
-  /* Keep a row and its values together across a page break. */
-  tr, .card { break-inside: avoid; }
+  /* ── Pagination ───────────────────────────────────────────────────────
+     Keep SMALL units whole, never large ones.
+
+     `.card` used to be in this list, and that was the bug behind "the first
+     page is blank and the rest is spread over four". A card is a whole section
+     — header, a 38-field form, a timeline — and is routinely taller than the
+     space left on the page. `break-inside: avoid` on something that tall cannot
+     be honoured by splitting, so the browser does the only other thing it can:
+     pushes the entire card to the next page and leaves the remainder of the
+     current one empty. Several cards in a row means several near-empty pages.
+
+     So cards flow and break wherever they must; it is the things that are
+     meaningless when split — a table row, a label with its value — that are
+     held together. */
+  tr { break-inside: avoid; }
+  .card { break-inside: auto; }
+  dl > div, dt, dd { break-inside: avoid; }
+  /* A heading alone at the foot of a page is a heading on the wrong page. */
+  .section-title, h1, h2, h3 { break-after: avoid; }
+
+  /* ── Density ──────────────────────────────────────────────────────────
+     Screen spacing is built for a scrolling viewport with room to breathe.
+     Printed at the same scale it turns one page of content into four, which
+     is harder to read, not easier. */
+  .card, .card-sm { padding: 10px !important; border-radius: 6px !important; }
+  .gap-6 { gap: 10px !important; }
+  .gap-4 { gap: 8px !important; }
+
+  /* Tailwind's space-y-* — same selector it generates, so the override lands. */
+  .space-y-8 > :not([hidden]) ~ :not([hidden]) { margin-top: 12px !important; }
+  .space-y-4 > :not([hidden]) ~ :not([hidden]) { margin-top: 6px !important; }
+  .space-y-2 > :not([hidden]) ~ :not([hidden]) { margin-top: 3px !important; }
+
+  /* The read grid: every field sits in a padded box with a 42px floor, which on
+     paper is mostly empty box. */
+  dl { gap: 5px 12px !important; }
+  dd { min-height: 0 !important; padding: 3px 7px !important; }
+  dt { margin-bottom: 1px !important; }
+
+  .mb-4, .mb-5 { margin-bottom: 8px !important; }
+  .pb-5 { padding-bottom: 8px !important; }
+  .pb-4 { padding-bottom: 6px !important; }
 
   /* Paper has no frames. An animation printed whatever frame it happened to be on:
      the current-step `animate-ping` halo came out as a large faint ring, or as

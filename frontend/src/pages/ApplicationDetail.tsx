@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { flushSync } from 'react-dom';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
@@ -114,7 +115,12 @@ function FormDataViewer({ app, view }: { app: ApplicationDetail; view: DetailVie
 }
 
 // ── Settlement Data Viewer ─────────────────────────────────────────────────────
-function SettlementDataViewer({ app, t, view }: { app: ApplicationDetail; t: (k: any) => string; view: DetailViewMode }) {
+function SettlementDataViewer({ app, t, view, diffOnly, onDiffOnly }: {
+  app: ApplicationDetail; t: (k: any) => string; view: DetailViewMode;
+  /* Lifted to the page so `beforeprint` can clear it — this filter PRUNES fields out
+     of the DOM, and a printed record missing half its fields is not a record. */
+  diffOnly: boolean; onDiffOnly: (v: boolean) => void;
+}) {
   const { lang } = useLang();
 
   /* 申請／精算の差分. Recomputed from form_data + both schemas rather than stored: the
@@ -137,7 +143,6 @@ function SettlementDataViewer({ app, t, view }: { app: ApplicationDetail; t: (k:
      input for it, so settlement_data never gets it. That is a genuine difference and
      settlementDiff reports it, but it is never on screen. A chip counting it would send
      the approver hunting for a 変更 that is not there. */
-  const [diffOnly, setDiffOnly] = useState(false);
   const counts = useMemo(() => {
     const record = app.settlement_data ?? {};
     const visible = new Set(
@@ -156,7 +161,7 @@ function SettlementDataViewer({ app, t, view }: { app: ApplicationDetail; t: (k:
           On 出張伺い the settlement form runs to 38 fields, which is the difference between
           seeing the change and hunting for it. */}
       {hasDiff && (
-        <div className="flex items-center justify-between gap-3 flex-wrap rounded-xl border border-white/80 bg-white/60 px-3 py-2">
+        <div className="no-print flex items-center justify-between gap-3 flex-wrap rounded-xl border border-white/80 bg-white/60 px-3 py-2">
           <div className="flex items-center gap-3 text-[11px] font-bold">
             {counts.changed > 0 && (
               <span className="inline-flex items-center gap-1 text-amber-700">
@@ -174,7 +179,7 @@ function SettlementDataViewer({ app, t, view }: { app: ApplicationDetail; t: (k:
           <button
             type="button"
             aria-pressed={diffOnly}
-            onClick={() => setDiffOnly((v) => !v)}
+            onClick={() => onDiffOnly(!diffOnly)}
             className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition-colors ${
               diffOnly
                 ? 'bg-amber-500 text-white shadow-sm'
@@ -715,6 +720,90 @@ export default function ApplicationDetail() {
      property of the application being looked at, not of last week's click. */
   const [phase, setPhase] = useState<'ringi' | 'settlement' | null>(null);
 
+  /* 差分のみ表示 lives here rather than in SettlementDataViewer so printing can clear
+     it. `beforeprint` fires for Ctrl+P as well as for the button, so BOTH paths get a
+     complete document — otherwise the one thing that silently truncates a printed
+     record would be the feature added just before this one.
+
+     flushSync, not a plain setState: beforeprint is a native event, so React would
+     batch the update into a microtask that lands AFTER the browser has already
+     snapshotted the page. */
+  const [diffOnly, setDiffOnly] = useState(false);
+  /* Stamped when printing starts, not at render: a tab left open since this morning
+     would otherwise print this morning's time on a document dated now. */
+  const [printedAt, setPrintedAt] = useState<Date | null>(null);
+
+  /* The browser offers document.title as the default "Save as PDF" filename, so this
+     is the whole difference between BT-2026-000001_出張伺い.pdf and RINGO.pdf. It is
+     the one trick that makes a print dialog behave like an export.
+     Characters illegal in a filename are stripped rather than left for the OS to
+     mangle silently. */
+  const printDocName = app
+    ? `${app.application_number ?? '申請'}_${app.template_name ?? ''}`.replace(/[\\/:*?"<>|]/g, '').trim()
+    : '';
+
+  /* ?print=1 — arriving from the 申請履歴 row menu, which has no rendered document of
+     its own to print. The detail page owns the printed output, so the list hands off
+     here and this fires once the page is actually on screen. */
+  /* ONE guard, and it is a latch, not a cancel. Two earlier versions of this failed the
+     same way — something cancelled the pending print and the page just sat there:
+
+       1. `searchParams` in the dependency list. The hook returns a new object every
+          render, so the effect re-ran, and a re-run fires the previous run's cleanup,
+          which cancelled the print.
+       2. An `unmounted` ref. StrictMode runs effects mount → cleanup → mount on the SAME
+          instance, so refs survive: the simulated unmount set it true, the remount never
+          reset it, and it stayed true forever.
+
+     So there is no cancellation path at all now. `autoPrinted` only ever prevents a
+     SECOND print — which is exactly what the StrictMode double-invoke needs — and a real
+     unmount inside the one-frame window would at worst print a page the user just left. */
+  const autoPrinted = useRef(false);
+
+  useEffect(() => {
+    if (autoPrinted.current || !app) return;
+    /* Read straight off the URL rather than through useSearchParams — see (1) above. */
+    if (new URLSearchParams(window.location.search).get('print') !== '1') return;
+    autoPrinted.current = true;
+
+    /* Fonts first. Printing before Noto Sans JP resolves lays the document out in a
+       fallback metric, so every page break lands somewhere other than where it will on
+       the second try — and the two rAFs let React commit and the browser run layout
+       before the snapshot is taken. */
+    void (document.fonts?.ready ?? Promise.resolve()).then(() => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        window.print();
+        /* Stripped AFTER printing, never before: window.print() blocks until the dialog
+           closes, so by here the job is done and no later re-render can interfere. Left
+           in the URL, a refresh or a back-navigation would reopen the dialog. */
+        navigate(window.location.pathname, { replace: true });
+      }));
+    });
+  }, [app, navigate]);
+
+  useEffect(() => {
+    const restoreTitle = document.title;
+    const before = () => {
+      /* flushSync, not a plain setState: beforeprint is a native event, so React would
+         batch these into a microtask that lands AFTER the browser has snapshotted the
+         page — the filter would still be on and the timestamp still blank on paper. */
+      try {
+        flushSync(() => { setDiffOnly(false); setPrintedAt(new Date()); });
+      } catch {
+        setDiffOnly(false); setPrintedAt(new Date());
+      }
+      if (printDocName) document.title = printDocName;
+    };
+    const after = () => { document.title = restoreTitle; };
+    window.addEventListener('beforeprint', before);
+    window.addEventListener('afterprint', after);
+    return () => {
+      window.removeEventListener('beforeprint', before);
+      window.removeEventListener('afterprint', after);
+      document.title = restoreTitle;   // a navigation mid-print must not strand the title
+    };
+  }, [printDocName]);
+
   /* Approving from HERE moves the same things approving from the 承認一覧 modal moved.
      This used to invalidate only ['application', id], which was fine while approvers acted
      in the modal and the page was read-only. Once 承認一覧 rows navigate here, that is the
@@ -1021,7 +1110,7 @@ export default function ApplicationDetail() {
     if (shouldCollapse && hiddenAbove > 0) {
       nodes.push(
         <button key="expand-above" onClick={onToggle}
-          className="w-full text-left pl-6 py-1 text-[10px] font-semibold text-warmgray-400 hover:text-ringo-500 transition-colors">
+          className="no-print w-full text-left pl-6 py-1 text-[10px] font-semibold text-warmgray-400 hover:text-ringo-500 transition-colors">
           ▲ {lang === 'en' ? `Show ${hiddenAbove} more above` : `上に${hiddenAbove}件`}
         </button>
       );
@@ -1070,22 +1159,43 @@ export default function ApplicationDetail() {
 
     /* Header placement is decided by the pure helper at the top of this file, so the
        collapsed case is covered by a test rather than by reading the loop. */
+    const orders  = sorted.map((s) => s.step_order);
     const headers = new Map(
-      visibleRoundHeaders(sorted.map((s) => s.step_order), shouldCollapse ? visibleSet : null)
-        .map((h) => [h.index, h.round]),
+      visibleRoundHeaders(orders, shouldCollapse ? visibleSet : null).map((h) => [h.index, h.round]),
+    );
+    /* The same headers as if nothing were collapsed. Paper shows every step, so it
+       needs every round divider too — a printed timeline that jumps from 承認2 to a
+       later round with no 差し戻し label reads as though the rounds were one run. */
+    const headersAll = new Map(
+      visibleRoundHeaders(orders, null).map((h) => [h.index, h.round]),
     );
 
     sorted.forEach((step, i) => {
-      if (shouldCollapse && !visibleSet.has(i)) return;
+      /* Collapsed steps are HIDDEN, not skipped. 「上に3件」 is a reasonable thing to
+         show on a screen that can expand it and a hole in a document that cannot. */
+      const offScreen = shouldCollapse && !visibleSet.has(i);
       const round = roundOf(step.step_order);
-      if (headers.has(i)) nodes.push(roundDivider(headers.get(i)!, `divider-${round}-${i}`));
-      nodes.push(renderStep(step, round < maxRound));
+
+      if (headers.has(i)) {
+        nodes.push(roundDivider(headers.get(i)!, `divider-${round}-${i}`));
+      } else if (headersAll.has(i)) {
+        nodes.push(
+          <div key={`divider-print-${round}-${i}`} className="hidden print:block">
+            {roundDivider(headersAll.get(i)!, `divider-print-inner-${round}-${i}`)}
+          </div>,
+        );
+      }
+
+      const node = renderStep(step, round < maxRound);
+      nodes.push(offScreen
+        ? <div key={`step-print-${step.stage}-${step.step_order}`} className="hidden print:block">{node}</div>
+        : node);
     });
 
     if (shouldCollapse && hiddenBelow > 0) {
       nodes.push(
         <button key="expand-below" onClick={onToggle}
-          className="w-full text-left pl-6 py-1 text-[10px] font-semibold text-warmgray-400 hover:text-ringo-500 transition-colors">
+          className="no-print w-full text-left pl-6 py-1 text-[10px] font-semibold text-warmgray-400 hover:text-ringo-500 transition-colors">
           ▼ {lang === 'en' ? `Show ${hiddenBelow} more below` : `下に${hiddenBelow}件`}
         </button>
       );
@@ -1094,7 +1204,7 @@ export default function ApplicationDetail() {
     if (!shouldCollapse && sorted.length > WINDOW * 2 + 1) {
       nodes.push(
         <button key="collapse" onClick={onToggle}
-          className="w-full text-left pl-6 py-1 text-[10px] font-semibold text-warmgray-400 hover:text-ringo-500 transition-colors">
+          className="no-print w-full text-left pl-6 py-1 text-[10px] font-semibold text-warmgray-400 hover:text-ringo-500 transition-colors">
           ▲ {lang === 'en' ? 'Collapse' : '折りたたむ'}
         </button>
       );
@@ -1239,14 +1349,38 @@ export default function ApplicationDetail() {
       />
       <button
         onClick={goBack}
-        className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
+        className="no-print flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
       >
         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
         </svg>
         {lang === 'en' ? 'Back' : '戻る'}
       </button>
-      <div className="max-w-[1800px] mx-auto grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fade-up">
+      {/* Print-only masthead. On screen the sidebar, the page header and the URL all say
+          what this is; on paper none of them exist, so a printed page has to identify
+          itself — which application, whose, in what state, and when it was produced. */}
+      <div className="hidden print:block mb-5 pb-3 border-b-2 border-warmgray-300">
+        <div className="flex items-end justify-between gap-4">
+          <div>
+            <p className="text-lg font-bold text-warmgray-900">{app.template_name}</p>
+            <p className="text-sm font-mono text-warmgray-600 mt-0.5">
+              {app.application_number ?? t('detail_no_number')}
+            </p>
+          </div>
+          <div className="text-right text-[11px] text-warmgray-600 leading-relaxed">
+            <p>{t('detail_applicant_lbl')}: <span className="font-bold">{app.applicant_name}</span></p>
+            <p>{t('detail_submitted_lbl')}: {new Date(app.created_at).toLocaleDateString(dateLocale)}</p>
+            <p>{t(statusLabelKey(app.status))}</p>
+            {printedAt && (
+              <p className="mt-0.5">
+                {lang === 'en' ? 'Printed' : '出力日時'}: {printedAt.toLocaleString(dateLocale)}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <div className="max-w-[1800px] mx-auto grid grid-cols-1 lg:grid-cols-3 print:grid-cols-1 gap-6 animate-fade-up">
 
         {/* Left: main content */}
         <div className="lg:col-span-2 space-y-6">
@@ -1287,7 +1421,7 @@ export default function ApplicationDetail() {
                   {app.status !== 'COMPLETED' && app.template_code && (
                     <button
                       onClick={() => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`)}
-                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/60 border border-white/80 text-warmgray-600 hover:bg-white/90 hover:text-ringo-600 transition-colors text-xs font-semibold"
+                      className="no-print flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/60 border border-white/80 text-warmgray-600 hover:bg-white/90 hover:text-ringo-600 transition-colors text-xs font-semibold"
                     >
                       <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
@@ -1295,11 +1429,28 @@ export default function ApplicationDetail() {
                       {lang === 'en' ? 'Copy as new' : 'コピーして作成'}
                     </button>
                   )}
+                  {/* PDFでダウンロード. No gating: this page is already behind
+                      assertCanReadApp, and a print shows nothing the reader cannot
+                      already see — so applicant, approvers, 精算管理, 全社閲覧 and admin
+                      all get it, with no second authority rule to keep in sync.
+                      window.print() rather than a generated file: the browser already
+                      holds the session and the user's Japanese fonts, and the printed
+                      output is driven by the @media print block in index.css. */}
+                  <button
+                    onClick={() => window.print()}
+                    title={lang === 'en' ? 'Save this application as a PDF' : 'この申請をPDFとして保存'}
+                    className="no-print flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/60 border border-white/80 text-warmgray-600 hover:bg-white/90 hover:text-ringo-600 transition-colors text-xs font-semibold"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                    </svg>
+                    {lang === 'en' ? 'PDF' : 'PDFで保存'}
+                  </button>
                   {/* Start settlement — only when ringi is approved and settlement not yet begun */}
                   {app.status === 'APPROVED' && app.settlement_schema && !hasSettlementData && (
                     <button
                       onClick={() => navigate(`/applications/${app.id}/settlement`)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 text-white hover:bg-teal-700 transition-colors text-xs font-semibold shadow-sm"
+                      className="no-print flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 text-white hover:bg-teal-700 transition-colors text-xs font-semibold shadow-sm"
                     >
                       💴 {t('detail_create_settle')}
                     </button>
@@ -1333,7 +1484,7 @@ export default function ApplicationDetail() {
                       onClick={() => setConfirmCancel(true)}
                       title={lang === 'en' ? 'Cancel this application' : 'この申請を取り消す'}
                       aria-label={lang === 'en' ? 'Cancel this application' : 'この申請を取り消す'}
-                      className="shrink-0 p-1.5 rounded-lg text-warmgray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                      className="no-print shrink-0 p-1.5 rounded-lg text-warmgray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
                     >
                       <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                         <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
@@ -1366,7 +1517,7 @@ export default function ApplicationDetail() {
                 {/* One tab is not a tab: before 精算 exists this is the plain 申請内容
                     heading it has always been. */}
                 {showPhaseTabs ? (
-                  <div role="tablist" className="inline-flex items-center gap-1 rounded-xl bg-white/50 border border-white/70 p-1">
+                  <div role="tablist" className="no-print inline-flex items-center gap-1 rounded-xl bg-white/50 border border-white/70 p-1">
                     {([
                       { v: 'ringi' as const,      label: t('detail_content'),           dot: 'bg-ringo-400' },
                       { v: 'settlement' as const, label: t('detail_settle_data_title'), dot: 'bg-teal-500'  },
@@ -1397,30 +1548,50 @@ export default function ApplicationDetail() {
                     would promise something it cannot deliver — not offered there.
                     One 表示形式 for both panes: they must never disagree about how a field reads. */}
                 {tableViewAvailable && (activePhase === 'settlement' || app.component_type !== 'transportation') && (
-                  <ViewModeToggle mode={viewMode} onChange={setViewMode} />
+                  <div className="no-print">
+                    <ViewModeToggle mode={viewMode} onChange={setViewMode} />
+                  </div>
                 )}
               </div>
-              {/* `key` so switching panes remounts rather than diffing one form's fields into
-                  the other's — they share nothing but their shape. */}
-              <div key={activePhase} className="animate-fade-up">
-                {activePhase === 'settlement' && app.settlement_schema ? (
-                  <SettlementDataViewer app={app} t={t} view={viewMode} />
-                ) : app.component_type === 'transportation' ? (
-                  <TransportationDetail
-                    formData={app.form_data}
-                    dailyAllowanceRate={app.applicant_daily_rate}
-                    schema={app.schema_definition ?? undefined}
-                  />
-                ) : (
-                  <FormDataViewer app={app} view={viewMode} />
+              {/* BOTH panes are mounted and CSS picks one. Paper has no tabs: a printed
+                  申請書 that silently contains only whichever tab happened to be open is
+                  the wrong document, and which one it was is invisible once printed.
+                  Each pane carries its own print-only heading, since the tab bar that
+                  labelled them is no-print. */}
+              <div className="animate-fade-up">
+                <div className={activePhase === 'ringi' ? '' : 'hidden print:block'}>
+                  {showPhaseTabs && (
+                    <p className="hidden print:block section-title">{t('detail_content')}</p>
+                  )}
+                  {app.component_type === 'transportation' ? (
+                    <TransportationDetail
+                      formData={app.form_data}
+                      dailyAllowanceRate={app.applicant_daily_rate}
+                      schema={app.schema_definition ?? undefined}
+                    />
+                  ) : (
+                    <FormDataViewer app={app} view={viewMode} />
+                  )}
+                </div>
+                {showPhaseTabs && app.settlement_schema && (
+                  <div className={activePhase === 'settlement' ? '' : 'hidden print:block print:mt-8'}>
+                    <p className="hidden print:block section-title">{t('detail_settle_data_title')}</p>
+                    <SettlementDataViewer
+                      app={app} t={t} view={viewMode}
+                      diffOnly={diffOnly} onDiffOnly={setDiffOnly}
+                    />
+                  </div>
                 )}
               </div>
             </div>
           </div>
 
           {/* Approval action panel — shown when current user is pending approver */}
+          {/* The approval panel is an instrument, not a record: text inputs, a date
+              picker and three irreversible buttons. On paper it is at best noise and at
+              worst reads as though the document carries an unfilled approval form. */}
           {app.can_approve && (
-            <div className="card border border-amber-200/70 bg-amber-50/40 space-y-4 animate-fade-up">
+            <div className="no-print card border border-amber-200/70 bg-amber-50/40 space-y-4 animate-fade-up">
               <div className="flex items-center gap-2">
                 <span className="w-6 h-6 rounded-full bg-amber-500 text-white flex items-center justify-center text-xs font-bold shrink-0">✓</span>
                 <p className="font-bold text-amber-900 text-sm">

@@ -1,3 +1,5 @@
+import { copyableEvidence } from './evidenceValue';
+
 /* SKIP_TYPES, typesCompatible, flattenForLookup and MinField are exported for
    settlementDiff.ts, which has to decide whether a settlement field COULD have been
    copied. Re-stating those rules there would make the diff and the copy two sources of
@@ -93,7 +95,8 @@ export function copyRingiToSettlement(
           for (const cf of childFields) {
             if (SKIP_TYPES.has(cf.type) || cf.computed) continue;
             if (cf.copy_from === '__none__') continue;
-            const v = row?.[cf.copy_from ?? cf.name];
+            let v = row?.[cf.copy_from ?? cf.name];
+            if (cf.type === 'evidence') v = copyableEvidence(v);
             if (v !== null && v !== undefined && v !== '') out[cf.name] = v;
           }
           return out;
@@ -107,7 +110,13 @@ export function copyRingiToSettlement(
       if (!rf) continue;
       if (!typesCompatible(rf.type, sf.type)) continue;
 
-      const val = ringiData[srcName];
+      let val = ringiData[srcName];
+      /* 証拠添付 is filtered, not skipped: a field holding one link and one screenshot
+         copies the link alone. Why files cannot travel is in copyableEvidence's own
+         docblock. A value that was entirely attachments becomes '' here and is dropped
+         by the emptiness check below, exactly as if it had never been filled — the
+         honest outcome, since nothing could be carried. */
+      if (sf.type === 'evidence') val = copyableEvidence(val);
       if (val === null || val === undefined || val === '') continue;
 
       result[sf.name] = val;
