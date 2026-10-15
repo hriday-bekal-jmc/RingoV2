@@ -533,6 +533,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
        read. The picker was replaced by 日当. */
     role:              user?.role ?? '',   /* '' -> defaultRole once the role list loads */
     daily_allowance_rate: user?.daily_allowance_rate ?? 2000,
+    kot_employee_code: user?.kot_employee_code ?? '',
     is_admin:          user?.is_admin ?? false,
     department_id:     user?.department_id ?? '',
     work_location_id:  user?.work_location_id ?? '',
@@ -689,6 +690,24 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
               {lang === 'en'
                 ? 'Used for the per-day allowance in settlements.'
                 : '精算の日当計算に使われます。'}
+            </p>
+          </div>
+          <div>
+            {/* KOT の従業員コード。未入力でも何も壊れない — 勤怠取得ボタンが出ないだけ。 */}
+            <label className="label">
+              {lang === 'en' ? 'King of Time employee code' : 'KOT 従業員コード'}
+            </label>
+            <input
+              type="text"
+              className="input w-full"
+              value={form.kot_employee_code ?? ''}
+              onChange={(e) => set('kot_employee_code', e.target.value)}
+              placeholder={lang === 'en' ? 'e.g. 1001' : '例）1001'}
+            />
+            <p className="text-[10px] text-warmgray-400 mt-1">
+              {lang === 'en'
+                ? 'Links this account to King of Time so an approver can pull their attendance. Leave blank to unlink — nothing breaks, the button simply does not appear.'
+                : 'KOT と紐づけると、承認者がこの人の勤怠（打刻・GPS・申請）を取得できます。空欄＝未連携（取得ボタンが表示されないだけで、他に影響はありません）。'}
             </p>
           </div>
           <div>

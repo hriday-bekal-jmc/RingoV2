@@ -15,6 +15,8 @@ export interface User {
   gchat_webhook_url: string | null;
   /** 日当 (yen/day), set per user. Falls back to the role's rate when null. */
   daily_allowance_rate?: number | null;
+  /** KOT（King of Time）の従業員コード。null = 未連携。 */
+  kot_employee_code?: string | null;
   /** Pages this user may open. Per user, not per role (migration 104). */
   nav_pages?: string[] | null;
   /** 勤務地 — drives the 通勤手当 cap and distance bands (migration 113). */

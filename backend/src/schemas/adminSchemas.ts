@@ -32,6 +32,8 @@ export const createUserSchema = z.object({
   work_location_id: z.string().uuid().optional().nullable(),
   password:      z.string().min(8).max(128).optional(),
   is_active:     z.boolean().optional(),
+  /** KOT（King of Time）の従業員コード。任意 — 空なら未連携のまま作成される。 */
+  kot_employee_code: z.string().max(64).optional().nullable(),
 });
 export type CreateUserBody = z.infer<typeof createUserSchema>;
 
@@ -46,6 +48,9 @@ export const updateUserSchema = z.object({
   work_location_id: z.string().uuid().optional().nullable(),
   password:      z.string().min(8).max(128).optional(),
   is_active:     z.boolean().optional(),
+  /** KOT（King of Time）の従業員コード。空文字は「連携解除」として NULL に落とす。
+   *  更新のみ — 作成時は空で、管理者があとから紐づける。 */
+  kot_employee_code: z.string().max(64).optional().nullable(),
 });
 export type UpdateUserBody = z.infer<typeof updateUserSchema>;
 

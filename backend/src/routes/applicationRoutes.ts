@@ -15,6 +15,7 @@ import { getJsonCache, setJsonCache, invalidateCachePattern } from '../services/
 import { notifyApplicationEvent }   from '../services/notificationService';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../services/pagination';
 import { extractRowPreview } from '../services/rowPreview';
+import { findDuplicateClaims, intervalsForSubmission } from '../services/duplicateClaims';
 import { buildComputeContext } from '../services/computeContext';
 import { ensureApplicationNumber, nextApplicationNumber } from '../services/applicationNumber';
 import { validateBody } from '../middlewares/validate';
@@ -1027,8 +1028,60 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
 });
 
 // POST /applications — submit new ringi
+/**
+ * 重複チェック（提出前） — does this not-yet-saved submission clash with something the
+ * caller already filed?
+ *
+ * Scoped to req.user.id as the applicant, so it can only ever reveal the caller's own
+ * records: no new authz surface, nothing to keep in sync with assertCanReadApp.
+ *
+ * The client posts form_data and does no date work — one implementation of "which days
+ * does this claim", shared with the detail endpoint below, so the applicant's warning
+ * and the approver's notice can never disagree.
+ */
+router.post('/duplicate-check', async (req: Request, res: Response): Promise<void> => {
+  const { template_id, form_data } = (req.body ?? {}) as {
+    template_id?: string; form_data?: Record<string, unknown>;
+  };
+  if (!template_id) { res.status(400).json({ error: 'template_id は必須です' }); return; }
+
+  try {
+    const tplRes = await query(
+      `SELECT t.component_type,
+              COALESCE(v.schema_definition, t.schema_definition) AS schema_definition
+         FROM form_templates t
+         LEFT JOIN form_template_versions v ON v.template_id = t.id AND v.is_active = TRUE
+        WHERE t.id = $1`,
+      [template_id],
+    );
+    if (tplRes.rows.length === 0) { res.status(404).json({ error: 'フォームが見つかりません' }); return; }
+    const tpl = tplRes.rows[0] as {
+      component_type: string | null;
+      schema_definition: { fields?: unknown[] } | null;
+    };
+
+    const intervals = intervalsForSubmission(
+      tpl.schema_definition as never, form_data ?? {}, tpl.component_type,
+    );
+    /* No marked date on this form, or none filled in: nothing to compare. */
+    if (intervals.length === 0) { res.json({ duplicates: [] }); return; }
+
+    const duplicates = await findDuplicateClaims(
+      { query } as never, { applicantId: req.user!.id, intervals },
+    );
+    res.json({ duplicates });
+  } catch (err) {
+    console.error('[applications] duplicate-check failed:', err);
+    /* A failed check must never stop someone filing. The client treats an error as
+       "no duplicates" and submits — a missed warning is recoverable, a form that
+       cannot be submitted is not. */
+    res.status(500).json({ error: '重複チェックに失敗しました' });
+  }
+});
+
 router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Response): Promise<void> => {
-  const { template_id, stage, form_data, pattern_id: chosen_pattern_id } = req.body as AdminSubmitBody;
+  const { template_id, stage, form_data, pattern_id: chosen_pattern_id,
+          duplicate_note } = req.body as AdminSubmitBody;
 
   try {
     const result = await withTransaction(async (client: pg.PoolClient) => {
@@ -1093,13 +1146,16 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
       const appRes = await client.query(
         `INSERT INTO applications
            (applicant_id, template_id, template_version_id, approval_pattern_id, form_data, status,
-            submitted_at, settlement_submitted_at)
-         VALUES ($1, $2, $3, $4, $5::jsonb, $6, CURRENT_TIMESTAMP, $7)
+            submitted_at, settlement_submitted_at, duplicate_note)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, CURRENT_TIMESTAMP, $7, $8)
          RETURNING id, status`,
         [
           applicant_id, template_id, versionId, resolvedPatternId,
           JSON.stringify(normalizedFormData), initialStatus,
           isDirectSettlement ? new Date() : null,
+          /* Only meaningful when the applicant was actually warned; an empty box is
+             NULL so "no reason given" and "never asked" look the same downstream. */
+          (duplicate_note ?? '').trim() || null,
         ],
       );
       let app = appRes.rows[0] as { id: string; status: string; application_number?: string | null };
@@ -1381,7 +1437,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     // COALESCE keeps the contract identical for the frontend.
     const appRes = await query(
       `SELECT a.id, a.application_number, a.status, a.form_data, a.version, a.applicant_id,
-              a.settlement_data, a.settlement_submitted_at,
+              a.settlement_data, a.settlement_submitted_at, a.duplicate_note,
               a.template_id, a.template_version_id,
               a.created_at, a.submitted_at, a.completed_at,
               t.title_ja AS template_name, t.title AS template_title_en, t.code AS template_code,
@@ -1524,7 +1580,35 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
 
     const can_approve = ownTurn || override;
 
-    res.json({ ...appRes.rows[0], steps: stepsRes.rows, can_approve });
+    /* 重複チェック — computed at READ time, never stored. It therefore self-corrects
+       when the other application is cancelled or rejected, and an application is always
+       judged against the schema it was submitted under (findDuplicateClaims reads the
+       version-locked schema of each candidate). */
+    const app = appRes.rows[0] as {
+      applicant_id?: string; component_type?: string | null;
+      schema_definition?: { fields?: unknown[] } | null;
+      settlement_schema?: { fields?: unknown[] } | null;
+      form_data?: Record<string, unknown>; settlement_data?: Record<string, unknown> | null;
+    };
+    let duplicates: unknown[] = [];
+    try {
+      const mine = [
+        ...intervalsForSubmission(app.schema_definition as never, app.form_data, app.component_type),
+        ...intervalsForSubmission(app.settlement_schema as never, app.settlement_data, app.component_type),
+      ];
+      if (mine.length > 0 && app.applicant_id) {
+        duplicates = await findDuplicateClaims(
+          { query } as never,
+          { applicantId: app.applicant_id, intervals: mine, excludeId: String(req.params.id) },
+        );
+      }
+    } catch (dupErr) {
+      /* A notice is an extra, not the record. Losing it must not 500 the page the
+         approver needs in order to act. */
+      console.error('[applications] duplicate notice failed:', dupErr);
+    }
+
+    res.json({ ...appRes.rows[0], steps: stepsRes.rows, can_approve, duplicates });
   } catch (err) {
     const e = err as { status?: number; message?: string };
     if (e.status) { res.status(e.status).json({ error: e.message }); return; }

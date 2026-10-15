@@ -809,6 +809,38 @@ export default function PropertiesPanel({
               </Box>
             )}
 
+            {/* 重複チェック — which date on this form is the 利用日 */}
+            {isDate && (
+              <Box tone="violet" title={en ? 'Duplicate check' : '重複チェック'}>
+                <Field label={en ? 'Treat this date as the usage date' : '重複チェックの対象日'}
+                       hint={en
+                         ? 'Assigning a date is what puts this form into the check: forms with an assigned date are compared against each other, including two applications of THIS form. Leave 対象外 for anything that is not a claim — 申請日, 誕生日, 変更予定日 — otherwise every repeat filing warns about itself.'
+                         : '日付を割り当てるとこのフォームがチェック対象になります。対象フォーム同士（同じフォーム同士も含む）で同じ日を含む申請があると、申請者と承認者に警告が表示されます。申請日・誕生日・変更予定日など「利用日ではない日付」は〈対象外〉のままにしてください（毎回の申請が互いに警告し合うため）。'}>
+                  <select className="select text-xs w-full"
+                    /* 'single' is STORED, never inferred: unset means "not compared", so
+                       writing it away would silently drop the field from the check. */
+                    value={field.claim_date && field.claim_date !== 'none' ? field.claim_date : ''}
+                    onChange={(e) => onUpdate({ claim_date: (e.target.value || undefined) as FormField['claim_date'] })}>
+                    <option value="">— {en ? 'not compared' : '対象外'} —</option>
+                    <option value="single">{en ? 'Single day'   : '単日'}</option>
+                    <option value="start">{en ? 'Range: start'  : '開始日（期間の始まり）'}</option>
+                    <option value="end">{en ? 'Range: end'      : '終了日（期間の終わり）'}</option>
+                  </select>
+                </Field>
+                {/* A lone 'start' or 'end' cannot describe a period, and silently
+                    checking nothing is the failure an admin would never notice. */}
+                {(field.claim_date === 'start' || field.claim_date === 'end') &&
+                  !siblingFields.some((f) => f.type === 'date' && f.name !== field.name &&
+                    f.claim_date === (field.claim_date === 'start' ? 'end' : 'start')) && (
+                  <p className="text-[11px] text-amber-700">
+                    {en
+                      ? `Set the matching ${field.claim_date === 'start' ? 'end' : 'start'} date on another field, or this range is ignored entirely — it does NOT fall back to a single day.`
+                      : `対になる${field.claim_date === 'start' ? '終了日' : '開始日'}を別の項目に設定してください。設定しないとこの期間は判定されません（単日にもなりません）。`}
+                  </p>
+                )}
+              </Box>
+            )}
+
             {/* placeholder + helper (non-header) */}
             {!isHeader && (isText || isNumber || isDate || isTime) && (
               <Field label={en ? 'Placeholder' : 'プレースホルダー'} hint={en ? 'Faint example text shown inside the empty field.' : '空欄に薄く表示される例。'}>

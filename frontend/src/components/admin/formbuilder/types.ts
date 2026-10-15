@@ -106,6 +106,15 @@ export interface FormField {
   show_round_trip?: boolean;
   /** route_entry: show a per-route travel date picker. */
   show_date?: boolean;
+  /**
+   * 重複チェックの対象日 — marks THIS date as a 利用日 the duplicate check compares
+   * across forms. Opt-in: an unmarked form never takes part, which is also what keeps
+   * 申請日 / 精算申請日 / 変更予定日 from producing a false duplicate on every repeat
+   * filing. 'start' + 'end' on the same level form one range; ranges are the normal
+   * case (every 出張伺い in the data is multi-day), so this is a 3-value select rather
+   * than a boolean.
+   */
+  claim_date?: 'single' | 'start' | 'end' | 'none';
   /** route_entry: a 証拠 slot on EACH leg — the 乗換案内 URL / screenshot proving its fare. */
   show_proof?: boolean;
   /** route_entry: show transport-mode selector per route row. Options = selectable modes */

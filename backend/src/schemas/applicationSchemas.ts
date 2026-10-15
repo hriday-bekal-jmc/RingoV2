@@ -36,5 +36,7 @@ export const adminSubmitSchema = z.object({
   stage:       z.enum(['RINGI', 'SETTLEMENT']),
   form_data:   formDataSchema,
   pattern_id:  z.string().uuid().optional().nullable(),
+  /** 重複チェックの警告を承知で提出した理由（任意）。承認者に表示される。 */
+  duplicate_note: z.string().max(500).optional().nullable(),
 });
 export type AdminSubmitBody = z.infer<typeof adminSubmitSchema>;

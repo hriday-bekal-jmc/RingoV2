@@ -12,6 +12,8 @@ import RouteTimeline from '../components/common/RouteTimeline';
 import Toast, { useToast } from '../components/common/Toast';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 import { sanitizeCopiedFormData, sanitizeCopiedTransportData } from '../utils/copyApplication';
+import ConfirmDialog from '../components/common/ConfirmDialog';
+import DuplicateList, { type DuplicateHit } from '../components/common/DuplicateList';
 
 interface RouteStep {
   step_order: number;
@@ -60,6 +62,10 @@ export default function NewApplication() {
   const { toast, show: showToast, dismiss } = useToast();
   const [selectedPatternId, setSelectedPatternId] = useState<string>('');
   const [routeExpanded, setRouteExpanded] = useState(true);
+  /* 重複チェック — the pending submission, held while the applicant reads the warning.
+     Null means "nothing to ask about"; the dialog is open exactly when this is set. */
+  const [dupWarn, setDupWarn] = useState<{ payload: any; hits: DuplicateHit[] } | null>(null);
+  const [dupNote, setDupNote] = useState('');
 
   const { data: template, isLoading: templateLoading, isError: templateError } = useQuery({
     queryKey: ['template', templateCode],
@@ -137,11 +143,14 @@ export default function NewApplication() {
 
   const selectedRoute = routePreview?.routes[0];
 
-  const handleFormSubmit = async (payload: any) => {
+  /* The actual POST. Split out so the duplicate dialog can call it after the applicant
+     has decided, without re-running the check. */
+  const postApplication = async (payload: any, note?: string) => {
     try {
       await apiClient.post('/applications', {
         ...payload,
         pattern_id: selectedPatternId || undefined,
+        ...(note?.trim() ? { duplicate_note: note.trim() } : {}),
       });
       queryClient.invalidateQueries({ queryKey: ['myApplications'] });
       queryClient.invalidateQueries({ queryKey: ['dashboard', 'summary'] });
@@ -150,6 +159,27 @@ export default function NewApplication() {
       const msg = error?.response?.data?.error ?? error?.message ?? t('toast_submit_error');
       showToast(`${t('toast_submit_error')}: ${msg}`, 'error');
     }
+  };
+
+  const handleFormSubmit = async (payload: any) => {
+    /* Ask first whether this clashes with something they already filed. A failure here
+       must never stop someone filing — an unanswered check falls through to the normal
+       submit, because a missed warning is recoverable and a form that cannot be
+       submitted is not. */
+    try {
+      const { data } = await apiClient.post('/applications/duplicate-check', {
+        template_id: payload.template_id,
+        form_data:   payload.form_data,
+      });
+      const hits = (data?.duplicates ?? []) as DuplicateHit[];
+      if (hits.length > 0) {
+        setDupNote('');
+        setDupWarn({ payload, hits });
+        return;
+      }
+    } catch { /* ignore — fall through and submit */ }
+
+    await postApplication(payload);
   };
 
   const handleDraft = async (payload: any) => {
@@ -166,6 +196,42 @@ export default function NewApplication() {
   return (
     <Layout title={t('title_new_app')}>
       {toast && <Toast message={toast.message} type={toast.type} onDismiss={dismiss} />}
+
+      {/* 重複チェック — a warning, never a block. The confirm button is enabled from the
+          start and the reason is optional: a same-day claim is often legitimate (a trip
+          in the morning, an unrelated client visit at night), and making people argue
+          their way past it would just teach them to click through without reading. */}
+      <ConfirmDialog
+        isOpen={dupWarn !== null}
+        title={lang === 'en' ? 'A application already covers this date'
+                             : '同じ日付の申請があります'}
+        message={lang === 'en'
+          ? 'You have already filed an application covering one of these days. Check it is not the same claim, then submit if it is separate work.'
+          : '同じ日を含む申請をすでに提出しています。二重申請でないかご確認のうえ、別件であればそのまま提出してください。'}
+        confirmLabel={lang === 'en' ? 'Submit anyway' : 'このまま提出する'}
+        confirmClass="btn-mustard"
+        cancelLabel={lang === 'en' ? 'Go back' : '戻って確認する'}
+        onConfirm={() => { const d = dupWarn; setDupWarn(null); if (d) void postApplication(d.payload, dupNote); }}
+        onCancel={() => setDupWarn(null)}
+      >
+        <div className="space-y-2">
+          <DuplicateList hits={dupWarn?.hits ?? []} />
+          <div>
+            <p className="text-[11px] font-semibold text-warmgray-600 mb-1">
+              {lang === 'en' ? 'Reason (optional — shown to the approver)'
+                             : '理由（任意・承認者に表示されます）'}
+            </p>
+            <input
+              value={dupNote}
+              onChange={(e) => setDupNote(e.target.value)}
+              maxLength={500}
+              placeholder={lang === 'en' ? 'e.g. a separate visit the same afternoon'
+                                         : '例）午後に別件で訪問したため'}
+              className="input w-full text-sm"
+            />
+          </div>
+        </div>
+      </ConfirmDialog>
       <div className="max-w-3xl mx-auto space-y-5">
         {/* 戻る. Was `md:hidden`, so only phones ever had a way out of a half-filled form —
             on desktop the only escape was the sidebar or the browser's own back button.

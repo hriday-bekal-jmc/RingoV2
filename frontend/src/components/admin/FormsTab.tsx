@@ -136,6 +136,93 @@ interface TemplateListItem {
   application_count:           number;
 }
 
+/* 重複チェック対象フォーム — one row per marked 利用日 field. */
+interface ClaimDateRow {
+  code: string; title_ja: string; component_type: string | null;
+  phase: 'RINGI' | 'SETTLEMENT';
+  name: string; label: string | null;
+  role: 'single' | 'start' | 'end';
+}
+
+/**
+ * The answer to "which forms get checked against which".
+ *
+ * The pool is flat — every listed form is compared against every other — so the list
+ * itself is the relationship, and anything absent never takes part. Read-only on
+ * purpose: marking happens on the field in the builder, where the admin can see what
+ * the date actually means. This is the place to CHECK the result, not set it.
+ */
+function ClaimDateSummary() {
+  const { lang } = useLang();
+  const en = lang === 'en';
+  const { data } = useQuery<ClaimDateRow[]>({
+    queryKey: ['admin', 'claimDateForms'],
+    queryFn: async () => (await apiClient.get('/admin/claim-date-forms')).data,
+  });
+
+  if (!data) return null;
+
+  /* Group by form, then fold a start/end pair into one "A 〜 B" line — two separate
+     rows would read as two independent dates rather than one period. */
+  const byForm = new Map<string, ClaimDateRow[]>();
+  for (const r of data) {
+    const k = `${r.title_ja}__${r.phase}`;
+    if (!byForm.has(k)) byForm.set(k, []);
+    byForm.get(k)!.push(r);
+  }
+
+  const describe = (rows: ClaimDateRow[]): string => {
+    const lbl = (r: ClaimDateRow) => r.label || r.name;
+    const start = rows.find((r) => r.role === 'start');
+    const end   = rows.find((r) => r.role === 'end');
+    const parts: string[] = [];
+    if (start && end) parts.push(`${lbl(start)} 〜 ${lbl(end)}`);
+    else if (start) parts.push(`${lbl(start)}${en ? ' (start, no end set)' : '（開始のみ・対になる終了日なし）'}`);
+    else if (end)   parts.push(`${lbl(end)}${en ? ' (end, no start set)' : '（終了のみ・対になる開始日なし）'}`);
+    for (const r of rows.filter((x) => x.role === 'single')) parts.push(lbl(r));
+    return parts.join(' / ');
+  };
+
+  return (
+    <div className="card !p-4 space-y-2 border border-amber-200/70 bg-amber-50/30">
+      <p className="text-xs font-bold text-amber-900">
+        {en ? 'Forms in the duplicate check' : '重複チェック対象フォーム'}
+      </p>
+      {byForm.size === 0 ? (
+        <p className="text-[11px] text-warmgray-500 leading-relaxed">
+          {en
+            ? 'No form is marked yet, so nothing is checked. Mark a date field as the usage date in the form builder (日付項目 → 重複チェック).'
+            : 'まだ対象のフォームがありません（チェックは行われません）。フォームビルダーで日付項目を「重複チェックの対象日」に設定してください。'}
+        </p>
+      ) : (
+        <>
+          <ul className="space-y-1">
+            {[...byForm.entries()].map(([k, rows]) => (
+              <li key={k} className="flex items-baseline gap-2 text-[11px] flex-wrap">
+                <span className="font-semibold text-warmgray-800">{rows[0].title_ja}</span>
+                {rows[0].phase === 'SETTLEMENT' && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-teal-50 border border-teal-200 text-teal-700 font-bold text-[9px]">
+                    {en ? 'settlement' : '精算'}
+                  </span>
+                )}
+                <span className="text-warmgray-500">{describe(rows)}</span>
+                {rows[0].component_type === 'transportation' && (
+                  <span className="text-warmgray-400">{en ? '(per detail row)' : '（明細各行）'}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="text-[10px] text-warmgray-500 pt-1 border-t border-amber-200/60">
+            {en
+              ? 'These forms are checked against each other. An application covering a day already claimed on another of them warns the applicant and the approver — it never blocks.'
+              : '上記フォームは互いにチェックされます。同じ日を含む申請が既にある場合、申請者と承認者に警告が表示されます（提出はできます）。'}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 interface TemplateVersion {
   id:                 string;
   version_number:     number;
@@ -278,6 +365,10 @@ export default function FormsTab({ showToast }: { showToast: (m: string, t?: 'su
           ))}
         </div>
       )}
+
+      {/* 重複チェック対象フォーム — a read-back of what the date settings add up to,
+          so it sits AFTER the forms it summarises rather than above them. */}
+      <ClaimDateSummary />
 
       {betaEditingId && (
         <FormBuilderV2

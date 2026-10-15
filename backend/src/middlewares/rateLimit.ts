@@ -42,3 +42,16 @@ export const distanceLimiter = rateLimit({
   legacyHeaders:   false,
   message: { error: '距離の取得が多すぎます。1分後に再度お試しください。' },
 });
+
+// KOT（King of Time）勤怠取得 — same reasoning as distanceLimiter, but the budget is
+// not money, it is KOT's own quota: 500 requests per 5 minutes PER COMPANY, shared by
+// everyone. One approver in a retry loop could lock the integration out for the whole
+// office, so this is tighter than anything else here. An approver needs one fetch per
+// application, and the result is cached afterwards.
+export const kotLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit:    10,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: '勤怠の取得が多すぎます。1分後に再度お試しください。' },
+});

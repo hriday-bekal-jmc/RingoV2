@@ -26,6 +26,8 @@ import { flattenFieldGroups } from '../components/forms/fieldLayout';
 import ViewModeToggle, { useDetailViewMode } from '../components/forms/ViewModeToggle';
 import type { DetailViewMode } from '../components/forms/detailView';
 import CollapsibleComment from '../components/common/CollapsibleComment';
+import DuplicateList, { type DuplicateHit } from '../components/common/DuplicateList';
+import KotAttendance from '../components/common/KotAttendance';
 import { visibleRoundHeaders, roundOf, ordinalOf, rewindTargetOrder } from '../utils/timelineRounds';
 import { settlementDiff, diffCounts } from '../utils/settlementDiff';
 import UserAvatar from '../components/common/UserAvatar';
@@ -81,6 +83,11 @@ interface ApplicationDetail {
   created_at: string;
   component_type?: string | null;
   applicant_daily_rate?: number | null;
+  /** 重複チェック — computed at READ time by the detail endpoint, never stored, so it
+   *  disappears on its own once the other application is cancelled or rejected. */
+  duplicates?: DuplicateHit[];
+  /** The reason the applicant gave for submitting over the warning (任意). */
+  duplicate_note?: string | null;
   // Accounting fields (from settlements JOIN)
   transfer_date: string | null;
   transfer_proof_url: string | null;
@@ -1380,6 +1387,36 @@ export default function ApplicationDetail() {
         </div>
       </div>
 
+      {/* 重複チェック — the same list the applicant saw at submit, so an approver can
+          tell whether a clash was considered rather than missed. Deliberately NOT
+          no-print: a printed record should carry the warning it was approved under.
+          The applicant's reason renders only alongside a live overlap — it is stored at
+          submit time while the overlap is recomputed on every read, so once the other
+          application is cancelled the note would otherwise sit there explaining a clash
+          that no longer exists. */}
+      {(app.duplicates?.length ?? 0) > 0 && (
+        <div className="card mb-4 border border-amber-300 bg-amber-50/70 space-y-2">
+          <p className="flex items-center gap-1.5 text-sm font-bold text-amber-900">
+            <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-2.994-1.5-3.86 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+            </svg>
+            {lang === 'en' ? 'Another application covers the same date'
+                           : '同じ日付の申請があります'}
+          </p>
+          <DuplicateList hits={app.duplicates ?? []} />
+          {app.duplicate_note && (
+            <div className="rounded-lg bg-white/70 border border-amber-200 px-2.5 py-2">
+              <p className="text-[10px] font-bold uppercase tracking-widest text-amber-700 mb-0.5">
+                {lang === 'en' ? 'Applicant’s reason' : '申請者の理由'}
+              </p>
+              <p className="text-xs text-warmgray-800 whitespace-pre-wrap break-words">
+                {app.duplicate_note}
+              </p>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="max-w-[1800px] mx-auto grid grid-cols-1 lg:grid-cols-3 print:grid-cols-1 gap-6 animate-fade-up">
 
         {/* Left: main content */}
@@ -1600,6 +1637,12 @@ export default function ApplicationDetail() {
                     : (lang === 'en' ? 'Your approval is required' : 'あなたの承認が必要です')}
                 </p>
               </div>
+              {/* KOT 勤怠 — evidence from a system the applicant cannot edit. Read-only
+                  information, so it sits here with the other context and deliberately
+                  NOT in the irreversible-action button row below. Renders nothing at
+                  all when KOT_ACCESS_TOKEN is unset. */}
+              <KotAttendance applicationId={app.id} />
+
               {/* 振込予定日・金額調整 — only on the step an admin designated, and BOTH
                   OPTIONAL. The step offers them; it does not demand them. Leaving the
                   date blank approves normally and 経理 fills it in on the 精算管理 page,

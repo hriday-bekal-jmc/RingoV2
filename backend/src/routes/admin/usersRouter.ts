@@ -51,7 +51,7 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
              u.is_active, u.department_id,
              u.avatar_url,
              u.notify_email, u.notify_gchat, u.gchat_webhook_url,
-             u.daily_allowance_rate, u.nav_pages,
+             u.daily_allowance_rate, u.nav_pages, u.kot_employee_code,
              d.name AS department_name,
              u.work_location_id, w.name AS work_location_name
       FROM users u
@@ -81,7 +81,7 @@ function blockedAdminFlagChange(req: Request, res: Response, wants: boolean | un
 
 router.post('/users', validateBody(createUserSchema), async (req: Request, res: Response): Promise<void> => {
   const { full_name, email, role, is_admin, department_id, work_location_id, password, is_active,
-          daily_allowance_rate, nav_pages } = req.body as CreateUserBody;
+          daily_allowance_rate, nav_pages, kot_employee_code } = req.body as CreateUserBody;
   if (is_admin && blockedAdminFlagChange(req, res, is_admin)) return;
   try {
     const hash = password ? await argon2.hash(password) : null;
@@ -96,18 +96,22 @@ router.post('/users', validateBody(createUserSchema), async (req: Request, res: 
        and match on email to find the row it had just made. */
     const created = await query(
       `INSERT INTO users (full_name, email, role, is_admin, department_id, password_hash, is_active,
-                          daily_allowance_rate, nav_pages, work_location_id)
+                          daily_allowance_rate, nav_pages, work_location_id, kot_employee_code)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9,
                /* No 勤務地 means a 通勤手当 cap of 0, not "unlimited" — so a new
                   account falls back to the cheapest location rather than to NULL,
                   the same reasoning migration 113 used for the backfill. */
-               COALESCE($10, (SELECT id FROM work_locations ORDER BY cap_yen, sort_order LIMIT 1)))
+               COALESCE($10, (SELECT id FROM work_locations ORDER BY cap_yen, sort_order LIMIT 1)),
+               /* Empty becomes NULL, not '': the partial unique index would otherwise
+                  reject the second account created with the field left blank. */
+               $11)
        RETURNING id`,
       /* A new account with no pages would log in to an empty app, so an unspecified
          list falls back to the dashboard — the floor every role in this database
          already grants. Not the role's page list: the role is a label now. */
       [full_name, email.toLowerCase().trim(), role, is_admin ?? false, department_id ?? null, hash,
-       is_active ?? true, dailyRate, nav_pages ?? ['/dashboard'], work_location_id ?? null],
+       is_active ?? true, dailyRate, nav_pages ?? ['/dashboard'], work_location_id ?? null,
+       (kot_employee_code ?? '').trim() || null],
     );
     void invalidateAdminReferenceCache('users', 'routes');
     res.status(201).json({ id: created.rows[0].id as string, message: 'ユーザーを作成しました' });
@@ -123,7 +127,7 @@ router.post('/users', validateBody(createUserSchema), async (req: Request, res: 
 router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, res: Response): Promise<void> => {
   const { id } = req.params;
   const { full_name, email, role, is_admin, department_id, work_location_id, password, is_active,
-          daily_allowance_rate, nav_pages } = req.body as UpdateUserBody;
+          daily_allowance_rate, nav_pages, kot_employee_code } = req.body as UpdateUserBody;
   if (blockedAdminFlagChange(req, res, is_admin)) return;
 
   try {
@@ -191,6 +195,14 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
     if (nav_pages !== undefined) {
       params.push(nav_pages);
       q += `, nav_pages=$${params.length}`;
+    }
+    /* Same omission rule as the fields above: absent means "leave it alone".
+       An explicit empty string is a real instruction — "unlink from KOT" — and
+       becomes NULL, because '' would collide on the unique index the moment a
+       second user was also unlinked that way. */
+    if (kot_employee_code !== undefined) {
+      params.push((kot_employee_code ?? '').trim() || null);
+      q += `, kot_employee_code=$${params.length}`;
     }
     if (passwordHash) {
       params.push(passwordHash);

@@ -46,6 +46,10 @@ const schema = z.object({
   // Optional. Without it the distance lookup is OFF: the form says so and the
   // applicant types the distance by hand, which is always allowed anyway.
   GOOGLE_MAPS_API_KEY: z.string().optional(),
+  /* KOT（King of Time）WebAPI. Optional: absent = the integration is OFF, not broken,
+     exactly like GOOGLE_MAPS_API_KEY. Tokens are issued by KOT's support centre, not
+     self-service, so OFF is the state this ships in. */
+  KOT_ACCESS_TOKEN: z.string().optional(),
 
   // ── Google Drive (service account) ──
   // Prefer GDRIVE_SERVICE_ACCOUNT_JSON (inline JSON string) over key file path.

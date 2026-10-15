@@ -129,6 +129,61 @@ router.get('/templates/:id/amount-fields', async (req: Request, res: Response): 
   }
 });
 
+/**
+ * 重複チェック対象フォーム — every form carrying a marked 利用日, with its field(s).
+ *
+ * The pool is flat: every listed form is compared against every other listed form, so
+ * this list IS the relationship. It exists because the alternative — opening each form
+ * in the builder to see whether its dates are marked — makes "which forms are checked
+ * against which" unanswerable at a glance.
+ *
+ * Reads the ACTIVE version, same as /amount-fields: that is the schema a new
+ * application will be submitted under, which is what an admin is configuring.
+ */
+router.get('/claim-date-forms', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const r = await query(
+      `WITH src AS (
+         SELECT ft.code, ft.title_ja, ft.component_type, 'RINGI' AS phase,
+                COALESCE(v.schema_definition, ft.schema_definition) AS s
+           FROM form_templates ft
+           LEFT JOIN form_template_versions v ON v.template_id = ft.id AND v.is_active = TRUE
+          WHERE ft.is_active
+         UNION ALL
+         SELECT ft.code, ft.title_ja, ft.component_type, 'SETTLEMENT',
+                COALESCE(v.settlement_schema, ft.settlement_schema)
+           FROM form_templates ft
+           LEFT JOIN form_template_versions v ON v.template_id = ft.id AND v.is_active = TRUE
+          WHERE ft.is_active
+       ), leaves AS (
+         /* top level */
+         SELECT code, title_ja, component_type, phase, f
+           FROM src, jsonb_array_elements(src.s->'fields') AS a(f)
+          WHERE jsonb_typeof(src.s->'fields') = 'array'
+            AND jsonb_typeof(a.f->'fields') IS DISTINCT FROM 'array'
+         UNION ALL
+         /* one level down — field_group and repeat_group children */
+         SELECT code, title_ja, component_type, phase, kid
+           FROM src, jsonb_array_elements(src.s->'fields') AS a(f),
+                jsonb_array_elements(a.f->'fields') AS b(kid)
+          WHERE jsonb_typeof(src.s->'fields') = 'array'
+            AND jsonb_typeof(a.f->'fields') = 'array'
+       )
+       SELECT code, title_ja, component_type, phase,
+              f->>'name'       AS name,
+              f->>'label'      AS label,
+              f->>'claim_date' AS role
+         FROM leaves
+        WHERE f->>'type' = 'date' AND f->>'claim_date' IS NOT NULL
+        ORDER BY title_ja, phase, name`,
+    );
+    res.json(r.rows);
+  } catch (err) {
+    console.error('[admin] claim-date forms get failed:', err);
+    res.status(500).json({ error: '重複チェック対象の取得に失敗しました' });
+  }
+});
+
 // ─── Template conditions ──────────────────────────────────────────────────────
 
 router.get('/templates/:id/conditions', async (req: Request, res: Response): Promise<void> => {
