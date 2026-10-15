@@ -97,9 +97,23 @@ async function kotGet<T>(path: string): Promise<T> {
     }
     if (!res.ok) {
       const detail = await res.text().catch(() => '');
+      /* Codes 4 and 5 are KOT's own window: 3 years back, 1 year forward. Asking
+         outside it is a legitimate question with a definite answer — "KOT does not
+         keep that" — not a failure, so it gets its own sentinel. */
+      if (detail.includes('"code": 4') || detail.includes('"code": 5')
+          || detail.includes('未来日指定') || detail.includes('過去日指定')) {
+        throw new Error('KOT_DATE_OUT_OF_RANGE');
+      }
       throw new Error(`KOT ${res.status}: ${detail.slice(0, 200)}`);
     }
-    return await res.json() as T;
+
+    /* KOT answers a future date with 200 and an EMPTY BODY, which res.json() throws on.
+       That turned every forward-dated 申請 — a 出張伺い for next week, i.e. what a 稟議
+       normally is — into 「取得に失敗しました」. An empty body means "nothing recorded",
+       which is the true answer for a day that has not happened. */
+    const text = await res.text();
+    if (text.trim() === '') return null as T;
+    return JSON.parse(text) as T;
   } finally {
     clearTimeout(timer);
   }
@@ -113,6 +127,18 @@ function cacheKey(kind: string, employeeCode: string, a: string, b: string): str
     .update(`${employeeCode}\u0000${a}\u0000${b}`)
     .digest('hex').slice(0, 32);
   return `kot:${kind}:v1:${h}`;
+}
+
+/* KOT keeps 3 years back and 1 year forward. Asking outside that is refused outright,
+   so a range is clipped before it is sent: a 5-year-old archived application should
+   show what KOT still has rather than failing entirely. */
+function clampToKotWindow(iv: Interval): Interval | null {
+  const now = Date.now();
+  const lo = ymd(new Date(now - 3 * 365 * 86400e3 + 86400e3));
+  const hi = ymd(new Date(now + 365 * 86400e3 - 86400e3));
+  const from = iv.from < lo ? lo : iv.from;
+  const to   = iv.to   > hi ? hi : iv.to;
+  return from > to ? null : { from, to };
 }
 
 /** Anything up to yesterday is settled; today and the future are not. */
@@ -174,7 +200,8 @@ export interface KotDay {
 }
 
 export interface KotResult {
-  state: 'ok' | 'blackout';
+  /** `out_of_range` = the dates fall outside the 3 years back / 1 year forward KOT keeps. */
+  state: 'ok' | 'blackout' | 'out_of_range';
   days: KotDay[];
   /** True when every part came from Redis — shown so an approver knows how fresh it is. */
   cached: boolean;
@@ -328,8 +355,16 @@ export async function fetchKotForDates(
   const now = new Date().toISOString();
   if (days.length === 0) return { state: 'ok', days: [], cached: true, fetched_at: now };
 
-  const ranges = chunkRanges(intervals);
-  const months = monthsFor(intervals);
+  const clamped = intervals
+    .map(clampToKotWindow)
+    .filter((x): x is Interval => x !== null);
+  /* Every claimed day is outside what KOT holds — say so plainly instead of calling the
+     API to be told the same thing. */
+  if (clamped.length === 0) {
+    return { state: 'out_of_range', days: [], cached: false, fetched_at: now };
+  }
+  const ranges = chunkRanges(clamped);
+  const months = monthsFor(clamped);
 
   /* During a blackout, serve only what is already cached. Calling out would spend
      quota to receive a 403. */

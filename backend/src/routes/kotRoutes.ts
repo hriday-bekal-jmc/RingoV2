@@ -117,6 +117,11 @@ router.get('/application/:id', kotLimiter, async (req: Request, res: Response): 
           error: 'KOT側のリクエスト上限に達しました。しばらく待ってから再度お試しください。',
         });
         return;
+      case 'KOT_DATE_OUT_OF_RANGE':
+        res.status(422).json({
+          error: 'KOTが保持している期間（3年前〜1年後）外の日付のため取得できません。',
+        });
+        return;
       case 'KOT_EMPLOYEE_NOT_FOUND':
         res.status(409).json({
           error: 'KOTにこの従業員コードが見つかりません。管理者パネルで確認してください。',

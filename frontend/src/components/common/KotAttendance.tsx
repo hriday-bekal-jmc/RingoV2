@@ -44,7 +44,7 @@ interface KotDay {
   working: KotWorking | null;
 }
 interface KotResult {
-  state: 'ok' | 'blackout';
+  state: 'ok' | 'blackout' | 'out_of_range';
   days: KotDay[];
   cached: boolean;
   fetched_at: string;
@@ -63,6 +63,9 @@ function hm(mins?: number): string | null {
   const h = Math.floor(mins / 60), m = mins % 60;
   return h > 0 ? (m > 0 ? `${h}時間${m}分` : `${h}時間`) : `${m}分`;
 }
+
+/** Today in JST — the server and the viewer may both be elsewhere, but KOT is not. */
+const todayJst = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 
 export default function KotAttendance({ applicationId }: { applicationId: string }) {
   const { lang } = useLang();
@@ -120,6 +123,14 @@ export default function KotAttendance({ applicationId }: { applicationId: string
         </p>
       )}
 
+      {result?.state === 'out_of_range' && (
+        <p className="text-[11px] text-warmgray-600 leading-relaxed">
+          {ja
+            ? 'KOTが保持している期間（3年前〜1年後）外の日付のため、記録がありません。'
+            : 'Outside the window King of Time keeps (3 years back, 1 year forward).'}
+        </p>
+      )}
+
       {result?.state === 'ok' && result.days.length === 0 && (
         <p className="text-[11px] text-warmgray-500">
           {ja ? '対象日の記録はありませんでした。' : 'No records for these dates.'}
@@ -154,9 +165,15 @@ export default function KotAttendance({ applicationId }: { applicationId: string
                       {ja ? '打刻エラー' : 'punch error'}
                     </span>
                   )}
+                  {/* A future date has no punches because the day has not happened —
+                      quite different from a past day where someone forgot to clock in.
+                      Saying 打刻なし for both reads as a problem on a 出張伺い filed in
+                      advance, which is the normal way a 稟議 is filed. */}
                   {d.records.length === 0 && (
                     <span className="text-[10px] text-warmgray-400">
-                      {ja ? '打刻なし' : 'no punches'}
+                      {d.date > todayJst
+                        ? (ja ? '未来の日付（記録はまだありません）' : 'future date — no records yet')
+                        : (ja ? '打刻なし' : 'no punches')}
                     </span>
                   )}
                 </div>
