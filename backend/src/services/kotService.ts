@@ -292,7 +292,20 @@ async function fetchDailyWorkings(employeeKey: string, range: Interval): Promise
  *  changes when an admin edits the employee in KOT. */
 async function resolveEmployeeKey(employeeCode: string): Promise<string> {
   return cached(cacheKey('empkey', employeeCode, '', ''), TTL_SETTLED_SEC, async () => {
-    const body = await kotGet<{ key?: string }>(`/employees/${encodeURIComponent(employeeCode)}`);
+    let body: { key?: string };
+    try {
+      body = await kotGet<{ key?: string }>(`/employees/${encodeURIComponent(employeeCode)}`);
+    } catch (err) {
+      /* KOT answers an unknown 従業員コード with HTTP 400 and error code 222
+         ("employee is invalid"), not a 404. Untranslated that surfaced as a generic
+         「取得に失敗しました」, which sends an approver hunting through logs for what is
+         really a one-field typo in the admin panel. */
+      const m = (err as Error).message ?? '';
+      if (m.includes('KOT 400') || m.includes('"code": 222') || m.includes('employee is invalid')) {
+        throw new Error('KOT_EMPLOYEE_NOT_FOUND');
+      }
+      throw err;
+    }
     if (!body?.key) throw new Error('KOT_EMPLOYEE_NOT_FOUND');
     return body.key;
   });
