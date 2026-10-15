@@ -118,15 +118,19 @@ export default function NewApplication() {
      the figure is being entered instead of after submitting. */
   const [routeAmount, setRouteAmount] = useState<number | null>(null);
 
+  /* Keyed and addressed by CODE, not id. The code is in the URL from the first render,
+     so this no longer waits for GET /templates/:code to come back — both requests leave
+     together instead of one after the other. That round trip was most of the delay
+     before the 承認ルート card could draw anything. */
   const { data: routePreview, isLoading: routeLoading } = useQuery<RoutePreview>({
-    queryKey: ['route-preview', template?.id, selectedPatternId, routeAmount],
+    queryKey: ['route-preview', templateCode, selectedPatternId, routeAmount],
     queryFn: async (): Promise<RoutePreview> => {
-      const url = `/applications/route-preview?template_id=${template.id}`
+      const url = `/applications/route-preview?template_code=${encodeURIComponent(templateCode!)}`
         + (selectedPatternId ? `&pattern_id=${selectedPatternId}` : '')
         + (routeAmount != null ? `&amount=${routeAmount}` : '');
       return (await apiClient.get(url)).data as RoutePreview;
     },
-    enabled: !!template?.id,
+    enabled: !!templateCode,
     staleTime: 0,
     /* Hold the route already on screen while the new one loads. Without this the
        timeline unmounts on every amount change and the card collapses to a loader,
@@ -334,6 +338,33 @@ export default function NewApplication() {
                       value={selectedPatternId}
                       onChange={setSelectedPatternId}
                     />
+                  </div>
+                )}
+
+                {/* The card used to render NOTHING here until the fetch resolved, so it
+                    was its header and no more — then the timeline dropped in at full
+                    height and shoved the buttons below it down the page. That jump is
+                    what reads as 「急に出てくる」.
+
+                    The skeleton reserves the same height so the card is its final size
+                    from the first paint. Shown ONLY when there is nothing to draw yet:
+                    on a refetch (amount typed, pattern switched) `placeholderData` keeps
+                    the previous timeline on screen, and swapping that for a skeleton
+                    would reintroduce exactly the glitch that option was added to stop. */}
+                {!selectedRoute && (
+                  <div className="bg-white/40 backdrop-blur-sm rounded-xl border border-white/60 p-4"
+                       aria-hidden="true">
+                    <div className="flex items-center gap-3 animate-pulse motion-reduce:animate-none">
+                      {[0, 1, 2].map((i) => (
+                        <div key={i} className="flex items-center gap-3 shrink-0">
+                          <div className="flex flex-col items-center gap-1.5">
+                            <div className="w-9 h-9 rounded-full bg-warmgray-200/70" />
+                            <div className="w-12 h-2 rounded bg-warmgray-200/50" />
+                          </div>
+                          {i < 2 && <div className="w-8 h-0.5 rounded bg-warmgray-200/50" />}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
 

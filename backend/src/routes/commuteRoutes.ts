@@ -79,6 +79,21 @@ router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (r
       res.status(504).json({ error: '距離の取得がタイムアウトしました。手入力してください。' });
       return;
     }
+    /* Google refusing the KEY is an admin problem, not an applicant one, and the two
+       look identical from a generic 502. The commonest cause by far is a key restricted
+       to HTTP referrers: this call comes from the server with no Referer header, so
+       Google reports 「Requests from referer <empty> are blocked」. A referrer
+       restriction can never work server-side — it has to be IP-based or none. Saying so
+       turns an afternoon of guessing into one console setting. */
+    if (msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API key')) {
+      console.error('[commute] Google rejected the API key — check its restrictions '
+        + '(a server-side key must be IP-restricted or unrestricted, NOT referrer-restricted), '
+        + 'and that Routes API is enabled:', msg.slice(0, 300));
+      res.status(502).json({
+        error: '距離の取得に失敗しました（APIキーの設定をご確認ください）。手入力してください。',
+      });
+      return;
+    }
     console.error('[commute] distance lookup failed:', err);
     res.status(502).json({ error: '距離の取得に失敗しました。手入力してください。' });
   }

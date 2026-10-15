@@ -25,13 +25,23 @@ import { useLang } from '../../context/LanguageContext';
 
 interface KotTimeRecord {
   date: string; time: string; code?: string; name?: string;
+  division?: string;
   latitude?: number; longitude?: number;
+}
+interface KotSchedule {
+  status?: string; scheduleName?: string; holidayName?: string;
+  message?: string; adminComment?: string; clockIn?: string; clockOut?: string;
+}
+interface KotWorking {
+  workdayTypeName?: string; totalWork?: number; overtime?: number;
+  late?: number; earlyLeave?: number; breakTime?: number;
+  isError?: boolean; holidayName?: string;
 }
 interface KotDay {
   date: string;
   records: KotTimeRecord[];
-  schedule: { status?: string; scheduleName?: string; message?: string; note?: string } | null;
-  working: Record<string, unknown> | null;
+  schedule: KotSchedule | null;
+  working: KotWorking | null;
 }
 interface KotResult {
   state: 'ok' | 'blackout';
@@ -41,9 +51,17 @@ interface KotResult {
 }
 
 /** HH:mm from whatever KOT returns — it sends a full ISO timestamp with +09:00. */
-function hhmm(t: string): string {
+function hhmm(t?: string): string {
+  if (!t) return '';
   const m = /T(\d{2}:\d{2})/.exec(t);
   return m ? m[1] : t;
+}
+
+/** KOT reports durations in minutes; 450 means nothing at a glance, 7時間30分 does. */
+function hm(mins?: number): string | null {
+  if (mins == null || mins === 0) return null;
+  const h = Math.floor(mins / 60), m = mins % 60;
+  return h > 0 ? (m > 0 ? `${h}時間${m}分` : `${h}時間`) : `${m}分`;
 }
 
 export default function KotAttendance({ applicationId }: { applicationId: string }) {
@@ -120,8 +138,21 @@ export default function KotAttendance({ applicationId }: { applicationId: string
                       {d.schedule.scheduleName}
                     </span>
                   )}
+                  {d.schedule?.holidayName && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 border border-emerald-200 text-[10px] font-bold text-emerald-800">
+                      {d.schedule.holidayName}
+                    </span>
+                  )}
                   {d.schedule?.status && (
                     <span className="text-[10px] text-warmgray-500">{d.schedule.status}</span>
+                  )}
+                  {/* KOT's own 打刻エラー flag — a missing 退勤, usually. Worth surfacing:
+                      a day the attendance system itself considers incomplete is exactly
+                      the day a claim against it deserves a second look. */}
+                  {d.working?.isError && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-[10px] font-bold text-amber-800">
+                      {ja ? '打刻エラー' : 'punch error'}
+                    </span>
                   )}
                   {d.records.length === 0 && (
                     <span className="text-[10px] text-warmgray-400">
@@ -137,6 +168,9 @@ export default function KotAttendance({ applicationId }: { applicationId: string
                       <div key={i} className="flex items-baseline gap-2 flex-wrap text-[11px]">
                         <span className="font-mono tabular-nums text-warmgray-700">{hhmm(r.time)}</span>
                         {r.name && <span className="text-warmgray-600">{r.name}</span>}
+                        {r.division && (
+                          <span className="text-[10px] text-warmgray-400">{r.division}</span>
+                        )}
                         {r.latitude != null && r.longitude != null && (
                           <>
                             {/* A plain maps URL needs no API key — so this works even
@@ -166,8 +200,28 @@ export default function KotAttendance({ applicationId }: { applicationId: string
                     {d.schedule.message}
                   </p>
                 )}
-                {d.schedule?.note && (
-                  <p className="text-[10px] text-warmgray-500 break-words">{d.schedule.note}</p>
+                {d.schedule?.adminComment && (
+                  <p className="text-[10px] text-warmgray-500 break-words">
+                    {ja ? '管理者コメント: ' : 'Admin: '}{d.schedule.adminComment}
+                  </p>
+                )}
+
+                {/* 勤怠サマリ — only the numbers that are non-zero, so a plain day stays
+                    one quiet line instead of a wall of 0分. */}
+                {(d.working || d.schedule?.clockIn) && (
+                  <div className="mt-1 flex items-baseline gap-2 flex-wrap text-[10px] text-warmgray-500">
+                    {d.schedule?.clockIn && (
+                      <span>
+                        {ja ? '予定' : 'sched'} {hhmm(d.schedule.clockIn)}–{hhmm(d.schedule.clockOut)}
+                      </span>
+                    )}
+                    {d.working?.workdayTypeName && <span>{d.working.workdayTypeName}</span>}
+                    {hm(d.working?.totalWork)  && <span>{ja ? '労働' : 'work'} {hm(d.working?.totalWork)}</span>}
+                    {hm(d.working?.breakTime)  && <span>{ja ? '休憩' : 'break'} {hm(d.working?.breakTime)}</span>}
+                    {hm(d.working?.overtime)   && <span className="text-amber-700 font-semibold">{ja ? '残業' : 'OT'} {hm(d.working?.overtime)}</span>}
+                    {hm(d.working?.late)       && <span className="text-amber-700">{ja ? '遅刻' : 'late'} {hm(d.working?.late)}</span>}
+                    {hm(d.working?.earlyLeave) && <span className="text-amber-700">{ja ? '早退' : 'early'} {hm(d.working?.earlyLeave)}</span>}
+                  </div>
                 )}
               </li>
             ))}

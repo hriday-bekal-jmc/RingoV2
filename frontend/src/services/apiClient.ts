@@ -42,6 +42,14 @@ async function fetchClient(endpoint: string, options: RequestOptions = {}) {
       const err = new Error(errorData.error || `HTTP Error: ${response.status}`) as any;
       err.status = response.status;
       err.data = errorData;
+      /* Axios-shaped alias. 41 call sites across 19 files read `e.response.data.error`
+         — the shape axios throws — because that is what everyone reaches for. This
+         client is hand-rolled and only ever set `err.data`, so every one of those reads
+         was `undefined` and silently fell back to a generic message. The real reason
+         from the server was thrown away: 「距離の取得に失敗しました」 appeared whether the
+         cause was a missing API key, an unset 会社所在地, or Google refusing the route.
+         Aliasing here fixes all of them at once; editing 41 call sites would not. */
+      err.response = { status: response.status, data: errorData };
       throw err;
     }
 

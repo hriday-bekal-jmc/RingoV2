@@ -133,23 +133,36 @@ async function cached<T>(key: string, ttl: number, fetcher: () => Promise<T>): P
 export interface KotTimeRecord {
   date: string;
   time: string;
-  code?: string;
+  code?: string;          // '1' = 出勤, '2' = 退勤
   name?: string;          // 出勤 / 退勤 …
+  division?: string;      // 打刻した所属（divisionName）
   latitude?: number;
   longitude?: number;
 }
 
+/** Confirmed against the live API: the useful fields live under `requested`. */
 export interface KotScheduleRequest {
   date: string;
-  status?: string;        // 承認状態
-  scheduleName?: string;  // 申請時スケジュール — 出張 / 直行直帰 / 有休
-  message?: string;       // 申請時メッセージ — the route text
-  note?: string;          // 備考
+  status?: string;        // 承認状態 — approved / applying …
+  scheduleName?: string;  // 申請時スケジュール — 全日休暇 / 出張 / 直行直帰 …
+  holidayName?: string;   // 取得した休暇名 — 有休 / 夏季休暇 …
+  message?: string;       // 申請時メッセージ — 「社内→善通寺市→まんのう町」
+  adminComment?: string;  // 管理者コメント
+  clockIn?:  string;      // 予定の出勤時刻
+  clockOut?: string;      // 予定の退勤時刻
 }
 
+/** Confirmed against the live API. The numeric fields are minutes. */
 export interface KotDailyWorking {
   date: string;
-  [k: string]: unknown;   // shape confirmed against a live token; kept open until then
+  workdayTypeName?: string;   // 平日 / 法定休日 …
+  totalWork?:  number;        // 総労働
+  overtime?:   number;        // 残業
+  late?:       number;        // 遅刻
+  earlyLeave?: number;        // 早退
+  breakTime?:  number;        // 休憩
+  isError?:    boolean;       // KOT 側が打刻エラーとしている日
+  holidayName?: string;       // 取得した休暇名（有休 / 特別休暇 …）
 }
 
 /** One row per claimed day — what the approver actually reads. */
@@ -168,19 +181,46 @@ export interface KotResult {
   fetched_at: string;
 }
 
-type RawPunch = {
+/* The real shape, confirmed against the live API — it nests one level deeper than the
+   published examples suggest:
+
+     [ { date, dailyWorkings: [ { date, employeeKey, timeRecord: [ ... ] } ] } ]
+
+   Reading `row.timeRecord` directly finds undefined every time, which is why every day
+   rendered 打刻なし while the punches plainly existed in KOT. */
+type RawDay<T> = { date?: string; dailyWorkings?: T[] };
+type RawWorking = {
   date?: string; employeeKey?: string;
-  timeRecord?: { time?: string; code?: string; name?: string; latitude?: number; longitude?: number }[];
+  timeRecord?: { time?: string; code?: string; name?: string;
+                 divisionName?: string; latitude?: number; longitude?: number }[];
 };
+
+/* BOTH daily endpoints answer with every employee in scope, not just the one asked
+   for: /daily-workings ignores `employeeKeys` outright and returned 99 people for a
+   single day. Filtering here is not tidiness — without it an approver is shown a
+   colleague's attendance and GPS under the applicant's name. */
+function flattenDays<T extends { employeeKey?: string }>(
+  body: RawDay<T>[] | null | undefined, employeeKey: string,
+): { date: string; row: T }[] {
+  const out: { date: string; row: T }[] = [];
+  for (const day of body ?? []) {
+    for (const row of day.dailyWorkings ?? []) {
+      if (row.employeeKey !== employeeKey) continue;
+      out.push({ date: day.date ?? '', row });
+    }
+  }
+  return out;
+}
 
 async function fetchTimeRecords(employeeKey: string, range: Interval): Promise<KotTimeRecord[]> {
   const q = `?employeeKeys=${encodeURIComponent(employeeKey)}&start=${range.from}&end=${range.to}`;
-  const body = await kotGet<RawPunch[]>(`/daily-workings/timerecord${q}`);
+  const body = await kotGet<RawDay<RawWorking>[]>(`/daily-workings/timerecord${q}`);
   const out: KotTimeRecord[] = [];
-  for (const row of body ?? []) {
+  for (const { date, row } of flattenDays(body, employeeKey)) {
     for (const r of row.timeRecord ?? []) {
       out.push({
-        date: row.date ?? '', time: r.time ?? '', code: r.code, name: r.name,
+        date: row.date ?? date, time: r.time ?? '', code: r.code, name: r.name,
+        division: r.divisionName,
         latitude: r.latitude, longitude: r.longitude,
       });
     }
@@ -189,25 +229,63 @@ async function fetchTimeRecords(employeeKey: string, range: Interval): Promise<K
 }
 
 type RawScheduleReq = {
-  requests?: { date?: string; status?: string; message?: string;
-               requested?: { name?: string; note?: string } }[];
+  requests?: {
+    date?: string; status?: string; message?: string; adminComment?: string;
+    employeeKey?: string;
+    requested?: {
+      scheduleTypeName?: string;
+      clockInSchedule?: string; clockOutSchedule?: string;
+      holidaysObtained?: { fulltimeHoliday?: { name?: string } };
+    };
+  }[];
 };
 
-async function fetchScheduleRequests(month: string): Promise<KotScheduleRequest[]> {
+/**
+ * 申請・スケジュール for one month.
+ *
+ * This endpoint is addressed by year-month and answers for the WHOLE COMPANY — 228
+ * requests in one month here. Filtering by employeeKey is therefore mandatory, not an
+ * optimisation: without it the first request on a date wins, and an approver is shown a
+ * colleague's leave under the applicant's name.
+ */
+async function fetchScheduleRequests(month: string, employeeKey: string): Promise<KotScheduleRequest[]> {
   const body = await kotGet<RawScheduleReq>(`/requests/schedules/${month}`);
-  return (body?.requests ?? []).map((r) => ({
-    date: r.date ?? '',
-    status: r.status,
-    scheduleName: r.requested?.name,
-    message: r.message,
-    note: r.requested?.note,
-  }));
+  return (body?.requests ?? [])
+    .filter((r) => r.employeeKey === employeeKey)
+    .map((r) => ({
+      date: r.date ?? '',
+      status: r.status,
+      scheduleName: r.requested?.scheduleTypeName,
+      holidayName:  r.requested?.holidaysObtained?.fulltimeHoliday?.name,
+      message: r.message || undefined,
+      adminComment: r.adminComment || undefined,
+      clockIn:  r.requested?.clockInSchedule,
+      clockOut: r.requested?.clockOutSchedule,
+    }));
 }
+
+type RawDailyWorking = KotDailyWorking & {
+  employeeKey?: string;
+  holidaysObtained?: { fulltimeHoliday?: { name?: string } };
+};
 
 async function fetchDailyWorkings(employeeKey: string, range: Interval): Promise<KotDailyWorking[]> {
   const q = `?employeeKeys=${encodeURIComponent(employeeKey)}&start=${range.from}&end=${range.to}`;
-  const body = await kotGet<KotDailyWorking[]>(`/daily-workings${q}`);
-  return body ?? [];
+  const body = await kotGet<RawDay<RawDailyWorking>[]>(`/daily-workings${q}`);
+  /* Keep only what an approver reads. The raw row carries ~20 more fields — per-division
+     codes, custom calculation blocks — and none of that belongs in a payload that is
+     cached in Redis and sent to a browser. */
+  return flattenDays(body, employeeKey).map(({ date, row }) => ({
+    date: row.date ?? date,
+    workdayTypeName: row.workdayTypeName,
+    totalWork:  row.totalWork,
+    overtime:   row.overtime,
+    late:       row.late,
+    earlyLeave: row.earlyLeave,
+    breakTime:  row.breakTime,
+    isError:    row.isError,
+    holidayName: row.holidaysObtained?.fulltimeHoliday?.name,
+  }));
 }
 
 /** Resolve the mutable 従業員コード to the stable 従業員識別キー. Cached hard — it only
@@ -263,7 +341,7 @@ export async function fetchKotForDates(
   const schedules: KotScheduleRequest[] = [];
   for (const m of months) {
     schedules.push(...await cached(cacheKey('sched', employeeCode, m, ''), ttlFor(`${m}-31`),
-      () => fetchScheduleRequests(m)));
+      () => fetchScheduleRequests(m, employeeKey)));
   }
 
   const byDate = <T extends { date: string }>(xs: T[], d: string) => xs.filter((x) => x.date === d);

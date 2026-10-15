@@ -219,11 +219,21 @@ async function insertApprovalSteps(
 // Returns the chain this user would see for the given template + pattern.
 // Chain is per-user (slot assignments differ per person), cached 5 min.
 router.get('/route-preview', async (req: Request, res: Response): Promise<void> => {
-  const { template_id, pattern_id, amount } = req.query as
-    { template_id?: string; pattern_id?: string; amount?: string };
+  const { template_id, template_code, pattern_id, amount } = req.query as
+    { template_id?: string; template_code?: string; pattern_id?: string; amount?: string };
   const applicantId = req.user!.id;
 
-  if (!template_id) { res.status(400).json({ error: 'template_id required' }); return; }
+  /* `template_code` exists so the NEW APPLICATION page can stop waiting.
+     The route is /applications/new/:code, so the code is known from the very first
+     render while the UUID is not — it arrives with GET /templates/:code. Requiring the
+     id made this a two-step waterfall (template → then route), and the 承認ルート card
+     could not start loading until the first request came back.
+     With the code, both fire in parallel on mount. template_id keeps working for every
+     existing caller, which already holds an id. */
+  if (!template_id && !template_code) {
+    res.status(400).json({ error: 'template_id or template_code required' });
+    return;
+  }
 
   /* `amount` lets the preview resolve AMOUNT_LT / AMOUNT_GTE conditions while the user
      is still typing, so a route that shortens at 1万円 shortens on screen as they enter
@@ -235,15 +245,24 @@ router.get('/route-preview', async (req: Request, res: Response): Promise<void> 
   const liveAmount = amount != null && amount !== '' && Number.isFinite(Number(amount))
     ? Number(amount)
     : null;
-  const cacheKey = chainPreviewKey(applicantId, template_id, pattern_id);
-
   try {
+    /* Resolve the code first when that is what we were given. One indexed lookup on a
+       24-row table; the cache key is built from the ID either way so a code-addressed
+       call and an id-addressed call share one cache entry rather than minting two. */
+    let templateId = template_id;
+    if (!templateId) {
+      const r = await query(`SELECT id FROM form_templates WHERE code = $1`, [template_code]);
+      if (r.rows.length === 0) { res.status(404).json({ error: 'フォームが見つかりません' }); return; }
+      templateId = r.rows[0].id as string;
+    }
+
+    const cacheKey = chainPreviewKey(applicantId, templateId, pattern_id);
     const cached = liveAmount == null ? await getJsonCache(cacheKey) : null;
     if (cached) { res.json(cached); return; }
 
     const client = await pool.connect();
     try {
-      const preview = await previewChainForUser(client, applicantId, template_id, pattern_id, liveAmount);
+      const preview = await previewChainForUser(client, applicantId, templateId, pattern_id, liveAmount);
 
       const applicantTrim = skipStepsThroughApplicant(preview.steps, applicantId);
       const result = {
