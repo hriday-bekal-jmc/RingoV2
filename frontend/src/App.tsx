@@ -7,6 +7,7 @@ import ErrorBoundary from './components/common/ErrorBoundary';
 import RingoLoader from './components/common/RingoLoader';
 import Layout from './components/common/Layout';
 import { LazyPages, preloadAllRoutes } from './routes/lazyPages';
+import { useTrackLocation } from './hooks/useBackDestination';
 
 // ─── Eager imports (small, used on initial load) ─────────────────────────────
 import Login from './pages/Login';
@@ -59,6 +60,10 @@ function RequirePermission({
 
 // ─── メインルーティング ───
 export default function App() {
+  /* Records where the user came from, so a 戻る button can NAME its destination.
+     The browser never exposes the previous history entry, so this is the only way. */
+  useTrackLocation();
+
   // Warm all lazy chunks during browser idle time after first paint. By the
   // time the user navigates to Admin / Accounting / etc., the JS is already
   // parsed — no chunk-download loader, navigation feels instant.

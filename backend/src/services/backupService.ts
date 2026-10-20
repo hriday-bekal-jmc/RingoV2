@@ -11,7 +11,7 @@
  * Requires: @aws-sdk/client-s3  (install: npm i @aws-sdk/client-s3)
  */
 
-import { exec } from 'child_process';
+import { execFile } from 'child_process';
 import { promisify } from 'util';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -23,7 +23,9 @@ import { pipeline } from 'stream/promises';
 import { createReadStream, createWriteStream } from 'fs';
 import { env } from '../config/env';
 
-const execAsync = promisify(exec);
+// execFile (not exec): args passed as an array, never through a shell, so a
+// connection value with a shell metacharacter can't break out of the command.
+const execFileAsync = promisify(execFile);
 
 // ── S3 client (uses EC2 IAM role automatically in production) ────────────────
 function buildS3Client(): S3Client {
@@ -64,16 +66,20 @@ async function dumpDatabase(tempPath: string): Promise<void> {
     PGPASSWORD: env.PGPASSWORD,
   };
 
-  const connArgs = [
-    `-h ${env.PGHOST}`,
-    `-p ${env.PGPORT}`,
-    `-U ${env.PGUSER}`,
-    env.PGDATABASE,
-  ].join(' ');
-
   // Dump to a raw .sql temp file
   const rawPath = tempPath.replace(/\.gz.*$/, '.sql');
-  await execAsync(`pg_dump --no-password ${connArgs} -f ${rawPath}`, { env: pgEnv });
+  await execFileAsync(
+    'pg_dump',
+    [
+      '--no-password',
+      '-h', String(env.PGHOST),
+      '-p', String(env.PGPORT),
+      '-U', env.PGUSER,
+      '-f', rawPath,
+      env.PGDATABASE,
+    ],
+    { env: pgEnv },
+  );
 
   // Gzip the dump
   await pipeline(

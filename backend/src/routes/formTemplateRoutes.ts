@@ -47,6 +47,140 @@ function prefixTakenMessage(prefix: string, owner: { code: string; title_ja: str
        + '申請番号は全フォーム共通で重複できないため、別の値を指定してください。';
 }
 
+/**
+ * First free value in `base`, `base2`, `base3`… — used for the copied template's `code`
+ * and `app_number_prefix`, both of which are globally unique.
+ *
+ * Probing rather than guessing matters most for the prefix: a copy that silently reused
+ * the source's prefix would mint duplicate 申請番号 and wedge submission for the second
+ * form, which is the exact outage the comment above describes. The suffix is applied
+ * inside the length cap, so a 10-character prefix stays legal.
+ */
+async function firstFree(
+  base: string,
+  taken: (candidate: string) => Promise<boolean>,
+  maxLen = Infinity,
+): Promise<string | null> {
+  for (let n = 1; n <= 50; n++) {
+    const suffix = n === 1 ? '' : String(n);
+    const candidate = base.slice(0, maxLen - suffix.length) + suffix;
+    if (!(await taken(candidate))) return candidate;
+  }
+  return null; // 50 copies of one form: something is wrong, say so rather than loop.
+}
+
+// ── POST /admin/form-templates/:id/copy ── duplicate a template ──────────────
+/**
+ * 「コピー」 on a form card. Produces a NEW, INACTIVE template carrying the source's
+ * current schema and routing, ready for the admin to rename.
+ *
+ * WHAT IS COPIED, AND WHY NOT MORE:
+ *   - the template row, minus identity (code / prefix / title) and minus `is_protected`
+ *     — an accidental copy must stay deletable, and protection is a property of the
+ *     original, not of everything descended from it.
+ *   - ONE version (v1) built from the source's ACTIVE schema. The source's version
+ *     history belongs to the applications locked to it (applications.template_version_id);
+ *     copying it would fabricate history this form never had.
+ *   - its pattern links and approval conditions, or the copy would have no route and
+ *     submission would fail the moment someone activated it.
+ *   - NOT application_number_sequences: the copy starts its own numbering at 1.
+ *
+ * Created INACTIVE on purpose: until it is renamed and given a real prefix it would
+ * otherwise appear to every employee in 新規申請 as a second 「〜のコピー」.
+ */
+router.post('/form-templates/:id/copy', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const srcRes = await query(
+      `SELECT t.*, COALESCE(v.schema_definition, t.schema_definition) AS active_schema,
+              COALESCE(v.settlement_schema, t.settlement_schema) AS active_settlement
+         FROM form_templates t
+         LEFT JOIN form_template_versions v
+                ON v.template_id = t.id AND v.is_active = TRUE
+        WHERE t.id = $1`,
+      [req.params.id],
+    );
+    if (srcRes.rows.length === 0) {
+      res.status(404).json({ error: 'フォームが見つかりません' });
+      return;
+    }
+    const src = srcRes.rows[0];
+
+    const code = await firstFree(`${src.code}_COPY`, async (c) =>
+      (await query(`SELECT 1 FROM form_templates WHERE code = $1`, [c])).rows.length > 0);
+    const prefix = await firstFree(sanitizePrefix(src.app_number_prefix), async (p) =>
+      (await prefixOwner(p, null)) !== null, 10);
+
+    if (!code || !prefix) {
+      res.status(409).json({
+        error: 'コピーの作成に失敗しました。コードまたはプレフィックスの空きがありません。',
+      });
+      return;
+    }
+
+    const result = await withTransaction(async (client: pg.PoolClient) => {
+      const t = await client.query(
+        `INSERT INTO form_templates
+           (code, title, title_ja, pattern_id, icon, icon_tone, gradient,
+            description_ja, description_en, schema_definition, settlement_schema,
+            component_type, is_active, is_protected, app_number_prefix, app_number_digits)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, FALSE, FALSE, $13,$14)
+         RETURNING id, code, title_ja, app_number_prefix`,
+        [
+          code,
+          `${src.title} (copy)`,
+          `${src.title_ja}のコピー`,
+          src.pattern_id, src.icon, src.icon_tone, src.gradient,
+          src.description_ja, src.description_en,
+          src.active_schema, src.active_settlement,
+          src.component_type, prefix, src.app_number_digits,
+        ],
+      );
+      const newId = t.rows[0].id;
+
+      await client.query(
+        `INSERT INTO form_template_versions
+           (template_id, version_number, schema_definition, settlement_schema,
+            is_active, notes, created_by)
+         VALUES ($1, 1, $2, $3, TRUE, $4, $5)`,
+        [newId, src.active_schema, src.active_settlement,
+         `「${src.title_ja}」からコピー`, req.user!.id],
+      );
+
+      /* Routing, copied wholesale. SELECT-INTO rather than round-tripping the rows:
+         the copy must be exact, and the sub-selects keep it one statement each. */
+      await client.query(
+        `INSERT INTO form_template_patterns (template_id, pattern_id, is_default, priority)
+         SELECT $1, pattern_id, is_default, priority
+           FROM form_template_patterns WHERE template_id = $2`,
+        [newId, src.id],
+      );
+      /* EVERY column except id/template_id. Listing only the migration-071 columns
+         silently dropped `skip_phase`, and `approval_conditions_target_check` requires
+         exactly one of stop_at_slot_id / skip_phase to be set — so copying a form with a
+         phase-skip rule failed outright. If this table gains a column, add it here. */
+      await client.query(
+        `INSERT INTO approval_conditions
+           (template_id, pattern_id, user_id, condition_type, condition_value,
+            stop_at_slot_id, skip_phase, amount_field_name, dept_scope)
+         SELECT $1, pattern_id, user_id, condition_type, condition_value,
+                stop_at_slot_id, skip_phase, amount_field_name, dept_scope
+           FROM approval_conditions WHERE template_id = $2`,
+        [newId, src.id],
+      );
+
+      return t.rows[0];
+    });
+
+    void invalidateTemplatesCache();
+    void invalidateAdminReferenceCache('templates', 'routes');
+    emitAll('TEMPLATE_UPDATED', { templateId: (result as { id: string }).id });
+    res.status(201).json(result);
+  } catch (err) {
+    console.error('[admin/forms] copy failed:', err);
+    res.status(500).json({ error: 'フォームのコピーに失敗しました' });
+  }
+});
+
 // ── GET /admin/form-templates ── list all w/ active version summary ──────────
 router.get('/form-templates', async (_req: Request, res: Response): Promise<void> => {
   try {

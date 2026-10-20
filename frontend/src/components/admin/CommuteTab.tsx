@@ -17,6 +17,7 @@ import apiClient from '../../services/apiClient';
 import { useWorkLocations, type CommuteBand, type WorkLocation } from '../../hooks/useWorkLocations';
 import WorkLocationsPanel from './WorkLocationsPanel';
 import HolidayCalendar from './HolidayCalendar';
+import { numericInputMode, decimalInputMode } from '../../utils/numericInputMode';
 
 type HolidayKind = 'PUBLIC' | 'COMPANY' | 'WORKDAY';
 interface Holiday { holiday_date: string; label: string; kind: HolidayKind }
@@ -285,11 +286,11 @@ export default function CommuteTab({ showToast }: Props) {
                             {editRange?.minKm === row.min_km ? (
                               <td className="py-2 pr-4 whitespace-nowrap">
                                 <div className="flex items-center gap-1">
-                                  <input className="input w-16 text-right tabular-nums" inputMode="decimal" autoFocus
+                                  <input className="input w-16 text-right tabular-nums" inputMode={decimalInputMode()} autoFocus
                                     value={editRange.min}
                                     onChange={(e) => setEditRange({ ...editRange, min: e.target.value })} />
                                   <span className="text-[11px] text-warmgray-400">km以上</span>
-                                  <input className="input w-16 text-right tabular-nums" inputMode="decimal" placeholder="∞"
+                                  <input className="input w-16 text-right tabular-nums" inputMode={decimalInputMode()} placeholder="∞"
                                     value={editRange.max}
                                     onChange={(e) => setEditRange({ ...editRange, max: e.target.value })} />
                                   <span className="text-[11px] text-warmgray-400">km未満</span>
@@ -303,7 +304,7 @@ export default function CommuteTab({ showToast }: Props) {
                               {isEditing ? (
                                 <input
                                   className="input text-right tabular-nums w-28 inline-block"
-                                  inputMode="numeric" autoFocus value={amountDraft}
+                                  inputMode={numericInputMode()} autoFocus value={amountDraft}
                                   onChange={(e) => setAmountDraft(e.target.value)}
                                   onKeyDown={(e) => {
                                     if (e.key === 'Enter' && band) commit(loc, band);
@@ -359,10 +360,10 @@ export default function CommuteTab({ showToast }: Props) {
                         <tr className="bg-ringo-50/30 border-t border-surface-200/70">
                           <td className="py-2 pr-4 whitespace-nowrap">
                             <div className="flex items-center gap-1">
-                              <input className="input w-16 text-right tabular-nums" inputMode="decimal" autoFocus
+                              <input className="input w-16 text-right tabular-nums" inputMode={decimalInputMode()} autoFocus
                                 value={newBand.min} onChange={(e) => setNewBand({ ...newBand, min: e.target.value })} />
                               <span className="text-[11px] text-warmgray-400">km以上</span>
-                              <input className="input w-16 text-right tabular-nums" inputMode="decimal" placeholder="∞"
+                              <input className="input w-16 text-right tabular-nums" inputMode={decimalInputMode()} placeholder="∞"
                                 value={newBand.max} onChange={(e) => setNewBand({ ...newBand, max: e.target.value })} />
                               <span className="text-[11px] text-warmgray-400">km未満</span>
                             </div>

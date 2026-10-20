@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { useLang } from '../../context/LanguageContext';
+import { numericInputMode } from '../../utils/numericInputMode';
 
 interface CalendarPickerProps {
   value?: string;           // "YYYY-MM-DD"
@@ -159,7 +160,7 @@ export default function CalendarPicker({
 
         <input
           type="text"
-          inputMode="numeric"
+          inputMode={numericInputMode()}
           disabled={disabled}
           value={text}
           placeholder={t('date_placeholder')}

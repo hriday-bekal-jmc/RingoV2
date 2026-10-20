@@ -178,6 +178,17 @@ export default function KotAttendance({ applicationId }: { applicationId: string
                   )}
                 </div>
 
+                {/* 申請時メッセージ — the route the person typed in KOT, e.g.
+                    「社内→善通寺市→まんのう町→高知市ほてる」. Sits ABOVE the punches on
+                    purpose: it is the one line that answers "where were they" at a
+                    glance, so the approver reads it first and only opens 地図 when a
+                    specific punch needs checking. */}
+                {d.schedule?.message && (
+                  <p className="mt-1 text-[11px] text-warmgray-800 font-medium break-words">
+                    {d.schedule.message}
+                  </p>
+                )}
+
                 {/* 打刻 — time, kind, and the GPS the punch carried. */}
                 {d.records.length > 0 && (
                   <div className="mt-1 flex flex-col gap-0.5">
@@ -209,14 +220,6 @@ export default function KotAttendance({ applicationId }: { applicationId: string
                   </div>
                 )}
 
-                {/* 申請時メッセージ — the route the person typed in KOT, e.g.
-                    「社内→善通寺市→まんのう町→高知市ほてる」. Often the single most
-                    useful line on the card. */}
-                {d.schedule?.message && (
-                  <p className="mt-1 text-[11px] text-warmgray-700 break-words">
-                    {d.schedule.message}
-                  </p>
-                )}
                 {d.schedule?.adminComment && (
                   <p className="text-[10px] text-warmgray-500 break-words">
                     {ja ? '管理者コメント: ' : 'Admin: '}{d.schedule.adminComment}

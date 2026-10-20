@@ -15,6 +15,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
 import { useWorkLocations, type WorkLocation } from '../../hooks/useWorkLocations';
 import { ErrorPanel } from '../common/QueryState';
+import { numericInputMode } from '../../utils/numericInputMode';
 
 interface Props {
   showToast: (m: string, t?: 'success' | 'error' | 'info') => void;
@@ -141,7 +142,7 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose }: Pro
                   </td>
                   <td className="py-2 pr-3">
                     <input
-                      type="text" inputMode="numeric" className="input tabular-nums"
+                      type="text" inputMode={numericInputMode()} className="input tabular-nums"
                       value={draftNew.cap_yen}
                       onChange={(e) => setDraftNew({ ...draftNew, cap_yen: e.target.value })}
                       placeholder="上限額"
@@ -177,7 +178,7 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose }: Pro
                           onChange={(e) => setDraft({ ...draft, office_address: e.target.value })} />
                       </td>
                       <td className="py-2 pr-3">
-                        <input className="input tabular-nums" inputMode="numeric" value={draft.cap_yen}
+                        <input className="input tabular-nums" inputMode={numericInputMode()} value={draft.cap_yen}
                           onChange={(e) => setDraft({ ...draft, cap_yen: e.target.value })} />
                       </td>
                       <td className="py-2 pr-3 text-warmgray-400 tabular-nums">{l.user_count}</td>

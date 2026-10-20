@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import { QueryClient } from '@tanstack/react-query';
@@ -9,6 +9,7 @@ import { AuthProvider } from './context/AuthContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { SidebarProvider } from './context/SidebarContext';
 import { SSEProvider } from './providers/SSEProvider';
+import { persistKeyFor, shouldPersistKey } from './config/persistPolicy';
 import './index.css';
 
 /**
@@ -75,16 +76,22 @@ const queryClient = new QueryClient({
 // none of which exist (the real keys are 'accountingSettlements' /
 // 'myApplications' / ['admin','applications']), so nothing was actually excluded.
 // If you rename a query key, update it here too.
-const EXCLUDED_PERSIST_KEYS = new Set([
-  'accountingSettlements', // Accounting list (infinite)
-  'myApplications',        // History list (infinite)
-  'approvalHistory',       // Approval history (infinite)
-  'pendingApprovals',      // Approvals inbox (infinite)
-]);
+/* ── Per-identity persistence ─────────────────────────────────────────────────
+   The persisted cache used to live under ONE key for every account that ever
+   signed in on this browser. Rehydration is synchronous at module mount — before
+   AuthProvider exists — so signing in as B without an explicit logout painted A's
+   dashboard, counts and profile from A's snapshot. `queryClient.clear()` existed
+   in exactly one place (the logout button) and six different paths reach a new
+   identity, including a 401 redirect and the Google SSO return.
 
-export const localPersister = createSyncStoragePersister({
+   The key now carries the user id, so B cannot open A's blob at all. Security
+   comes from the KEY rather than from deletion — which is precisely what lets
+   logout stop deleting it, so the same user signing back in keeps instant paint. */
+type PreMe = { ok: boolean; body: { user?: { id?: string } | null } | null } | null;
+
+const persisterFor = (uid: string | null) => createSyncStoragePersister({
   storage: window.localStorage,
-  key: 'ringo_rq_cache',
+  key: persistKeyFor(uid),
 });
 
 // Prevent scroll wheel from changing number input values.
@@ -107,33 +114,65 @@ window.addEventListener('focus', () => {
 });
 
 // document.getElementById('root') の後ろの "!" は「絶対にnullではない」とTypeScriptに伝えるマークです
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
+/**
+ * Resolves WHO is signed in before any cache is rehydrated, then mounts
+ * persistence under that identity's key.
+ *
+ * index.html kicks off /api/auth/me before the bundle is even parsed
+ * (`window.__ME__`), so by the time React mounts this is normally already
+ * resolved — the gate costs ~0ms in practice but is what makes the per-identity
+ * key sound: without it the boot would read whichever blob happened to be last.
+ */
+function Root() {
+  const [uid, setUid] = useState<string | null | undefined>(undefined); // undefined = resolving
+
+  useEffect(() => {
+    /* One-time cleanup of the pre-fix shared blob. Every browser that used the app
+       before this change still holds it, full of whichever account signed in last —
+       nothing reads it any more, but leaving someone else's 申請 data sitting on
+       disk is the very thing this change is about. */
+    try { localStorage.removeItem('ringo_rq_cache'); } catch { /* private mode */ }
+
+    /* Normally index.html has already started this before the bundle parsed. If it
+       has NOT (an old cached index.html), ask directly rather than falling through
+       to the 'anon' key — every signed-in user would share that key and the shared
+       blob this change removes would be straight back. */
+    const pre = (window as unknown as { __ME__?: Promise<PreMe> }).__ME__
+      ?? fetch('/api/auth/me', { credentials: 'same-origin' })
+          .then((r) => r.json().then((body) => ({ ok: r.ok, body }))
+                               .catch(() => ({ ok: false, body: null })))
+          .catch(() => null);
+    /* Do NOT clear window.__ME__ here — AuthContext.fetchMe consumes it next and
+       a promise can be awaited any number of times. */
+    pre.then((r) => setUid(r?.ok ? (r.body?.user?.id ?? null) : null))
+       .catch(() => setUid(null));
+  }, []);
+
+  const persister = useMemo(
+    () => (uid === undefined ? null : persisterFor(uid)),
+    [uid],
+  );
+
+  // ponytail: render nothing, not a spinner — see the comment above, this frame
+  // is normally skipped entirely and a spinner would only flash.
+  if (!persister) return null;
+
+  return (
     <PersistQueryClientProvider
       client={queryClient}
       persistOptions={{
-        persister: localPersister,
+        persister,
         maxAge: 24 * 60 * 60 * 1000, // 24h
         // Cache-SHAPE version. Bump ONLY when persisted query data structure
         // changes in a way old-shape cache would break the new code. Do NOT tie
         // this to the build/deploy hash — that would drop the whole cache every
         // deploy and kill the instant-paint. Freshness comes from SWR revalidation
         // (refetchOnMount + staleTime) + SSE invalidation, not from busting.
-        buster: 'v3', // bumped: persisted-key exclusions changed, drop old snapshots once
+        buster: 'v4', // bumped: per-identity key + wider exclusions, drop old snapshots once
+        // Policy + its runnable check live in config/persistPolicy.ts
         dehydrateOptions: {
           shouldDehydrateQuery: (query) =>
-            query.state.status === 'success' &&
-            !EXCLUDED_PERSIST_KEYS.has(String(query.queryKey[0])) &&
-            // admin applications list is ['admin','applications',…] — also infinite,
-            // so it can't be matched by queryKey[0] alone.
-            !(query.queryKey[0] === 'admin' && query.queryKey[1] === 'applications') &&
-            // ['commute','context'] is the signed-in user's OWN 日当 / 支給上限額 /
-            // 距離別通勤手当. Personal pay data does not belong in a disk cache that
-            // outlives the session, and a stale snapshot of it would paint the wrong
-            // 通勤手当 before the refetch lands. Its sibling ['commute','calendar'] is
-            // org-wide holiday metadata and stays persisted — hence the two-level
-            // check rather than excluding 'commute' wholesale.
-            !(query.queryKey[0] === 'commute' && query.queryKey[1] === 'context'),
+            query.state.status === 'success' && shouldPersistKey(query.queryKey),
         },
       }}
     >
@@ -150,5 +189,11 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         </LanguageProvider>
       </BrowserRouter>
     </PersistQueryClientProvider>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')!).render(
+  <React.StrictMode>
+    <Root />
   </React.StrictMode>,
 );

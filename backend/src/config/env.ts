@@ -164,7 +164,8 @@ if (env.NODE_ENV === 'production') {
     process.exit(1);
   }
   if (!env.GOOGLE_WORKSPACE_DOMAIN) {
-    console.warn('[env] WARNING: GOOGLE_WORKSPACE_DOMAIN not set — OAuth allows ANY Google account');
+    console.error('[env] GOOGLE_WORKSPACE_DOMAIN must be set in production — without it OAuth login accepts ANY Google account');
+    process.exit(1);
   }
   if (env.GOOGLE_CLIENT_ID && !env.GOOGLE_CALLBACK_URL) {
     console.error('[env] GOOGLE_CALLBACK_URL must be set in production — refusing to fall back to the localhost dev callback');

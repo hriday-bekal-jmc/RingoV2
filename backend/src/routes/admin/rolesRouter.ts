@@ -25,6 +25,15 @@ const router = Router();
 // is_system roles (the 12 seeded in migration 076) can be relabeled but not
 // deleted — they're load-bearing (approval-chain escalation, allowance rates,
 // approver-role matching all reference the CODE, not the label).
+//
+// No requireSuperAdmin here deliberately: per capabilities.ts, "ROLE TIER IS
+// GONE" (migration 104) — role code grants no capability any more, all grants
+// live in user_capability_overrides (which IS requireSuperAdmin-gated, see
+// usersRouter.ts PUT /users/:id/capability-overrides). A delegated (can_admin)
+// user can rename/reorder/delete a role LABEL here but cannot grant themselves
+// or anyone else any capability through this surface. Do not "fix" this by
+// adding requireSuperAdmin — that would just lock ordinary admins out of
+// relabeling roles for no security gain.
 
 router.get('/roles', async (_req: Request, res: Response): Promise<void> => {
   try {

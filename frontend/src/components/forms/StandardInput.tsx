@@ -45,6 +45,7 @@ function rowVisibleChildren<T>(children: T[], row: Record<string, unknown>): T[]
   });
 }
 import { useLang } from '../../context/LanguageContext';
+import { numericInputMode } from '../../utils/numericInputMode';
 
 // File URLs are same-origin (vite proxy /api in dev, reverse proxy in prod)
 
@@ -284,7 +285,7 @@ export function MoneyInput({
       <input
         ref={inputRef}
         type="text"
-        inputMode="numeric"
+        inputMode={numericInputMode()}
         value={text}
         onChange={(e) => handle(e.target.value)}
         placeholder={placeholder}
@@ -1277,7 +1278,16 @@ function RouteEntryInput({
         <div className="flex w-full items-center gap-1.5 sm:w-auto">
           <div className="relative flex-1 min-w-0 sm:flex-none sm:w-24 md:w-28">
             <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-warmgray-400 pointer-events-none">¥</span>
-            <input type="number" min={0} step={1} value={l.fare || ''} onChange={(e) => updateLeg(gi, li, { fare: Number(e.target.value) || 0 })} className="input w-full pl-5 text-sm tabular-nums" />
+            {/* type="text", not type="number": `number` forces the Windows IME to 半角英数
+                and leaves it there for the next field (see utils/numericInputMode), and it
+                brings spinners plus scroll-wheel value changes. NFKC first so 全角 digits
+                typed with the IME on parse instead of being dropped — same rule as
+                MoneyInput and the date/time parsers. */}
+            <input type="text" inputMode={numericInputMode()} value={l.fare || ''}
+              onChange={(e) => updateLeg(gi, li, {
+                fare: Number(e.target.value.normalize('NFKC').replace(/[^0-9]/g, '')) || 0,
+              })}
+              className="input w-full pl-5 text-sm tabular-nums" />
           </div>
           {totalLegs > 1 && (
             <button type="button" onClick={() => removeLeg(gi, li)} className="shrink-0 text-warmgray-300 hover:text-red-400 transition-colors">

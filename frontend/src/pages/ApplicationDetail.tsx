@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { flushSync } from 'react-dom';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { useBackDestination } from '../hooks/useBackDestination';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
@@ -32,6 +33,7 @@ import { visibleRoundHeaders, roundOf, ordinalOf, rewindTargetOrder } from '../u
 import { settlementDiff, diffCounts } from '../utils/settlementDiff';
 import UserAvatar from '../components/common/UserAvatar';
 import { badgeClass, statusLabelKey } from '../utils/statusStyles';
+import { numericInputMode } from '../utils/numericInputMode';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -601,12 +603,21 @@ export default function ApplicationDetail() {
      React Router marks that first entry with key 'default', so fall back to the
      dashboard instead of silently doing nothing. */
   const location = useLocation();
+  /* Captured ONCE, at mount. `location.key` is 'default' only on a document's first
+     entry, which is how we know there is nothing to go back to — but a later
+     `navigate(..., { replace: true })` on this same page (the ?print=1 cleanup below)
+     swaps in a fresh key and erases that fact. Reading it live then flipped 戻る to
+     navigate(-1) with no history behind it: a button that visibly does nothing. */
+  const hadHistoryRef = useRef(location.key !== 'default');
   const goBack = () => {
-    if (location.key !== 'default') navigate(-1);
+    if (hadHistoryRef.current) navigate(-1);
     else navigate('/dashboard');
   };
   const queryClient = useQueryClient();
   const { t, lang } = useLang();
+  /* The button says WHERE it goes. Opened from 新しいタブで開く there is no history, so
+     it names the dashboard fallback rather than promising a return that cannot happen. */
+  const back = useBackDestination(hadHistoryRef.current ? location.key : 'default', lang === 'en');
   const dateLocale = lang === 'en' ? 'en-US' : 'ja-JP';
 
   const { data: app, isLoading } = useQuery<ApplicationDetail>({
@@ -918,7 +929,7 @@ export default function ApplicationDetail() {
             className="mb-4 text-xs font-semibold text-warmgray-500 hover:text-ringo-600 transition-colors"
           >
             {/* `detail_back` was never defined in i18n, so this rendered the raw key. */}
-            ← {lang === 'en' ? 'Back' : '戻る'}
+            ← {back.label}
           </button>
 
           <div className="card space-y-4 text-center py-12">
@@ -963,7 +974,7 @@ export default function ApplicationDetail() {
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
             </svg>
-            {lang === 'en' ? 'Back' : '戻る'}
+            {back.label}
           </button>
           <DraftEditor app={app} onSuccess={() => {
             queryClient.invalidateQueries({ queryKey: ['application', id] });
@@ -1263,7 +1274,7 @@ export default function ApplicationDetail() {
           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
           </svg>
-          {lang === 'en' ? 'Back' : '戻る'}
+          {back.label}
         </button>
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fade-up">
 
@@ -1361,7 +1372,7 @@ export default function ApplicationDetail() {
         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
         </svg>
-        {lang === 'en' ? 'Back' : '戻る'}
+        {back.label}
       </button>
       {/* Print-only masthead. On screen the sidebar, the page header and the URL all say
           what this is; on paper none of them exist, so a printed page has to identify
@@ -1695,7 +1706,7 @@ export default function ApplicationDetail() {
                         </button>
                       </div>
                       <input
-                        inputMode="numeric"
+                        inputMode={numericInputMode()}
                         value={adjustAmount}
                         onChange={(e) => setAdjustAmount(e.target.value.replace(/[^\d.]/g, ''))}
                         className="input w-full text-sm text-right tabular-nums"

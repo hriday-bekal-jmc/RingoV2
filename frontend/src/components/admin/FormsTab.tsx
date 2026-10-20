@@ -252,6 +252,24 @@ export default function FormsTab({ showToast }: { showToast: (m: string, t?: 'su
     staleTime: 30_000,
   });
 
+  /* 「コピー」. The copy is created INACTIVE, so the editor is opened straight away —
+     otherwise the admin is left looking at a greyed 「〜のコピー」 card with an
+     auto-generated code and no hint that renaming it is the next step. */
+  const copyTemplate = useMutation({
+    mutationFn: async (id: string) =>
+      (await apiClient.post(`/admin/form-templates/${id}/copy`)).data as { id: string },
+    onSuccess: (created) => {
+      queryClient.invalidateQueries({ queryKey: ['form-templates'] });
+      queryClient.invalidateQueries({ queryKey: ['templates', 'active'] });
+      showToast(lang === 'en'
+        ? 'Copy created — rename it and set a number prefix, then activate'
+        : 'コピーを作成しました。名称と申請番号プレフィックスを設定してから有効化してください');
+      setBetaEditingId(created.id);
+    },
+    onError: (e: any) => showToast(
+      `${lang === 'en' ? 'Copy failed' : 'コピー失敗'}: ${e.response?.data?.error ?? e.message}`, 'error'),
+  });
+
   const toggleActive = useMutation({
     mutationFn: async ({ id, is_active }: { id: string; is_active: boolean }) =>
       is_active
@@ -301,6 +319,24 @@ export default function FormsTab({ showToast }: { showToast: (m: string, t?: 'su
                   <p className="text-sm font-bold text-warmgray-800 truncate">{t.title_ja}</p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0 flex-wrap justify-end">
+                  {/* Icon only — it sits among badges, and a worded button here would
+                      outweigh 編集, which is the primary action on this card. */}
+                  <button
+                    onClick={() => copyTemplate.mutate(t.id)}
+                    disabled={copyTemplate.isPending}
+                    aria-label={lang === 'en' ? 'Duplicate this form' : 'このフォームをコピー'}
+                    title={lang === 'en'
+                      ? 'Duplicate — creates an inactive copy of the current version'
+                      : 'コピーを作成（現在のバージョンを複製・無効状態で作成）'}
+                    className="shrink-0 p-1 rounded-lg text-warmgray-400 hover:text-ringo-600
+                               hover:bg-ringo-50 disabled:opacity-40 transition-colors"
+                  >
+                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24"
+                      stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round"
+                        d="M8 7V5a2 2 0 012-2h7a2 2 0 012 2v9a2 2 0 01-2 2h-2M5 8h9a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2v-9a2 2 0 012-2z" />
+                    </svg>
+                  </button>
                   {!t.is_active && (
                     <span className="badge-draft text-[10px]">{lang === 'en' ? 'Inactive' : '無効'}</span>
                   )}

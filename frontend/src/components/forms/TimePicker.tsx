@@ -17,6 +17,7 @@
 
 import { useState, useRef, useEffect, useMemo } from 'react';
 import { useLang } from '../../context/LanguageContext';
+import { numericInputMode } from '../../utils/numericInputMode';
 
 interface TimePickerProps {
   value?: string;      // "HH:mm"
@@ -310,7 +311,7 @@ export default function TimePicker({
 
         <input
           type="text"
-          inputMode="numeric"
+          inputMode={numericInputMode()}
           disabled={disabled}
           value={text}
           placeholder={lang === 'en' ? 'HH:mm' : '時刻を選択'}

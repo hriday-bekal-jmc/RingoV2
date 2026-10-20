@@ -34,6 +34,10 @@ const moneyDigits = (raw: string) => raw.normalize('NFKC').replace(/[^0-9]/g, ''
 const dateMatch = (s: string) =>
   s.normalize('NFKC').trim().replace(/[.\-\s]+/g, '/').match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
 
+/* Transport leg 運賃 — StandardInput.tsx, the fare input's onChange. Was type="number",
+   which forced the Windows IME to 半角英数 and left it there for the next field. */
+const fareValue = (raw: string) => Number(raw.normalize('NFKC').replace(/[^0-9]/g, '')) || 0;
+
 /* TimePicker — `parseTypedTime()`, the HH:mm branch. */
 const timeMatch = (s: string) =>
   s.normalize('NFKC').trim().match(/^(\d{1,2})[:：](\d{1,2})$/);
@@ -75,6 +79,14 @@ function main(): void {
   assert.equal(t![2], '30');
   assert.ok(timeMatch('9:30'), 'half-width must still parse');
   assert.equal(timeMatch('25:00')![1], '25', "the range check is the parser's job, not the regex's");
+
+  /* ── transport leg fare ──────────────────────────────────────────────────── */
+  /* Number('１２３') is NaN on its own — full-width digits need NFKC before Number(). */
+  assert.equal(fareValue('１２３０'), 1230, 'a fare typed with the IME on must parse');
+  assert.equal(fareValue('1230'), 1230);
+  assert.equal(fareValue('1,230円'), 1230, 'pasted from a receipt');
+  assert.equal(fareValue(''), 0, 'an empty fare is 0, not NaN');
+  assert.equal(fareValue('あいう'), 0, 'kana alone is 0, never NaN into the total');
 
   console.log('halfWidth: all checks passed');
 }

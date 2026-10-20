@@ -1,6 +1,4 @@
 import { useState, FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
 import apiClient from '../services/apiClient';
 
 // ── Floating orb for background animation ───────────────────────────────────
@@ -34,8 +32,6 @@ function Orb({
 }
 
 export default function Login() {
-  const { setUser } = useAuth();
-  const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -46,12 +42,17 @@ export default function Login() {
     setError('');
     setLoading(true);
     try {
-      const res = await apiClient.post('/auth/login', { email, password });
-      setUser(res.data.user);
-      navigate('/dashboard', { replace: true });
+      await apiClient.post('/auth/login', { email, password });
+      /* A FULL page load, not navigate(): /login is reachable while another
+         account is still signed in (bookmark, back button, or a 401 redirect
+         mid-session), and an SPA transition would carry that account's React
+         Query cache and its open EventSource straight into this session. A
+         reload drops both and re-runs the identity gate in main.tsx, which is
+         what binds the persisted cache to the right user. */
+      window.location.href = '/dashboard';
+      return; // keep the spinner up until the document is replaced
     } catch (err: any) {
       setError(err.message || 'ログインに失敗しました');
-    } finally {
       setLoading(false);
     }
   };

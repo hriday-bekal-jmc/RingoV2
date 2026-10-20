@@ -20,7 +20,7 @@
 
 import { Router, Request, Response } from 'express';
 import { randomUUID } from 'node:crypto';
-import { requireAuth } from '../middlewares/authMiddleware';
+import { requireAuth, requireAdmin } from '../middlewares/authMiddleware';
 import { subscribe, publish, BusEvent } from '../services/sseEventBus';
 import { replayEventsForUser, insertOutboxEvent } from '../services/eventOutbox';
 import { withTransaction } from '../config/db';
@@ -217,7 +217,7 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
 });
 
 // Diagnostic endpoint (admin/ops use only — wire later if needed)
-router.get('/_stats', requireAuth, (_req, res) => {
+router.get('/_stats', requireAuth, requireAdmin, (_req, res) => {
   res.json({
     activeConnections,
     uniqueUsers: clients.size,

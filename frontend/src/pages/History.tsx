@@ -9,6 +9,7 @@ import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
 import TopScrollbar from '../components/common/TopScrollbar';
 import ConfirmDialog from '../components/common/ConfirmDialog';
+import Toast, { useToast } from '../components/common/Toast';
 import CancelApplicationDialog, { canCancel } from '../components/applications/CancelApplicationDialog';
 import { useLang } from '../context/LanguageContext';
 import { templateLabel } from '../config/templateLabels';
@@ -133,18 +134,6 @@ function RowActionsMenu({ items }: { items: RowMenuItem[] }) {
   );
 }
 
-function Toast({ message, type }: { message: string; type: 'success' | 'error' }) {
-  // Portal to <body> so position:fixed pins to the viewport, not a .glass card
-  // ancestor whose backdrop-filter would otherwise trap it (see common/Toast).
-  return createPortal(
-    <div className={`fixed top-6 right-6 z-toast animate-scale-in flex items-center gap-3 px-5 py-3.5 rounded-2xl shadow-lg text-sm font-semibold
-      ${type === 'success' ? 'bg-emerald-500 text-white' : 'bg-ringo-500 text-white'}`}>
-      <span className="text-base">{type === 'success' ? '✓' : '✕'}</span>
-      {message}
-    </div>,
-    document.body,
-  );
-}
 
 
 // Status pills (order matches the spec):
@@ -180,7 +169,7 @@ export default function History() {
   useEffect(() => {
     setStatusFilter(normalizeFilter(searchParams.get('filter') ?? 'ALL'));
   }, [searchParams]);
-  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
+  const { toast, show, dismiss } = useToast();
   const [confirmDelete, setConfirmDelete] = useState<Application | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<Application | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState<Application | null>(null);
@@ -234,10 +223,11 @@ export default function History() {
     setTemplateCode('ALL'); setKeyword(''); setKeywordInput(''); setCompletion('ALL');
   };
 
-  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
-    setToast({ message, type });
-    setTimeout(() => setToast(null), 3000);
-  };
+  /* Routed through the shared hook so severity decides the lifetime. This used to
+     hand-roll `setTimeout(…, 3000)`, which put errors on a timer and rendered the
+     toast with no dismiss control at all — an error here could not be re-read and
+     could not be closed. */
+  const showToast = show;
 
   useEffect(() => {
     if (searchParams.get('submitted') === '1') showToast(t('toast_submitted'));
@@ -364,7 +354,7 @@ export default function History() {
 
   return (
     <Layout title={t('title_history')}>
-      {toast && <Toast message={toast.message} type={toast.type} />}
+      {toast && <Toast {...toast} onDismiss={dismiss} />}
 
       {/* Confirm dialogs — language-aware quotes (「」 in JP, "..." in EN) */}
       {(() => {

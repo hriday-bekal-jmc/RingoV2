@@ -80,14 +80,18 @@ export default function DuplicateList({ hits }: { hits: DuplicateHit[] }) {
                 </span>
               )}
               {/* Opens in a new tab on purpose: from the submit dialog, navigating away
-                  would throw away a form the applicant has just filled in. */}
+                  would throw away a form the applicant has just filled in.
+                  The label SAYS so, with the conventional ↗ — 「開く」 gave no warning, so
+                  a new tab appeared unannounced and its 戻る could only reach the
+                  dashboard (a fresh tab has no history), which read as being thrown out
+                  of the page they were on. */}
               <Link
                 to={`/applications/${h.id}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="ml-auto text-[11px] font-semibold text-ringo-600 hover:text-ringo-700 underline shrink-0"
+                className="ml-auto text-[11px] font-semibold text-ringo-600 hover:text-ringo-700 underline shrink-0 whitespace-nowrap"
               >
-                {en ? 'Open' : '開く'}
+                {en ? 'Open in new tab ↗' : '新しいタブで開く ↗'}
               </Link>
             </div>
           </li>
