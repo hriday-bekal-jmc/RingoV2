@@ -14,7 +14,8 @@
  */
 import { useMemo } from 'react';
 import { useLang } from '../../context/LanguageContext';
-import { countsAsDay, toCalendar, WORKING_DAYS } from '../../utils/workingDays';
+import { countDays, toCalendar, WORKING_DAYS } from '../../utils/workingDays';
+import { payPeriodRange, payPeriodSpanLabel } from '../../utils/payPeriod';
 
 interface Holiday { holiday_date: string; label: string; kind: 'PUBLIC' | 'COMPANY' | 'WORKDAY' }
 
@@ -68,9 +69,20 @@ export default function HolidayCalendar({ holidays, onPick, selected, year, mont
     workdays: holidays.filter((h) => h.kind === 'WORKDAY').map((h) => h.holiday_date),
   }), [holidays]);
 
-  const workingDays = cells.filter(
-    (d) => d !== null && countsAsDay(ymd(year, month, d), calendar, WORKING_DAYS),
-  ).length;
+  /* ── THE NUMBER IS THE 月度's, NOT THE CALENDAR MONTH'S ──────────────────────
+     所定労働日数 is counted over 前月21日〜当月20日, which is what payPeriodRange gives
+     and what computeContext actually divides 支給額 by. This used to count the 1st to
+     the last of the displayed month and print it under a 「YYYY年M月」 heading, which
+     disagreed with payroll by up to four days (2026年12月度: 19 vs 23). Nothing was
+     ever PAID from this widget — but an admin checking "did I register the holidays
+     right?" was reading a number the payment never used, which is the one job this
+     panel has. The span is printed beside it so there is nothing left to infer. */
+  const period = payPeriodRange(ymd(year, month, 1))!;
+  const workingDays = countDays(period.start, period.end, calendar, WORKING_DAYS);
+  /* Days 21+ belong to the NEXT 月度, so they are outside the number above even though
+     the grid still shows them — dimmed, rather than hidden, because they are still
+     dates the admin needs to click to register a holiday. */
+  const inPeriod = (d: number) => d <= 20;
 
   const onToday = year === today.getFullYear() && month === today.getMonth();
 
@@ -90,7 +102,10 @@ export default function HolidayCalendar({ holidays, onPick, selected, year, mont
           className="w-7 h-7 rounded-lg text-warmgray-400 hover:text-ringo-600 hover:bg-white/80 transition-colors">‹</button>
         <div className="text-center">
           <p className="text-sm font-bold text-warmgray-800">{year}年{month + 1}月</p>
-          <p className="text-[10px] text-warmgray-400">所定労働日 {workingDays}日</p>
+          <p className="text-[10px] text-warmgray-400">
+            {month + 1}月度 所定労働日 <span className="font-bold text-warmgray-600">{workingDays}</span>日
+            <span className="ml-1 tabular-nums">（{payPeriodSpanLabel(period)}）</span>
+          </p>
         </div>
         <button type="button" onClick={() => step(1)}
           className="w-7 h-7 rounded-lg text-warmgray-400 hover:text-ringo-600 hover:bg-white/80 transition-colors">›</button>
@@ -131,7 +146,8 @@ export default function HolidayCalendar({ holidays, onPick, selected, year, mont
                     ? 'bg-sky-50 text-sky-600 font-semibold ring-1 ring-sky-200/70 hover:bg-sky-100'
                     : 'text-warmgray-600 hover:bg-surface-100'
               } ${key === todayYmd ? 'ring-2 ring-warmgray-700 ring-offset-1' : ''}
-                ${key === selected ? 'outline outline-2 outline-ringo-500 outline-offset-1' : ''}`}
+                ${key === selected ? 'outline outline-2 outline-ringo-500 outline-offset-1' : ''}
+                ${inPeriod(d) ? '' : 'opacity-40'}`}
             >
               {d}
             </button>
@@ -151,6 +167,10 @@ export default function HolidayCalendar({ holidays, onPick, selected, year, mont
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="w-2.5 h-2.5 rounded bg-emerald-100 ring-1 ring-emerald-300" />土日出勤
+        </span>
+        {/* Says what the dimming means, so a faded 21日 does not read as "disabled". */}
+        <span className="inline-flex items-center gap-1 opacity-40">
+          <span className="w-2.5 h-2.5 rounded bg-warmgray-200 ring-1 ring-warmgray-300" />翌月度
         </span>
       </div>
       <div className="mt-2 pt-2 border-t border-surface-200/60 flex items-center justify-between gap-2">

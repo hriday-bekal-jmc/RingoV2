@@ -21,6 +21,13 @@ import { numericInputMode, decimalInputMode } from '../../utils/numericInputMode
 
 type HolidayKind = 'PUBLIC' | 'COMPANY' | 'WORKDAY';
 interface Holiday { holiday_date: string; label: string; kind: HolidayKind }
+/** Mirrors services/holidaySync.ts — the last 国民の祝日 sync run. */
+interface HolidaySyncStatus {
+  ran_at: string; ok: boolean; years: number[];
+  added: number; updated: number; removed: number;
+  /** 'YYYY: reason' for any year the feed was refused — a year not yet published, usually. */
+  skipped: string[];
+}
 
 const KIND_LABEL: Record<HolidayKind, string> = {
   PUBLIC: '祝日', COMPANY: '会社休日', WORKDAY: '土日出勤',
@@ -96,6 +103,28 @@ export default function CommuteTab({ showToast }: Props) {
       })).data,
     onSuccess: () => { invalidateHolidays(); setNewLabel(''); showToast('登録しました'); },
     onError: () => showToast('登録に失敗しました', 'error'),
+  });
+
+  /* 国民の祝日 auto-sync. The cron does this monthly; the button is here so an admin can
+     SEE that it works and force a run — an invisible scheduled job that quietly stopped
+     would surface first as a wrong 所定労働日数 in someone's 支給額. */
+  const { data: syncStatus } = useQuery<{ status: HolidaySyncStatus | null }>({
+    queryKey: ['admin', 'holiday-sync'],
+    queryFn:  async () => (await apiClient.get('/admin/holidays/sync')).data,
+    staleTime: 5 * 60 * 1000,
+  });
+  const syncHolidays = useMutation({
+    mutationFn: async () => (await apiClient.post('/admin/holidays/sync')).data as { status: HolidaySyncStatus },
+    onSuccess: ({ status }) => {
+      invalidateHolidays();
+      queryClient.invalidateQueries({ queryKey: ['admin', 'holiday-sync'] });
+      const changed = status.added + status.updated + status.removed;
+      showToast(changed === 0
+        ? '祝日は最新です'
+        : `祝日を同期しました（追加 ${status.added} / 更新 ${status.updated} / 削除 ${status.removed}）`);
+    },
+    onError: (e: any) => showToast(
+      `同期に失敗しました: ${e.response?.data?.error ?? e.message}`, 'error'),
   });
 
   const removeHoliday = useMutation({
@@ -400,12 +429,39 @@ export default function CommuteTab({ showToast }: Props) {
 
       {/* ── 3. 会社休日カレンダー ──────────────────────────────────────────── */}
       <section className="card">
-        <header className="mb-3">
-          <h2 className="text-lg font-bold text-warmgray-800">会社休日カレンダー</h2>
-          <p className="text-xs text-warmgray-400 mt-0.5">
-            変更月度の所定労働日数・変更前の日数の自動計算に使用します。これらは支給額の
-            除数になるため、祝日の登録漏れはそのまま支給額のずれになります。
-          </p>
+        <header className="mb-3 flex items-start justify-between gap-3 flex-wrap">
+          <div className="min-w-0">
+            <h2 className="text-lg font-bold text-warmgray-800">会社休日カレンダー</h2>
+            <p className="text-xs text-warmgray-400 mt-0.5">
+              変更月度の所定労働日数・変更前の日数の自動計算に使用します。これらは支給額の
+              除数になるため、祝日の登録漏れはそのまま支給額のずれになります。
+            </p>
+            <p className="text-[11px] text-warmgray-400 mt-1">
+              国民の祝日は毎月自動で同期されます（会社休日は対象外）。
+              {syncStatus?.status && (
+                <span className="ml-1 tabular-nums">
+                  最終同期: {new Date(syncStatus.status.ran_at).toLocaleString('ja-JP')}
+                  {syncStatus.status.skipped.length > 0 && (
+                    <span className="text-amber-600 font-semibold ml-1">
+                      （一部スキップ）
+                    </span>
+                  )}
+                </span>
+              )}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => syncHolidays.mutate()}
+            disabled={syncHolidays.isPending}
+            title="国民の祝日を今すぐ取得します。会社休日には影響しません。"
+            className="shrink-0 text-xs px-3 py-1.5 rounded-lg font-semibold border
+                       bg-white/60 text-warmgray-600 border-warmgray-300/70
+                       hover:bg-warmgray-100 hover:text-warmgray-800
+                       disabled:opacity-50 transition-colors"
+          >
+            {syncHolidays.isPending ? '同期中…' : '祝日を同期'}
+          </button>
         </header>
 
         {/* Calendar first — clicking a day selects it, and the panel below acts on

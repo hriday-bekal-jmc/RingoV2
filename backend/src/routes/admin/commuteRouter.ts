@@ -14,6 +14,7 @@ import {
   upsertBandSchema,         type UpsertBandBody,
   createHolidaySchema,      type CreateHolidayBody,
 } from '../../schemas/adminSchemas';
+import { runHolidaySync, getHolidaySyncStatus } from '../../services/holidaySync';
 import type pg from 'pg';
 
 const router = Router();
@@ -293,6 +294,40 @@ router.delete('/bands/:bandId', async (req: Request, res: Response): Promise<voi
 // Feeds services/workingDays.ts, which resolves 所定労働日数 and 変更前の日数 — both
 // DIVISORS in 通勤変更届's 支給額. A wrong date here is a wrong payment, which is why
 // migrations 106/107 refused to count weekdays and guess.
+
+/**
+ * GET /holidays/sync — when the 国民の祝日 sync last ran, and what it did.
+ *
+ * Exists so the admin can SEE that the cron is working. An invisible scheduled job that
+ * silently stopped would show up first as a wrong 所定労働日数 in someone's 支給額.
+ */
+router.get('/holidays/sync', async (_req: Request, res: Response): Promise<void> => {
+  res.json({ status: await getHolidaySyncStatus() });
+});
+
+/**
+ * POST /holidays/sync — run it now.
+ *
+ * Same code path as the cron, so the button proves the scheduled run too. Admin-only
+ * (this router is already behind requireAdmin) and under the mutation limiter; the body
+ * is ignored entirely, so there is no input to validate — the years are computed.
+ */
+router.post('/holidays/sync', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const status = await runHolidaySync();
+    if (!status.ok) {
+      res.status(502).json({
+        error: '祝日の同期に失敗しました。ネットワークまたは配信元をご確認ください。',
+        status,
+      });
+      return;
+    }
+    res.json({ status });
+  } catch (err) {
+    console.error('[admin] holiday sync failed:', err);
+    res.status(500).json({ error: '祝日の同期に失敗しました' });
+  }
+});
 
 router.get('/holidays', async (req: Request, res: Response): Promise<void> => {
   /* Optional window so the admin page can show one year at a time; unbounded by

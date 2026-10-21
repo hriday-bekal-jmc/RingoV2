@@ -116,6 +116,14 @@ const schema = z.object({
   CANCEL_PURGE_CRON:       z.string().default('30 3 * * *'),                  // 03:30, after archive
   CANCEL_PURGE_AFTER_DAYS: z.coerce.number().int().positive().default(30),
 
+  // 国民の祝日 auto-sync from holidays-jp (https://holidays-jp.github.io/). Keeps
+  // company_holidays' kind='PUBLIC' rows current so nobody re-types the calendar every
+  // year. ON by default, unlike the purge jobs: this one only ever touches PUBLIC rows,
+  // is bounded by sanity checks, and the failure mode of NOT running is a wrong 所定労働日数.
+  HOLIDAY_SYNC_ENABLED:     z.string().default('true'),      // 'false' to disable
+  HOLIDAY_SYNC_CRON:        z.string().default('0 4 1 * *'), // 04:00 on the 1st, monthly
+  HOLIDAY_SYNC_YEARS_AHEAD: z.coerce.number().int().min(0).max(5).default(2),
+
   // ── Misc ──
   SUPER_ADMIN_EMAIL: z.string().email().optional(),
   SUPER_ADMIN_EMAILS: z.string().optional(),

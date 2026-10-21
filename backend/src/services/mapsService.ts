@@ -25,6 +25,7 @@
 import crypto from 'crypto';
 import { env } from '../config/env';
 import { getJsonCache, setJsonCache } from './cache';
+import { shortestDistanceMeters } from './routeDistance';
 
 /** How Google is asked to travel. The spec's 徒歩・自転車・車. */
 export type TravelMode = 'WALK' | 'BICYCLE' | 'DRIVE';
@@ -48,11 +49,16 @@ function cacheKey(origin: string, destination: string, mode: TravelMode): string
     .update(`${origin}\u0000${destination}\u0000${mode}`)
     .digest('hex')
     .slice(0, 32);
-  return `commute:dist:v1:${h}`;
+  /* v2: the answer changed meaning. v1 entries hold the FASTEST route's distance;
+     this now stores the SHORTEST. Reusing the key would have served the old number
+     for up to 7 days after deploy, which is exactly the kind of stale-value bug the
+     version suffix exists to prevent. */
+  return `commute:dist:v2:${h}`;
 }
 
 const CACHE_TTL_SEC = 7 * 24 * 60 * 60;   // 7 days — the Drive thumbnail precedent
 const TIMEOUT_MS    = 8000;
+
 
 /** Normalised so trivial differences do not each cost a separate paid call. */
 function normaliseAddress(a: string): string {
@@ -64,11 +70,29 @@ function normaliseAddress(a: string): string {
  * because that one is on Google's deprecation track and new keys are provisioned
  * for Routes.
  *
- * `routeModifiers`/`routingPreference` are deliberately omitted: the spec asks for
- * the SHORTEST route, and the default optimisation plus `ROUTES_PREFER_SHORTER`
- * on DRIVE is the closest the API offers without turning this into a tuning
- * exercise. The field mask asks for the distance only — Routes bills by the
- * fields returned.
+ * ── SHORTEST, NOT FASTEST ────────────────────────────────────────────────────
+ * 通勤手当 is paid against the DISTANCE travelled, so this must return the shortest
+ * route — not the one Google would recommend driving.
+ *
+ * Routes v2 has no "optimise for distance" flag. `routingPreference` only chooses how
+ * traffic is modelled (TRAFFIC_UNAWARE/AWARE/AWARE_OPTIMAL); every one of them still
+ * returns a TIME-optimal route. So the only way to ask the question is
+ * `computeAlternativeRoutes` plus picking the minimum distance ourselves.
+ *
+ * This matters more than it sounds. Measured against the live API:
+ *   高知 → 松山   fastest 154.78 km / 133 min   shortest 115.83 km / 159 min
+ * — a 38.95 km gap, ~25%, because the fast route takes the expressway the long way
+ * round. Paid monthly against a per-km rate, that is a materially wrong 通勤手当.
+ * Often the two coincide (大阪→名古屋, 高松→松山 differ by 0 km); the point is that
+ * nothing guarantees it, and the failure is silent and always in the same direction.
+ *
+ * `computeAlternativeRoutes` is ignored when intermediate waypoints are set — there
+ * are none here. It is still ONE billable request however many routes come back, and
+ * the field mask stays `routes.distanceMeters`, since Routes bills by fields returned.
+ *
+ * NOT done: `routeModifiers.avoidTolls`. A shortest route may still use a toll road,
+ * and whether 通勤手当 should assume toll avoidance is a policy question, not a
+ * routing one — ask before adding it.
  */
 async function fetchDistanceMeters(
   origin: string, destination: string, mode: TravelMode,
@@ -88,6 +112,11 @@ async function fetchDistanceMeters(
         origin:      { address: origin },
         destination: { address: destination },
         travelMode:  mode,
+        /* Ask for more than one route so there is something to choose the shortest
+           FROM — a single-route response is always the time-optimal one. Supported
+           for DRIVE; WALK/BICYCLE may return one anyway, which costs nothing since
+           the minimum of one route is that route. */
+        computeAlternativeRoutes: true,
         ...(mode === 'DRIVE' ? { routingPreference: 'TRAFFIC_UNAWARE' } : {}),
       }),
     });
@@ -98,7 +127,10 @@ async function fetchDistanceMeters(
     }
 
     const body = await res.json() as { routes?: { distanceMeters?: number }[] };
-    const metres = body.routes?.[0]?.distanceMeters;
+    /* The MINIMUM, not routes[0]. Google orders alternatives by its own preference,
+       which is time — routes[0] is the one it would tell you to drive, not the one
+       通勤手当 is paid against. */
+    const metres = shortestDistanceMeters(body.routes);
     /* No route is a real answer (an unreachable or unparseable address), not a
        transport failure — say so distinctly so the route can translate it into
        something an applicant can act on. */
