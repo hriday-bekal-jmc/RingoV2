@@ -235,12 +235,21 @@ worker.on('completed', (job) => {
 worker.on('failed', async (job, err) => {
   if (!job) return;
   console.error(`[csv-worker] job ${job.id} failed:`, err.message);
-  // Mark ready=false so API can return error to user
-  await setCsvExportMeta(job.id!, {
-    status:     'failed',
-    error:      err.message,
-    finishedAt: Date.now(),
-  });
+  // Mark ready=false so API can return error to user.
+  /* Caught, because this is an EventEmitter listener: if it rejects, nothing awaits
+     the promise, so it becomes an unhandled rejection and Node exits the whole worker.
+     A job most plausibly fails BECAUSE Redis just went away — exactly when this write
+     rejects (the shared client fails fast; see config/redis.ts). Losing the 'failed'
+     marker is fine: the meta key has a TTL and the job is already gone. */
+  try {
+    await setCsvExportMeta(job.id!, {
+      status:     'failed',
+      error:      err.message,
+      finishedAt: Date.now(),
+    });
+  } catch (metaErr) {
+    console.error(`[csv-worker] could not record failure for job ${job.id}:`, (metaErr as Error).message);
+  }
 });
 
 worker.on('error', (err) => {

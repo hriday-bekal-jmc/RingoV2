@@ -192,7 +192,10 @@ void start();
 const shutdown = async (signal: string): Promise<void> => {
   console.log(`[ringo] ${signal} received, shutting down`);
   await pool.end();
-  await redis.quit();
+  /* Caught: with the shared client failing fast (config/redis.ts), QUIT rejects when
+     Redis is already down. shutdown() is called as `void shutdown(...)`, so an uncaught
+     rejection here would turn a clean exit into an unhandled-rejection crash. */
+  await redis.quit().catch(() => {});
   process.exit(0);
 };
 

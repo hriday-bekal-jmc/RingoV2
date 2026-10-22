@@ -28,10 +28,49 @@ const baseOptions = {
   retryStrategy: redisOptional ? () => null : (times: number) => Math.min(times * 100, 3000),
 };
 
-export const redis = new Redis(baseOptions);
+/* ── THE SHARED CLIENT FAILS FAST ────────────────────────────────────────────
+   Every logged-in request starts with `await redis.get('user_state:…')`, and every
+   caller wraps Redis in try/catch so a miss falls through to Postgres. That fallback
+   only works if a command REJECTS when Redis is down.
+
+   `maxRetriesPerRequest: null` (still on baseOptions, which BullMQ genuinely needs)
+   makes a command wait in the offline queue forever instead. Measured against a dead
+   Redis: still waiting after 6 s, with no upper bound — so a Redis outage froze the
+   ENTIRE site rather than just losing the cache, while /health (which only reads
+   `redis.status`) went on reporting "ok".
+
+   `enableOfflineQueue: false` is what makes it FAST, not just finite. While
+   disconnected, a command rejects immediately instead of queueing. The obvious-looking
+   fix, `maxRetriesPerRequest: 1` alone, was measured and is not enough: a command then
+   waits for one reconnect attempt to fail, and retryStrategy backs that off to 3 s — so
+   with Redis down every request still took 1–5 s (one wait per Redis call). With the
+   queue off, the same requests run at Postgres speed. Cost: a command issued in the
+   first moments of boot, before the first connect, also rejects — a cache miss, which
+   every caller already handles.
+
+   `maxRetriesPerRequest: 1` stays for the other case: commands already IN FLIGHT when
+   the connection drops are rejected after one retry rather than held forever.
+
+   `commandTimeout` covers the case neither can see: a connection that is
+   still "open" but no longer answering (a half-dead TCP link after a network blip),
+   where nothing triggers a reconnect. 1 s is far above any real command here — the
+   slowest is a SCAN batch, sub-millisecond on this box.
+
+   Fail-fast means a command can now REJECT where it used to hang, so every call site
+   must handle a rejection: 30 of 32 already did, and the two that would have become
+   unhandled rejections (csvExportWorker's 'failed' listener, server.ts shutdown) were
+   fixed alongside this. A new fire-and-forget Redis call needs a .catch. */
+export const redis = new Redis({
+  ...baseOptions,
+  enableOfflineQueue:   false,
+  maxRetriesPerRequest: 1,
+  commandTimeout:       1000,
+});
 
 // Subscriber: separate connection, ONLY used by sseEventBus.subscribe().
 // Do NOT issue regular commands on this client — they'll fail.
+// Keeps baseOptions' `null` on purpose: SUBSCRIBE is issued once at boot and must
+// survive a Redis restart (ioredis re-subscribes on reconnect) rather than give up.
 export const redisSub = new Redis(baseOptions);
 
 // Helpful logging — but DEDUPED so a flapping connection doesn't flood logs.

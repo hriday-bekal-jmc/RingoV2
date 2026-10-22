@@ -38,6 +38,17 @@ RESTARTS="$LOG_DIR/.watchdog-restarts"
 ENV_FILE="${RINGO_ENV_FILE:-/home/ubuntu/Ringo/backend/.env}"
 
 mkdir -p "$LOG_DIR"
+
+# ONE AT A TIME. A duplicated crontab line — which happened on first install — starts two
+# copies in the same second, sharing one state file: both bump the failure count (so it
+# restarts after ~1.5 min, not 3) and both call `pm2 restart`, burning the hourly budget
+# twice as fast. flock is held by the kernel and released the instant this process exits,
+# so a crash can never leave a stale lock that silently stops the watchdog for good — the
+# failure mode a hand-rolled lock file has. Absent (non-Linux), it runs unlocked as before.
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$LOG_DIR/.watchdog.lock"
+  flock -n 9 || exit 0      # another check is already running — it has this minute covered
+fi
 # cron runs with a bare PATH; pm2 is usually under the npm global prefix.
 export PATH="$PATH:/usr/local/bin:/usr/bin:$HOME/.npm-global/bin"
 
@@ -96,12 +107,13 @@ fi
 
 # ── Healthy ──────────────────────────────────────────────────────────────────
 if [ -z "$problem" ]; then
-  mins=$(( ( $(date +%s) - since ) / 60 ))
+  # Minutes AND seconds: whole-minute division turned a real 2m50s into "~2 min".
+  secs=$(( $(date +%s) - since )); dur="$((secs / 60))m$(printf '%02d' $((secs % 60)))s"
   if [ "$pending" -eq 1 ]; then
     # The line you look for after a test: proof the restart actually fixed it.
-    log "OK    RECOVERED by restart — incident lasted ~${mins} min"
+    log "OK    RECOVERED by restart — ${dur} since the first failed check"
   elif [ "$fails" -gt 0 ]; then
-    log "OK    recovered on its own after $fails failed check(s), ~${mins} min"
+    log "OK    recovered on its own after $fails failed check(s), ${dur} since the first"
   fi
   echo "0 0 0" > "$STATE"
   exit 0
@@ -130,14 +142,31 @@ fi
 
 # Capture the evidence BEFORE the restart wipes the process state.
 log "ACT   restarting $APP (restart $((recent + 1))/$MAX_RESTARTS_PER_HOUR this hour). State before restart:"
-pm2 describe "$APP" 2>/dev/null | grep -E 'status|restarts|uptime|memory|heap' >> "$LOG" 2>&1
-pm2 logs "$APP" --err --lines 20 --nostream >> "$LOG" 2>&1
+# The OS's view of the process is what explains a HANG — pm2 just says "online". STAT:
+#   T = stopped   R + high %CPU = stuck in a loop   D = waiting on disk/network
+#   S = sleeping (blocked on something that never answered — often a DB/pool wait)
+# This replaced a `pm2 describe | grep heap`, which matched pm2's own action names
+# (km:heapdump…) and missed the actual memory figures.
+pid=$(pm2 pid "$APP" 2>/dev/null | tr -d '[:space:]')
+if [ -n "$pid" ] && [ "$pid" != "0" ]; then
+  ps -o pid=,stat=,pcpu=,pmem=,rss=,etime= -p "$pid" 2>/dev/null \
+    | awk '{printf "      process: pid=%s STAT=%s cpu=%s%% mem=%s%% rss=%dMB running=%s\n", $1, $2, $3, $4, $5/1024, $6}' \
+    >> "$LOG"
+else
+  log "      process: no pid — $APP is not running at all (crashed, not frozen)"
+fi
+log "      last error-log lines:"
+pm2 logs "$APP" --err --lines 15 --nostream 2>/dev/null \
+  | grep -vE '^\[TAILING\]|last [0-9]+ lines:$|^$' \
+  | sed 's/^/        /' >> "$LOG"
 
 # Counted as an ATTEMPT, before running it. Counting only successes meant a pm2 that
 # could not restart at all (wrong user, not on PATH) never used up the budget — so it
 # never reached STOP and retried every few minutes forever.
 date +%s >> "$RESTARTS"
-if pm2 restart "$APP" --update-env >> "$LOG" 2>&1; then
+# Output discarded: pm2 prints its full status table, ~15 lines of noise per incident.
+# Success or failure is what matters, and that is logged on the next line.
+if pm2 restart "$APP" --update-env >/dev/null 2>&1; then
   log "ACT   restart issued — next check will confirm"
 else
   log "ERR   pm2 restart failed — is pm2 running as this user? (crontab user: $(whoami))"

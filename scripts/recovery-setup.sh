@@ -45,14 +45,19 @@ say "1/4  Restart all three processes from ecosystem.config.js"
 note "Production was started without this file (it was named ringo-api, prod runs"
 note "ringo-backend), so the memory cap and crash backoff were never applied."
 note "This deletes and re-creates them: RINGO is DOWN for ~5–10 seconds."
-read -r -p "   Continue? [y/N] " yn
-[[ "$yn" =~ ^[Yy]$ ]] || { echo "   Skipped. Nothing changed."; exit 0; }
-for app in ringo-backend ringo-outbox ringo-csv-worker; do
-  pm2 delete "$app" >/dev/null 2>&1 || true
-done
-pm2 start "$ECOSYSTEM"
-pm2 save
-note "done — 'pm2 describe ringo-backend' should now show max memory restart: 512M"
+note "Answer N on a RE-RUN: it skips only this step and still does 2–4, so finishing a"
+note "half-done setup never costs another outage."
+read -r -p "   Recreate the processes now? [y/N] " yn
+if [[ "$yn" =~ ^[Yy]$ ]]; then
+  for app in ringo-backend ringo-outbox ringo-csv-worker; do
+    pm2 delete "$app" >/dev/null 2>&1 || true
+  done
+  pm2 start "$ECOSYSTEM"
+  pm2 save
+  note "done — 'pm2 describe ringo-backend' should now show max memory restart: 512M"
+else
+  note "skipped — processes left as they are"
+fi
 
 # ── 2. Survive a reboot ───────────────────────────────────────────────────────
 say "2/4  Start pm2 on boot"
@@ -82,13 +87,21 @@ note "done — 10 MB / daily, 14 kept, gzipped"
 say "4/4  Watchdog every minute"
 chmod +x "$WATCHDOG"
 mkdir -p "$LOG_DIR"
+command -v crontab >/dev/null || { echo "   crontab not found — install it: apt install -y cron"; exit 1; }
 LINE="* * * * * $WATCHDOG >/dev/null 2>&1"
 if crontab -l 2>/dev/null | grep -qF "$WATCHDOG"; then
   note "already in $ME's crontab"
 else
-  ( crontab -l 2>/dev/null; echo "$LINE" ) | crontab -
+  # `|| true` is load-bearing. Under `set -e` a ( … ) subshell inherits errexit, and
+  # `crontab -l` exits 1 when the user has NO crontab yet — so the subshell aborted
+  # before the echo, piped EMPTY input into `crontab -` (installing an empty crontab),
+  # and pipefail ended the script with no message. That happened on first install.
+  { crontab -l 2>/dev/null || true; echo "$LINE"; } | crontab -
+  crontab -l | grep -qF "$WATCHDOG" || { echo "   ERROR: watchdog line did not land in crontab"; exit 1; }
   note "added to $ME's crontab"
 fi
+systemctl is-active --quiet cron 2>/dev/null \
+  || note "WARNING: the cron service is not active — the watchdog will never run (systemctl enable --now cron)"
 
 # Prove it runs as cron will run it, before walking away.
 "$WATCHDOG"

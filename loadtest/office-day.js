@@ -94,8 +94,29 @@ export function setup() {
     }
     sessions.push(token);
   }
-  console.log(`logged in ${sessions.length} test account(s); ramping to ${PEAK} VUs`);
-  return { sessions };
+
+  /* Real application ids to open. A fresh test account owns NO applications, so taking
+     ids from its own 申請履歴 would silently skip the detail page — the heaviest read in
+     the app — and the result would look better than reality. The test accounts are given
+     全社閲覧 (read-only: it cannot approve or change anything), which lets the company-wide
+     lists supply ids. */
+  const auth = { headers: { Cookie: `token=${sessions[0]}` } };
+  const ids = new Set();
+  for (const path of ['/api/approvals/pending?all=true&limit=100',
+                      '/api/approvals/history?all=true&limit=100']) {
+    const r = http.get(`${BASE}${path}`, auth);
+    if (r.status === 200) {
+      for (const it of (r.json('items') || [])) {
+        const id = it.application_id || it.id;
+        if (id) ids.add(id);
+      }
+    }
+  }
+  if (ids.size === 0) {
+    fail('no application ids readable — give the test accounts 全社閲覧 (can_view_all) in ユーザー設定');
+  }
+  console.log(`logged in ${sessions.length} test account(s); ${ids.size} applications to open; ramping to ${PEAK} VUs`);
+  return { sessions, ids: [...ids] };
 }
 
 /** A person's next few minutes of work. */
@@ -117,9 +138,10 @@ export default function (data) {
   pageTime.dashboard.add(Date.now() - t0);
   sleep(3 + Math.random() * 5);                     // reading the dashboard
 
-  /* 2. Open 承認待ち. */
+  /* 2. Open 承認待ち — company-wide (all=true), which is HEAVIER than an ordinary
+     approver's own inbox. Deliberately pessimistic: a capacity test should err high. */
   t0 = Date.now();
-  const pending = get('/api/approvals/pending?limit=25', 'approvals/pending');
+  const pending = get('/api/approvals/pending?all=true&limit=25', 'approvals/pending');
   ok(pending, 'pending');
   pageTime.approvals.add(Date.now() - t0);
   sleep(2 + Math.random() * 4);
@@ -130,20 +152,17 @@ export default function (data) {
   ok(history, 'history');
   pageTime.history.add(Date.now() - t0);
 
-  let items = [];
-  try { items = (history.json('items') || []); } catch (_) { items = []; }
-  if (items.length > 0) {
-    const pick = items[Math.floor(Math.random() * items.length)];
-    t0 = Date.now();
-    const detail = get(`/api/applications/${pick.id}`, 'applications/:id');
-    ok(detail, 'detail');
-    pageTime.detail.add(Date.now() - t0);
-  }
+  /* From the id pool built in setup() — always a real application, never skipped. */
+  const id = data.ids[Math.floor(Math.random() * data.ids.length)];
+  t0 = Date.now();
+  const detail = get(`/api/applications/${id}`, 'applications/:id');
+  ok(detail, 'detail');
+  pageTime.detail.add(Date.now() - t0);
   sleep(5 + Math.random() * 10);                    // actually reading the application
 
   /* 4. Sometimes glance at 承認履歴. */
   if (Math.random() < 0.3) {
-    ok(get('/api/approvals/history?limit=25', 'approvals/history'), 'approval history');
+    ok(get('/api/approvals/history?all=true&limit=25', 'approvals/history'), 'approval history');
     sleep(2 + Math.random() * 3);
   }
 }
