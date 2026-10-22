@@ -1,0 +1,5 @@
+# Shell scripts run on the Ubuntu EC2 box and must be LF everywhere — including in a
+# Windows working tree. With core.autocrlf=true a Windows checkout turns them CRLF, and a
+# CRLF `#!/usr/bin/env bash` fails on Linux with "bash\r: No such file or directory".
+# That is invisible until the moment the watchdog or a deploy needs to run.
+*.sh text eol=lf
