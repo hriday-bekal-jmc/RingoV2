@@ -21,6 +21,7 @@ A healthy minute writes nothing, so this file is a list of incidents — not noi
 | Process **crashes** | pm2 | restarted in seconds; a crash *loop* backs off up to 15 s |
 | **Memory leak** | pm2 `max_memory_restart` | restarted at 512 MB, before the box runs out of RAM |
 | Alive but **frozen** | watchdog (cron, 1 min) | 3 failed checks in a row → restart, error log captured first |
+| **Missing** from pm2's list | watchdog | restart is impossible, so it starts it from `ecosystem.config.js` and saves |
 | Server **reboots** | `pm2 startup` | all three processes come back on their own |
 | Logs **fill the disk** | pm2-logrotate | 10 MB / daily, 14 kept, gzipped |
 
@@ -96,6 +97,46 @@ crontab -l | grep watchdog                               # installed?
 pm2 describe ringo-backend | grep -i memory              # "max memory restart: 512M"?
 pm2 conf pm2-logrotate                                   # rotation settings
 ```
+
+## Upgrading Node to a new major version
+
+Learned the hard way on 2026-10-23 (Node 20 → 24, ~20 min outage). Two things broke it:
+
+1. **Native modules are compiled for one Node major.** `re2` (built with `nan`) refused to
+   load on Node 24 — `NODE_MODULE_VERSION 115 … requires 137` — and the API crash-looped.
+   `argon2` survived only because it uses N-API, which is stable across versions. Don't
+   assume which modules are native; find them:
+   ```bash
+   find /home/ubuntu/Ringo/backend/node_modules -name '*.node' | grep -E 'build/Release|prebuilds/linux'
+   ```
+2. **Ubuntu's `needrestart` restarted pm2 in the middle of `apt-get install`** — so the app
+   came back on the new Node *before* anything was rebuilt. Tell it not to:
+
+```bash
+# 0. backup
+pg_dump … -f /root/ringo-before-nodeNN.dump      # see the backup command used in the runbook
+cp /etc/apt/sources.list.d/nodesource.sources /root/nodesource.sources.bak
+
+# 1. switch the NodeSource repo, and CHECK the candidate before installing
+sed -i 's#node_24\.x#node_26.x#g' /etc/apt/sources.list.d/nodesource.sources
+apt-get update -qq && apt-cache policy nodejs | sed -n '1,4p'
+
+# 2. install WITHOUT needrestart restarting pm2 underneath you (l = list only)
+NEEDRESTART_MODE=l apt-get install -y nodejs
+
+# 3. rebuild every native module for the new Node, and prove they load
+cd /home/ubuntu/Ringo/backend && npm ci && node -e "require('re2'); require('argon2'); console.log('native OK', process.version)"
+
+# 4. only now restart onto the new Node, then move pm2 itself
+sudo bash /home/ubuntu/Ringo/scripts/aws-deploy.sh && pm2 update
+```
+
+**If `pm2 update` comes back with an empty list** (it did once): `pm2 start
+/home/ubuntu/Ringo/ecosystem.config.js && pm2 save`. The watchdog now does this itself when a
+restart fails because the process is missing.
+
+**Rollback**: restore the `.bak` repo file, `apt-get install -y --allow-downgrades
+nodejs=<old version>`, then `npm ci` and `pm2 update`.
 
 ## Turning it off
 

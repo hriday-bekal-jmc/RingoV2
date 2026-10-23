@@ -36,6 +36,7 @@ LOG="$LOG_DIR/watchdog.log"
 STATE="$LOG_DIR/.watchdog-state"     # "<consecutive fails> <incident start epoch> <restart pending 0|1>"
 RESTARTS="$LOG_DIR/.watchdog-restarts"
 ENV_FILE="${RINGO_ENV_FILE:-/home/ubuntu/Ringo/backend/.env}"
+ECOSYSTEM="${RINGO_ECOSYSTEM:-/home/ubuntu/Ringo/ecosystem.config.js}"
 
 mkdir -p "$LOG_DIR"
 
@@ -168,8 +169,16 @@ date +%s >> "$RESTARTS"
 # Success or failure is what matters, and that is logged on the next line.
 if pm2 restart "$APP" --update-env >/dev/null 2>&1; then
   log "ACT   restart issued — next check will confirm"
+# A process MISSING from pm2's list cannot be restarted, only started. That is not
+# hypothetical: on 2026-10-23 a `pm2 update` after the Node 24 upgrade restored an EMPTY
+# list, every restart failed with "not found", and the site stayed down until a human ran
+# `pm2 start ecosystem.config.js`. Starting from the ecosystem file brings it back with
+# the same settings (memory cap, backoff, kill_timeout) it would have had anyway.
+elif [ -f "$ECOSYSTEM" ] && pm2 start "$ECOSYSTEM" --only "$APP" >/dev/null 2>&1; then
+  log "ACT   $APP was not in pm2's list (restart impossible) — started it from $ECOSYSTEM"
+  pm2 save >/dev/null 2>&1   # so a reboot restores it too, not the empty list
 else
-  log "ERR   pm2 restart failed — is pm2 running as this user? (crontab user: $(whoami))"
+  log "ERR   pm2 restart failed, and starting from $ECOSYSTEM failed too — is pm2 running as this user? (crontab user: $(whoami))"
 fi
 # fails back to 0 so it gets a full FAILS_BEFORE_RESTART window to come up; pending=1
 # so the next healthy check logs "RECOVERED by restart" instead of saying nothing.

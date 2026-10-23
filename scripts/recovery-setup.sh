@@ -85,10 +85,13 @@ note "done — 10 MB / daily, 14 kept, gzipped"
 
 # ── 4. Watchdog ───────────────────────────────────────────────────────────────
 say "4/4  Watchdog every minute"
-chmod +x "$WATCHDOG"
+# NO chmod. This used to `chmod +x` the watchdog so cron could run it directly — and git
+# records a permission change as a local modification, so the next deploy's `git pull`
+# refused to overwrite the file and aborted the whole deploy under `set -e`. Running it
+# through `/bin/bash` needs no executable bit at all, so the checkout stays clean.
 mkdir -p "$LOG_DIR"
 command -v crontab >/dev/null || { echo "   crontab not found — install it: apt install -y cron"; exit 1; }
-LINE="* * * * * $WATCHDOG >/dev/null 2>&1"
+LINE="* * * * * /bin/bash $WATCHDOG >/dev/null 2>&1"
 if crontab -l 2>/dev/null | grep -qF "$WATCHDOG"; then
   note "already in $ME's crontab"
 else
@@ -104,7 +107,7 @@ systemctl is-active --quiet cron 2>/dev/null \
   || note "WARNING: the cron service is not active — the watchdog will never run (systemctl enable --now cron)"
 
 # Prove it runs as cron will run it, before walking away.
-"$WATCHDOG"
+/bin/bash "$WATCHDOG"
 if [ -s "$LOG_DIR/watchdog.log" ]; then
   note "first check logged something — read it:"
   tail -5 "$LOG_DIR/watchdog.log" | sed 's/^/     /'

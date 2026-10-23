@@ -46,8 +46,9 @@ class H(http.server.BaseHTTPRequestHandler):
 # Threading, so concurrent watchdogs are not serialised by the fake server itself.
 http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
 PY
-fake_pm2() {   # $1 = exit code for `pm2 restart`
-  printf '#!/usr/bin/env bash\necho "pm2 $*" >> "$PM2_CALLS"\n[ "$1" = restart ] && exit %s\nexit 0\n' "$1" > "$T/bin/pm2"
+fake_pm2() {   # $1 = exit code for `pm2 restart`, $2 = exit code for `pm2 start` (default 0)
+  printf '#!/usr/bin/env bash\necho "pm2 $*" >> "$PM2_CALLS"\n[ "$1" = restart ] && exit %s\n[ "$1" = start ] && exit %s\nexit 0\n' \
+    "$1" "${2:-0}" > "$T/bin/pm2"
   chmod +x "$T/bin/pm2"
 }
 fake_pm2 0
@@ -57,7 +58,9 @@ echo ok > "$T/mode"
 trap 'kill "$SRV" 2>/dev/null; rm -rf "$T"' EXIT
 sleep 1
 
-export PM2_CALLS="$T/pm2calls" RINGO_LOG_DIR="$T/logs" RINGO_ENV_FILE="$T/none.env"
+: > "$T/ecosystem.config.js"   # the fallback only needs it to exist
+export PM2_CALLS="$T/pm2calls" RINGO_LOG_DIR="$T/logs" RINGO_ENV_FILE="$T/none.env" \
+       RINGO_ECOSYSTEM="$T/ecosystem.config.js"
 LOG="$T/logs/watchdog.log"
 UP="http://127.0.0.1:$PORT/health"
 DOWN="http://127.0.0.1:39999/health"
@@ -107,11 +110,22 @@ for _ in $(seq 1 15); do run "$DOWN"; done
 ok "at most 3 restarts an hour"          '[ "$(grep -c "pm2 restart" "$PM2_CALLS")" -eq 3 ]'
 ok "then STOPs for a human"              'grep -q "STOP" "$LOG"'
 
-echo "budget when pm2 restart itself fails"; reset; fake_pm2 1
+echo "process MISSING from pm2's list (the 2026-10-23 outage)"; reset; fake_pm2 1 0
+# restart fails ("not found") but start works — exactly an empty pm2 list after `pm2 update`.
+for _ in 1 2 3; do run "$DOWN"; done
+ok "tries restart first"                 'grep -q "pm2 restart ringo-backend" "$PM2_CALLS"'
+ok "falls back to starting from ecosystem" 'grep -q "pm2 start .*ecosystem.config.js --only ringo-backend" "$PM2_CALLS"'
+ok "saves the list so a reboot keeps it" 'grep -q "^pm2 save" "$PM2_CALLS"'
+ok "says why in the log"                 'grep -q "was not in pm2.s list" "$LOG"'
+ok "is not logged as a failure"          '! grep -q "ERR " "$LOG"'
+fake_pm2 0
+
+echo "budget when pm2 itself is broken (restart AND start fail)"; reset; fake_pm2 1 1
 for _ in $(seq 1 15); do run "$DOWN"; done
 ok "logs the pm2 failure"                'grep -q "ERR   pm2 restart failed" "$LOG"'
 ok "failed attempts still count"         '[ "$(grep -c "pm2 restart" "$PM2_CALLS")" -eq 3 ]'
 ok "still reaches STOP"                  'grep -q "STOP" "$LOG"'
+fake_pm2 0
 
 echo "concurrency (duplicated crontab line)"
 if command -v flock >/dev/null 2>&1; then
