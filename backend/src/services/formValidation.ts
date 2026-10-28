@@ -186,8 +186,14 @@ export interface ComputeContext {
    *  deliberately not "unlimited"; see services/commuteRates.ts. */
   _commute_cap?: number;
   /** 距離別通勤手当 (yen/month), resolved from the distance ON THE FORM. The band
-   *  table cannot be a formula — no comparisons in the expression language. */
+   *  table cannot be a formula — no comparisons in the expression language.
+   *  Legacy single-distance field (`home_distance`); kept for versions before 136. */
   _commute_allowance?: number;
+  /** 変更前 side's 距離別通勤手当 — 0 unless `old_mode` is 車/自転車/徒歩
+   *  (see commuteRates.sideAllowance for why the gate lives server-side). */
+  _old_allowance?: number;
+  /** 変更後 side's 距離別通勤手当 — 0 unless `new_mode` is 車/自転車/徒歩. */
+  _new_allowance?: number;
   /** 所定労働日数 — working days in the 月度 of 変更日, counted against 会社休日.
    *  Needs a calendar and a loop; neither exists in the expression language. */
   _scheduled_work_days?: number;
@@ -255,6 +261,20 @@ export function applyComputedFormData(
 
   const next: Record<string, unknown> = { ...sanitised };
   const totals = new Map<string, number>();
+  /* A sum over NOTHING is 0 — not whatever the client sent. Every computed sum target
+     starts at 0, so one that no visible row contributes to is still overwritten by the
+     server. Without this a target was only set when at least one row added to it, and
+     otherwise kept the CLIENT's number: harmless while 通勤変更届's route tables were
+     required (some row always summed), but once a 車/自転車/徒歩 side hides its table
+     via conditional_on, a posted `old_total_3m: 300000` would have been paid. Client
+     values are untrusted (CLAUDE.md); that has to hold for an empty sum too. */
+  for (const field of flatFields) {
+    if (field.sum_target && computedTargets.has(field.sum_target)) totals.set(field.sum_target, 0);
+    if (field.type !== 'repeat_group') continue;
+    for (const child of field.fields ?? []) {
+      if (child.sum_target && computedTargets.has(child.sum_target)) totals.set(child.sum_target, 0);
+    }
+  }
 
   const addToTarget = (target: string | undefined, value: unknown) => {
     if (!target || !computedTargets.has(target)) return;

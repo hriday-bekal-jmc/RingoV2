@@ -79,6 +79,10 @@ interface RouteTimelineProps {
   focusPhase?: Phase;
   /** 'ja' (default) | 'en' — only used for the 代理/管理者代行 labels. */
   lang?: string;
+  /** 'horizontal' (default) — a strip read left→right. 'vertical' — the SAME nodes, bands
+   *  and arrows stacked top→bottom, for a narrow side column (新規申請 puts the route
+   *  beside the form on PC and under it on a phone). Only the direction changes. */
+  orientation?: 'horizontal' | 'vertical';
 }
 
 /**
@@ -125,10 +129,12 @@ function CutTooltip({ anchor, text }: { anchor: DOMRect; text: string }) {
   );
 }
 
-function ArrowIcon({ dim = false }: { dim?: boolean }) {
+function ArrowIcon({ dim = false, vertical = false }: { dim?: boolean; vertical?: boolean }) {
+  /* Vertical: the same arrow turned to point down, centred between stacked nodes —
+     the horizontal one's `mt-[22px]` only lines it up with a node beside it. */
   return (
-    <div className={`flex items-center self-start mt-[22px] shrink-0 px-1 ${dim ? 'opacity-40' : ''}`}>
-      <svg className="w-5 h-5 text-surface-300" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+    <div className={`flex shrink-0 ${vertical ? 'justify-center py-0.5' : 'items-center self-start mt-[22px] px-1'} ${dim ? 'opacity-40' : ''}`}>
+      <svg className={`w-5 h-5 text-surface-300 ${vertical ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
         <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
       </svg>
     </div>
@@ -383,9 +389,11 @@ export default function RouteTimeline({
   autoCenter = false,
   focusPhase,
   lang = 'ja',
+  orientation = 'horizontal',
 }: RouteTimelineProps) {
   const [expanded, setExpanded] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const vertical = orientation === 'vertical';
 
   /* Open the route on the part that matters instead of at the far left.
      Two anchors, one effect:
@@ -409,6 +417,9 @@ export default function RouteTimeline({
         : null;
       const target = node ?? band;
       if (!target) return;
+      /* Vertical: nothing scrolls sideways — the column around the timeline scrolls, so
+         bring the target into ITS view. `nearest` moves nothing that is already visible. */
+      if (vertical) { target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
       const tr = target.getBoundingClientRect();
       const cr = c.getBoundingClientRect();
       /* 12px of breathing room so the band's border does not sit flush against the edge. */
@@ -419,7 +430,7 @@ export default function RouteTimeline({
       c.scrollBy({ left: delta, behavior: 'smooth' });
     });
     return () => cancelAnimationFrame(id);
-  }, [autoCenter, focusPhase, steps, currentStep]);
+  }, [autoCenter, focusPhase, steps, currentStep, vertical]);
 
   if (steps.length === 0) {
     return <p className="text-xs text-ringo-500">{emptyMessage}</p>;
@@ -456,10 +467,10 @@ export default function RouteTimeline({
   if (bands.length >= 1) {
     const renderSteps = (list: RouteStep[], acc: Tone) =>
       list.map((step) => (
-        <div key={step.step_order} className="flex items-start">
+        <div key={step.step_order} className={vertical ? 'flex flex-col items-center' : 'flex items-start'}>
           {/* The arrow INTO a cut step fades too, so the chain visibly stops flowing
               rather than appearing to continue into a greyed node. */}
-          <ArrowIcon dim={step.inactive} />
+          <ArrowIcon dim={step.inactive} vertical={vertical} />
           <Node
             label={step.label ?? ''}
             name={step.approver_name ?? step.approver_role ?? step.label ?? `Step ${step.step_order}`}
@@ -478,8 +489,10 @@ export default function RouteTimeline({
         </div>
       ));
     return (
-      <div ref={scrollRef} className="overflow-x-auto -mx-1 px-1">
-        <div className="flex items-stretch gap-3 min-w-max py-2">
+      /* Vertical: no sideways scroll and no min-w-max — the column the timeline sits in
+         is what scrolls, and the bands take its full width. */
+      <div ref={scrollRef} className={vertical ? 'py-1' : 'overflow-x-auto -mx-1 px-1'}>
+        <div className={vertical ? 'flex flex-col items-stretch gap-1' : 'flex items-stretch gap-3 min-w-max py-2'}>
           {bands.map((band, bi) => {
             const style   = BAND[band.phase];
             const isFirst = bi === 0;
@@ -487,8 +500,8 @@ export default function RouteTimeline({
             return (
               <Fragment key={band.phase}>
                 {!isFirst && (
-                  <div className="flex items-center self-center shrink-0 text-warmgray-300">
-                    <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                  <div className={`flex shrink-0 text-warmgray-300 ${vertical ? 'justify-center' : 'items-center self-center'}`}>
+                    <svg className={`w-6 h-6 ${vertical ? 'rotate-90' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
                     </svg>
                   </div>
@@ -502,10 +515,10 @@ export default function RouteTimeline({
                     {style.label}
                     {band.allCut && <span className="ml-1.5 font-semibold normal-case tracking-normal">（通過なし）</span>}
                   </p>
-                  <div className="flex items-start">
+                  <div className={vertical ? 'flex flex-col items-center' : 'flex items-start'}>
                     {isFirst && <Node name={originLabel} variant="origin" />}
                     {renderSteps(band.list, style.accent)}
-                    {isLast && (<><ArrowIcon /><Node name={doneLabel} variant="done" /></>)}
+                    {isLast && (<><ArrowIcon vertical={vertical} /><Node name={doneLabel} variant="done" /></>)}
                   </div>
                 </div>
               </Fragment>

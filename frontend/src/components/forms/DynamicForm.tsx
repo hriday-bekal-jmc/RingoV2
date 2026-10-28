@@ -323,7 +323,9 @@ export default function DynamicForm({
   /* The two keys buildComputeContext reads by name. Narrow trigger, whole-draft
      payload: a third input added to the context arrives in the body already and
      only this list would need it. */
-  const CTX_INPUTS = ['change_date', 'home_distance'];
+  /* old_/new_ mode + distance: 通勤変更届 from migration 136, one pair per side. A mode
+     change alone must refetch — switching a side to 電車 zeroes its 距離別通勤手当. */
+  const CTX_INPUTS = ['change_date', 'home_distance', 'old_mode', 'new_mode', 'old_distance', 'new_distance'];
   const watchedCtxInputs = useWatch({
     control, name: contextFields.length ? CTX_INPUTS : ['__noop_ctx__'],
   });

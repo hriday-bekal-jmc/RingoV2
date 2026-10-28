@@ -27,7 +27,7 @@ export interface RolePermissions {
   canAdmin: boolean;
   /** 全社閲覧 — read every application, no actions */
   canViewAll: boolean;
-  /** 全社承認 — read + act on any application (audited server-side) */
+  /** Legacy 全社承認 — now view-only, same as canViewAll (acting is MASTER_ADMIN_EMAILS only) */
   canApproveAll: boolean;
   approverRoles: string[];
   navItems: NavPermission[];

@@ -13,10 +13,10 @@ import {
   type JwtPayload, TokenPayload,
 } from '../middlewares/authMiddleware';
 import { authLimiter } from '../middlewares/rateLimit';
-import { env, SUPER_ADMIN_EMAILS } from '../config/env';
+import { env, SUPER_ADMIN_EMAILS, MASTER_ADMIN_EMAILS } from '../config/env';
 import { downloadGoogleAvatar } from './avatarRoutes';
 import { getJsonCache, setJsonCache } from '../services/cache';
-import { isValidGChatWebhook } from '../services/gchatService';
+import { isValidGChatWebhook, sendGChat } from '../services/gchatService';
 import { invalidateAdminReferenceCache } from '../services/adminReferenceCache';
 import { insertOutboxEvent } from '../services/eventOutbox';
 
@@ -41,6 +41,33 @@ interface UserRow {
   password_hash: string | null;
   google_oauth_sub: string | null;
   is_active: boolean;
+}
+
+/**
+ * 管理者代行 account logged in → audit row + Google Chat post. It is the emergency
+ * account that can act on anyone's route, so a login is something people must see.
+ * Never blocks or fails the login: a Chat/DB error is only logged.
+ */
+function notifyMasterLogin(user: { id: string; email: string; full_name?: string | null }, req: Request, method: 'password' | 'google'): void {
+  if (!MASTER_ADMIN_EMAILS.has(user.email.toLowerCase())) return;
+  const at = new Date().toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' });
+  const meta = { email: user.email, method, ip: req.ip, user_agent: req.get('user-agent') ?? null };
+  query(
+    `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+     VALUES ($1, 'MASTER_ADMIN_LOGIN', 'user', $1, $2::jsonb)`,
+    [user.id, JSON.stringify(meta)],
+  ).catch((e) => console.error('[auth] master login audit failed:', e));
+  if (!env.MASTER_ADMIN_LOGIN_WEBHOOK) {
+    console.warn(`[auth] master admin ${user.email} logged in; MASTER_ADMIN_LOGIN_WEBHOOK not set`);
+    return;
+  }
+  sendGChat(env.MASTER_ADMIN_LOGIN_WEBHOOK, {
+    title: '管理者代行アカウントでログインしました',
+    text:  `${user.full_name ?? ''} (${user.email})
+日時: ${at}
+方法: ${method === 'google' ? 'Google' : 'パスワード'}
+IP: ${req.ip ?? '-'}`,
+  }).catch((e) => console.error('[auth] master login chat failed:', e));
 }
 
 async function issueToken(
@@ -169,6 +196,7 @@ router.post('/login', authLimiter, async (req: Request, res: Response): Promise<
     if (!valid) { res.status(401).json({ error: 'メールアドレスまたはパスワードが正しくありません' }); return; }
 
     const token = await issueToken(user);
+    notifyMasterLogin(user, req, 'password');
     /* Return the SAME shape /auth/me does — this used to hand-assemble six fields and
        omit department_name, nav_pages, daily_allowance_rate and the capability lists.
        Anything reading those was wrong until the next /auth/me: the 参加者 picker lost
@@ -434,6 +462,7 @@ router.get('/google/callback', authLimiter, async (req: Request, res: Response):
 
     await invalidateUserStateCache(user.id);
     const token = await issueToken(user);
+    notifyMasterLogin(user, req, 'google');
     await loadAuthProfile(user.id);
     res.cookie('token', token, COOKIE_OPTS);
     res.redirect(`${FRONTEND}/dashboard`);

@@ -38,7 +38,7 @@ export type Capability =
   | 'can_settle'       // 精算管理アクセス — accounting page + settlement records
   | 'can_admin'        // 管理者パネルアクセス — admin pages, NOT permission granting
   | 'can_view_all'     // 全社閲覧 — read every application, no actions
-  | 'can_approve_all'; // 全社承認 — read + act on any application (audited)
+  | 'can_approve_all'; // legacy 全社承認 — now READ only; acting = MASTER_ADMIN_EMAILS (authz.ts)
 
 /** Minimum shape every caller already has on req.user. */
 export interface CapActor {

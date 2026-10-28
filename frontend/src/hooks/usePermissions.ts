@@ -41,8 +41,9 @@ export function usePermissions(roleOverride?: string, isAdminOverride?: boolean)
 
   const canViewAll    = has('can_view_all');
   const canApproveAll = has('can_approve_all');
-  // 全社承認 implies ordinary approval rights (it is a superset).
-  const canApprove = has('can_approve') || canApproveAll;
+  // 全社承認 no longer acts (view-only since 管理者代行承認も廃止), so it no longer
+  // implies approval menus.
+  const canApprove = has('can_approve');
   const canSettle  = has('can_settle');
   const canAdmin   = has('can_admin');
 

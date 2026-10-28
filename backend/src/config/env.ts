@@ -127,6 +127,11 @@ const schema = z.object({
   // ── Misc ──
   SUPER_ADMIN_EMAIL: z.string().email().optional(),
   SUPER_ADMIN_EMAILS: z.string().optional(),
+  // 管理者代行 — the ONLY accounts that may approve / return / reject / cancel on someone
+  // else's application (emergency use). Comma list. Also treated as super admins. Every
+  // login by one of them is posted to MASTER_ADMIN_LOGIN_WEBHOOK (a Google Chat space).
+  MASTER_ADMIN_EMAILS: z.string().optional(),
+  MASTER_ADMIN_LOGIN_WEBHOOK: z.string().url().optional(),
   SLOW_QUERY_MS: z.coerce.number().int().positive().default(50),
 });
 
@@ -141,12 +146,16 @@ if (!parsed.success) {
 
 export const env = parsed.data;
 
+const emailList = (raw: string | undefined): string[] =>
+  (raw ?? '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
+
+const masterAdminEmails = emailList(env.MASTER_ADMIN_EMAILS);
+
 const superAdminEmails = [
-  env.SUPER_ADMIN_EMAIL,
-  ...(env.SUPER_ADMIN_EMAILS ?? '').split(','),
-]
-  .map((email) => email?.trim().toLowerCase())
-  .filter((email): email is string => Boolean(email));
+  env.SUPER_ADMIN_EMAIL?.trim().toLowerCase() ?? '',
+  ...emailList(env.SUPER_ADMIN_EMAILS),
+  ...masterAdminEmails,
+].filter(Boolean);
 
 const invalidSuperAdminEmails = superAdminEmails.filter((email) => !z.string().email().safeParse(email).success);
 if (invalidSuperAdminEmails.length > 0) {
@@ -155,6 +164,7 @@ if (invalidSuperAdminEmails.length > 0) {
 }
 
 export const SUPER_ADMIN_EMAILS = new Set(superAdminEmails);
+export const MASTER_ADMIN_EMAILS = new Set(masterAdminEmails);
 
 // Production hardening assertions
 if (env.NODE_ENV === 'production') {

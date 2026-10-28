@@ -9,6 +9,9 @@
  */
 import assert from 'node:assert/strict';
 
+/* Before the import: env.ts reads it once at load. */
+process.env.MASTER_ADMIN_EMAILS = 'Master@Example.com';
+
 /** Fake pg client that records the audit rows the resolver writes. */
 function fakeClient() {
   const audits: { action: string; actorId: string; metadata: any }[] = [];
@@ -38,7 +41,9 @@ async function main(): Promise<void> {
      route, never by a flag. */
   const assignee = { id: 'assignee-1', role: 'MANAGER', is_admin: false, cap_overrides: ['can_approve'] };
   const stranger = { id: 'other-1',    role: 'MANAGER', is_admin: false, cap_overrides: [] };
-  const admin    = { id: 'admin-1',    role: 'MANAGER', is_admin: true,  cap_overrides: [] };
+  const admin    = { id: 'admin-1',    role: 'MANAGER', is_admin: true,  cap_overrides: [], email: 'admin@example.com' };
+  /* 管理者代行 is env-only now. is_admin false on purpose: the email alone decides. */
+  const master   = { id: 'master-1',   role: 'MEMBER',  is_admin: false, cap_overrides: [], email: 'master@example.com' };
   /* 全社承認 is a per-user grant now — the role tier is gone (ロールの廃止), so an
      "AUDITOR" role by itself confers nothing. Both of these carry the same ALLOW row;
      they stay two cases because they used to reach it by two different paths. */
@@ -56,26 +61,30 @@ async function main(): Promise<void> {
   assert.equal(await resolveActingAuthority(c as any, adminAsAssignee, APPID, STEP), 'SELF');
   assert.equal(c.audits.length, 0);
 
-  // 3. Admin on someone else's step: ADMIN, audited with who was supposed to act.
+  // 3. Master admin (env) on someone else's step: ADMIN, audited with who was owed.
   c = fakeClient();
-  assert.equal(await resolveActingAuthority(c as any, admin, APPID, STEP), 'ADMIN');
+  assert.equal(await resolveActingAuthority(c as any, master, APPID, STEP), 'ADMIN');
   assert.equal(c.audits.length, 1);
-  assert.equal(c.audits[0].actorId, 'admin-1');
+  assert.equal(c.audits[0].actorId, 'master-1');
   assert.equal(c.audits[0].metadata.assigned_approver_id, 'assignee-1');
-  assert.equal(c.audits[0].metadata.via, 'is_admin');
+  assert.equal(c.audits[0].metadata.via, 'master_admin');
   assert.equal(c.audits[0].metadata.application_id, APPID);
 
-  // 4. 全社承認: APPROVE_ALL, audited. (This is the unified authority — before,
-  //    return/reject allowed it while approve returned 403.)
-  c = fakeClient();
-  assert.equal(await resolveActingAuthority(c as any, auditor, APPID, STEP), 'APPROVE_ALL');
-  assert.equal(c.audits[0].metadata.via, 'can_approve_all');
+  // 4. 管理者代行承認も廃止: an ordinary admin, and 全社承認 holders (role or per-user),
+  //    can no longer act on someone else's step. 403, no trail.
+  for (const who of [admin, auditor, granted]) {
+    c = fakeClient();
+    await assert.rejects(
+      () => resolveActingAuthority(c as any, who, APPID, STEP),
+      (e: any) => e.status === 403,
+      `${who.id} must not act out of route`,
+    );
+    assert.equal(c.audits.length, 0);
+  }
 
-  // 5. 全社承認 by per-user override: same. Regression guard for the bug where loose fields
-  //    were passed and cap_overrides silently vanished.
+  // 5. Missing email fails closed.
   c = fakeClient();
-  assert.equal(await resolveActingAuthority(c as any, granted, APPID, STEP), 'APPROVE_ALL');
-  assert.equal(c.audits.length, 1);
+  await assert.rejects(() => resolveActingAuthority(c as any, { ...master, email: undefined }, APPID, STEP));
 
   // 6. Everyone else: 403, nothing written.
   c = fakeClient();
@@ -89,7 +98,7 @@ async function main(): Promise<void> {
   //    'PROXY' stays in the ActedAs union because rows approved before the feature was
   //    withdrawn still carry it and the history views render it — but nothing writes it.
   //    Asserted over every actor shape, so reintroducing a proxy branch trips this.
-  for (const who of [assignee, stranger, admin, auditor, granted]) {
+  for (const who of [assignee, stranger, admin, master, auditor, granted]) {
     c = fakeClient();
     const got = await resolveActingAuthority(c as any, who, APPID, STEP).catch(() => 'THREW');
     assert.notEqual(got, 'PROXY', 'nothing may stamp PROXY now that 代理承認 is removed');

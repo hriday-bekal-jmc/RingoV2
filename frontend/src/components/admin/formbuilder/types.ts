@@ -171,6 +171,10 @@ export interface FormField {
   thousands_sep?: boolean;
   /** number: currency — ¥ prefix + live comma formatting while typing + ¥ in read views. */
   money?: boolean;
+  /** number: accept decimals (e.g. 12.3 km). Without it the input is whole numbers only —
+   *  the browser's default `step` of 1, which is right for 人数/日数 and wrong for a
+   *  distance. Set by migration (135/136), not yet exposed in the builder. */
+  decimal?: boolean;
   /** text (in a repeat_group): prefill a zero-padded sequential row number (001, 002…); stays editable. */
   auto_number?: boolean;
   /** number: designates this field as the headline amount for accounting/settlements page */

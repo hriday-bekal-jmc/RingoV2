@@ -32,15 +32,47 @@ export type FieldOrigin =
   | 'copied'
   /** 申請時にないフィールド — no counterpart, so nothing to compare it against. */
   | 'new'
-  /** computed / file / header — the copier never touches these, so neither do we. */
+  /** computed / file / header — never copied. computed still reports `changed` when its
+   *  result differs from the 稟議 counterpart; file / header never do. */
   | 'derived';
 
 export interface FieldDiff {
   origin:  FieldOrigin;
-  /** Only ever true for `copied`. */
+  /** True for `copied` that was edited, or `derived` (computed) whose result differs. */
   changed: boolean;
   /** The 稟議 value, so the UI can print 「⟵ 稟議 45,000円」 without re-deriving it. */
   ringiValue?: unknown;
+  /** user_picker only: who joined / left. A changed list of 7 chips says nothing on its
+   *  own — the approver needs ＋田中 −山田 and 5名 → 7名. */
+  people?: { added: string[]; removed: string[]; from: number; to: number };
+}
+
+type Person = { id?: string; name?: string; email?: string };
+
+/** user_picker value → people. Stored as an array, or as its JSON string. */
+function peopleOf(v: unknown): Person[] {
+  try {
+    const p = typeof v === 'string' ? JSON.parse(v) : v;
+    return Array.isArray(p) ? (p as Person[]) : [];
+  } catch { return []; }
+}
+/* Identity = id (else email, else name). NOT the whole object: avatar_url / email carried
+   in the snapshot can differ between 稟議 and 精算 for the same person, and comparing them
+   flagged 変更 on an unchanged list. Order does not matter either. */
+const personKey = (u: Person): string => String(u.id ?? u.email ?? u.name ?? '');
+
+function peopleDelta(base: unknown, cur: unknown): NonNullable<FieldDiff['people']> {
+  const a = peopleOf(base);
+  const b = peopleOf(cur);
+  const ak = new Set(a.map(personKey));
+  const bk = new Set(b.map(personKey));
+  const label = (u: Person) => u.name ?? u.email ?? '?';
+  return {
+    added:   b.filter((u) => !ak.has(personKey(u))).map(label),
+    removed: a.filter((u) => !bk.has(personKey(u))).map(label),
+    from: a.length,
+    to:   b.length,
+  };
 }
 
 const isBlank = (v: unknown): boolean => v === null || v === undefined || v === '';
@@ -120,7 +152,18 @@ export function settlementDiff(
 
   const classify = (sf: MinField): FieldDiff => {
     /* The copier's own skip list, imported rather than restated. */
-    if (sf.computed || SKIP_TYPES.has(sf.type)) return { origin: 'derived', changed: false };
+    if (SKIP_TYPES.has(sf.type)) return { origin: 'derived', changed: false };
+    /* Computed (合計人数, 補助額 …): never copied, but a different RESULT is still what the
+       approver needs to see — 参加人数 7 vs 稟議 5. Counterpart: copy_from, else the
+       row_compare_with the form already declares for list rows (actual_count →
+       participant_count), else the same name. No counterpart = nothing to say. */
+    if (sf.computed) {
+      const src = sf.copy_from && sf.copy_from !== '__none__'
+        ? sf.copy_from : sf.row_compare_with ?? sf.name;
+      if (!ringiMap.has(src)) return { origin: 'derived', changed: false };
+      const rv = ringi[src];
+      return { origin: 'derived', changed: !looseEq(rv, settle[sf.name]), ringiValue: rv };
+    }
     if (sf.copy_from === '__none__') return { origin: 'new', changed: false };
 
     const srcName = sf.copy_from ?? sf.name;
@@ -153,6 +196,11 @@ export function settlementDiff(
        sets detail_visibility:'always' does show the blank, and then the approver needs
        the mark. */
     const base = baseline[sf.name];
+    if (sf.type === 'user_picker') {
+      const people = peopleDelta(base, cur);
+      const changed = people.added.length > 0 || people.removed.length > 0;
+      return { origin: 'copied', changed, ringiValue: base, people };
+    }
     return { origin: 'copied', changed: !matchesBaseline(base, cur), ringiValue: base };
   };
 

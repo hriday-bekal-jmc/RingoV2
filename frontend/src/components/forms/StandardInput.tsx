@@ -75,6 +75,7 @@ interface FormField {
   unit?:       string;   // display unit suffix instead of ¥ prefix (e.g. "人" for counts)
   thousands_sep?: boolean; // number: comma separators in read views (default on)
   money?:      boolean;  // number: currency — ¥ prefix + live comma formatting while typing + ¥ in read view
+  decimal?:    boolean;  // number: accept decimals (step="any"); default is whole numbers only
   auto_number?: boolean; // text (repeat_group): prefill sequential row number (001, 002…), editable
   col_span?: 'half' | 'full';
   show_mode?:         boolean;  // route_entry: show mode selector per row
@@ -562,6 +563,13 @@ export default function StandardInput({
         ) : (
           <input
             type="number"
+            /* 「小数点がダメ」. With no `step`, the browser defaults to step=1 and blocks
+               申請する on 12.3 with its own tooltip (「有効な値として最も近いのは 12 と 13
+               です」) — before the app's validation even runs. Saving a 下書き skipped
+               that check, so the same 12.3 then submitted fine from 申請履歴, which is
+               why it looked intermittent. The Maps lookup writes 1-decimal values, so it
+               hit this too. Opt-in per field: a 人数 must stay a whole number. */
+            step={field.decimal ? 'any' : undefined}
             placeholder={field.placeholder}
             {...register(field.name, numberRules())}
             className="input"

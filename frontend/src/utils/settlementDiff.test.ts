@@ -100,14 +100,39 @@ function main(): void {
     assert.equal(d.get('when')!.changed, false);
   }
 
-  /* computed totals belong to SumWatcher, which recomputes them from the rows. Marking
-     one as 変更 would report the consequence of an edit as a second edit. */
+  /* computed: never copied, but a different RESULT is shown (参加人数が差分表示されない).
+     Real RECREATION shape: actual_count pairs with participant_count via row_compare_with. */
   {
-    const ringi  = [f('total', 'number')];
-    const settle = [f('total', 'number', { computed: true })];
-    const d = settlementDiff({ total: 100 }, ringi, settle, { total: 999 });
-    assert.equal(d.get('total')!.origin, 'derived', 'computed は対象外');
-    assert.equal(d.get('total')!.changed, false);
+    const ringi  = [f('participant_count', 'number', { computed: true })];
+    const settle = [f('actual_count', 'number', { computed: true, row_compare_with: 'participant_count' })];
+    const moved = settlementDiff({ participant_count: 5 }, ringi, settle, { actual_count: 7 });
+    assert.equal(moved.get('actual_count')!.origin, 'derived');
+    assert.equal(moved.get('actual_count')!.changed, true, '自動計算の結果が違えば変更');
+    assert.equal(moved.get('actual_count')!.ringiValue, 5);
+    assert.equal(settlementDiff({ participant_count: 5 }, ringi, settle, { actual_count: '5' })
+      .get('actual_count')!.changed, false, '同じ結果なら変更ではない');
+
+    const sameName = [f('total', 'number', { computed: true })];
+    assert.equal(settlementDiff({ total: 100 }, [f('total', 'number')], sameName, { total: 999 })
+      .get('total')!.changed, true, '同名の computed も比較');
+    assert.equal(settlementDiff({}, [], sameName, { total: 999 }).get('total')!.changed,
+      false, '稟議側に対応なし＝比較しない');
+  }
+
+  /* user_picker (参加者): identity by id, order-free, and the delta is reported. The
+     snapshot's avatar_url differing for the same person must NOT be 変更. */
+  {
+    const fields = [f('participants', 'user_picker')];
+    const ringiPeople = [{ id: 'u1', name: '南部', avatar_url: 'a' }, { id: 'u2', name: '古澤' }, { id: 'u3', name: '山田' }];
+    const same = settlementDiff({ participants: ringiPeople }, fields, fields,
+      { participants: JSON.stringify([{ id: 'u2', name: '古澤' }, { id: 'u1', name: '南部', avatar_url: 'b' }, { id: 'u3', name: '山田' }]) });
+    assert.equal(same.get('participants')!.changed, false, '同じ顔ぶれ（順不同・アバター違い）は変更ではない');
+
+    const moved = settlementDiff({ participants: ringiPeople }, fields, fields,
+      { participants: [{ id: 'u1', name: '南部' }, { id: 'u2', name: '古澤' }, { id: 'u4', name: '田中' }, { id: 'u5', name: '土居' }] });
+    const d = moved.get('participants')!;
+    assert.equal(d.changed, true, '参加者の入れ替えは変更');
+    assert.deepEqual(d.people, { added: ['田中', '土居'], removed: ['山田'], from: 3, to: 4 });
   }
 
   /* ── field_group is walked through, not reported ──────────────────────────── */

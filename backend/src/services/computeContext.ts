@@ -33,7 +33,7 @@
  */
 import type pg from 'pg';
 import type { ComputeContext } from './formValidation';
-import { parseDistanceKm, resolveCommuteRates } from './commuteRates';
+import { bandFor, loadCommuteRateTable, parseDistanceKm, sideAllowance } from './commuteRates';
 import { payPeriodRange } from './payPeriod';
 import {
   countWorkingDays, countWorkingDaysBefore, loadCalendar, EMPTY_CALENDAR, type Calendar,
@@ -69,18 +69,23 @@ export async function buildComputeContext(
      than from a schema prop keeps the lookup to one query on every form — the
      alternative, scanning the schema for a "distance" marker, would cost a schema
      walk on every write to buy a generality nothing has asked for. */
-  const distanceKm = parseDistanceKm(data?.home_distance);
-  const [dailyRate, commute, calendar] = await Promise.all([
+  /* `old_mode`/`old_distance`/`new_mode`/`new_distance` are read by name for the same
+     reason — 通勤変更届 from migration 136, one pair per side. The rate table is loaded
+     once and every distance is banded from it in code. */
+  const [dailyRate, rates, calendar] = await Promise.all([
     applicantDailyRate(client, applicantId),
-    resolveCommuteRates(client, applicantId, distanceKm),
+    loadCommuteRateTable(client, applicantId),
     loadSpanCalendar(client, data),
   ]);
   const workDays = resolveWorkDays(data?.change_date, calendar);
 
   return {
     _daily_rate:          dailyRate,
-    _commute_cap:         commute.cap,
-    _commute_allowance:   commute.allowance,
+    _commute_cap:         rates.cap,
+    /* Versions before 136: one distance, not gated by a mode (there was none). */
+    _commute_allowance:   bandFor(rates.bands, parseDistanceKm(data?.home_distance)),
+    _old_allowance:       sideAllowance(data?.old_mode, parseDistanceKm(data?.old_distance), rates.bands),
+    _new_allowance:       sideAllowance(data?.new_mode, parseDistanceKm(data?.new_distance), rates.bands),
     _scheduled_work_days: workDays.scheduled,
     _days_before_change:  workDays.before,
     _calendar:            calendar,

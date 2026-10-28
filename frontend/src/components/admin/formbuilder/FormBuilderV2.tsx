@@ -897,6 +897,9 @@ export default function FormBuilderV2({
                     siblingNames={selSiblings.filter((_, j) => j !== selectedIndex).map((x) => x.name)}
                     siblingFields={selSiblings.filter((_, j) => j !== selectedIndex)}
                     rootFields={editingChild ? currentFields : []}
+                    formLeaves={editingChild && selTopField?.type === 'repeat_group'
+                      ? undefined
+                      : currentFields.flatMap((x) => (x.type === 'field_group' ? (x.fields ?? []) : [x]))}
                     computedFieldNames={computedFieldNames}
                     isCustomRenderer={isCustomRenderer}
                     isChild={editingChild}

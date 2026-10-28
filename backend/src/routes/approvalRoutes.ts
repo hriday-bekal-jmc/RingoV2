@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { query, withTransaction } from '../config/db';
-import { isAdminUser, requireAuth } from '../middlewares/authMiddleware';
+import { requireAuth } from '../middlewares/authMiddleware';
 import { assertCanActOnStep, httpErr } from '../middlewares/authz';
 import { mutationLimiter } from '../middlewares/rateLimit';
 import { insertOutboxEvent } from '../services/eventOutbox';
@@ -14,7 +14,7 @@ import { swrJson, SWR_HARD_TTL_SEC, invalidateCachePattern } from '../services/c
 import type pg from 'pg';
 import { canSeeAllApplications } from '../services/capabilities';
 import { ROUTE_ACTIVE_STATUSES, canActOnStatus, stepActionable } from '../services/stepGate';
-import { resolveActingAuthority } from '../middlewares/authz';
+import { resolveActingAuthority, isMasterAdmin } from '../middlewares/authz';
 import {
   selectableReturnTargets, planRewoundRound, nextRoundOffset, ordinalOf,
   type StepRow,
@@ -269,7 +269,7 @@ async function processSingleApprove(
   payment: PaymentEntry = {},
 ): Promise<Record<string, unknown>> {
   const userId  = actor.id;
-  const isAdmin = isAdminUser(actor);
+  const isAdmin = isMasterAdmin(actor);
   let recipients: string[] = [];
   const result = await withTransaction(async (client: pg.PoolClient) => {
     const appRow = await client.query(
@@ -306,7 +306,7 @@ async function processSingleApprove(
     const actedAs = await resolveActingAuthority(client, actor, appId, currentStep);
 
     // Segregation of duties on legacy unassigned steps: whoever approved the previous step
-    // may not approve the next one too. Admins excepted (they unblock stuck routes).
+    // may not approve the next one too. Master admin excepted (unblocks stuck routes).
     if (!isAdmin && !currentStep.approver_id) {
       /* Scoped to THIS stage and THIS round. It was stage = 'RINGI' hardcoded with no
          round filter, which is wrong two ways and was already wrong before rewinds

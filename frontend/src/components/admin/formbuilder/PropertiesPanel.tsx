@@ -171,7 +171,7 @@ function slugify(s: string): string {
 
 // ─────────────────────────────────────────────────────────────────────────────
 export default function PropertiesPanel({
-  field, index, total, siblingNames, siblingFields, rootFields = [], computedFieldNames, otherSchemaFields,
+  field, index, total, siblingNames, siblingFields, rootFields = [], formLeaves, computedFieldNames, otherSchemaFields,
   isCustomRenderer, isChild, isSettlementField, onUpdate, onRemove, onMove, onDuplicate,
 }: {
   field: FormField;
@@ -183,6 +183,11 @@ export default function PropertiesPanel({
    *  lets a row field (e.g. daily travel_date) reference an outer field (e.g.
    *  departure_date) for date/time rules, same as it already can in the schema. */
   rootFields?: FormField[];
+  /** Every field in the form with 項目グループ opened up (repeat groups stay whole) —
+   *  what the "auto-fill another field" targets can actually reach at runtime, since
+   *  form values are flat by name. Undefined inside a repeat row: there the target must
+   *  be a column of the same row. */
+  formLeaves?: FormField[];
   computedFieldNames: string[];
   otherSchemaFields: FormField[];
   isCustomRenderer?: boolean;
@@ -237,11 +242,17 @@ export default function PropertiesPanel({
   const FieldRef = ({ value, onChange, placeholder, only }: {
     value?: string; onChange: (v: string | undefined) => void; placeholder: string; only?: (f: FormField) => boolean;
   }) => {
-    const opts = only ? siblingFields.filter(only) : siblingFields;
+    /* Siblings only used to hide a target inside another 項目グループ — 通勤変更届's
+       変更(予定)日 → 変更月度 showed as unset although it was set and working. */
+    const pool = formLeaves ? formLeaves.filter((f) => f.name !== field.name) : siblingFields;
+    const opts = only ? pool.filter(only) : pool;
+    /* A stored target the list cannot offer is still shown, never rendered as blank. */
+    const orphan = value && !opts.some((f) => f.name === value);
     return (
       <select value={value ?? ''} onChange={(e) => onChange(e.target.value || undefined)} className="select text-xs w-full">
         <option value="">{placeholder}</option>
         {opts.map((f) => <option key={f.name} value={f.name}>{f.label || f.name}</option>)}
+        {orphan && <option value={value}>{value} {en ? '(not found)' : '（見つかりません）'}</option>}
       </select>
     );
   };
@@ -375,9 +386,19 @@ export default function PropertiesPanel({
                   label={en ? 'Thousands separators (1,234)' : '3桁区切り（カンマ）'}
                   hint={en ? 'Show commas in read/detail views — for money amounts.' : '詳細・表示画面でカンマ区切り表示（金額向け）。'} />
                 <Toggle checked={field.money ?? false} accent="teal"
-                  onChange={(v) => onUpdate({ money: v || undefined })}
+                  onChange={(v) => onUpdate({ money: v || undefined, decimal: v ? undefined : field.decimal })}
                   label={en ? 'Currency amount (円)' : '金額（円）'}
                   hint={en ? 'Comma-format while typing + 円 suffix; shows 40,000円 on detail/approval pages.' : '入力中もカンマ区切り＋円表示。詳細・承認画面でも 40,000円 表示。'} />
+                {/* Not for 金額 (whole yen — the money input keeps digits only) and not for a
+                    calculated field (nobody types into it). Off by default on purpose: without
+                    it the box takes whole numbers only, which is right for 人数/日数. */}
+                {!field.money && !field.computed && (
+                  <Toggle checked={field.decimal ?? false} accent="teal"
+                    onChange={(v) => onUpdate({ decimal: v || undefined })}
+                    label={en ? 'Allow decimals (12.3)' : '小数を許可（12.3）'}
+                    hint={en ? 'For distances, hours, rates… Off = whole numbers only (人数, 日数).'
+                             : '距離・時間・率などに。オフの場合は整数のみ（人数・日数など）。'} />
+                )}
                 <Toggle checked={field.auto_number ?? false} accent="teal"
                   onChange={(v) => onUpdate({ auto_number: v || undefined })}
                   label={en ? 'Auto row number (1, 2, 3…)' : '連番を自動付与（1, 2, 3…）'}

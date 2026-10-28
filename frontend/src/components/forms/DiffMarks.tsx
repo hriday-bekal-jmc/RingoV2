@@ -53,7 +53,28 @@ export function DiffBadge({ diff, lang }: { diff?: FieldDiff; lang: string }) {
 export function RingiBaseline({ field, diff, long, lang, compact = false }: {
   field: any; diff?: FieldDiff; long: boolean; lang: string; compact?: boolean;
 }) {
-  if (!diff?.changed || long) return null;
+  if (!diff?.changed) return null;
+  /* 参加者: the list is long, but WHO changed is short — and is the whole question. */
+  if (diff.people) {
+    const { added, removed, from, to } = diff.people;
+    const en = lang === 'en';
+    return (
+      <div className={`mt-1.5 pt-1.5 border-t border-amber-200/70 font-medium normal-case tracking-normal space-y-0.5 ${
+        compact ? 'text-[10px]' : 'text-[11px]'
+      }`}>
+        {added.length > 0 && (
+          <p className="text-emerald-700">＋ {en ? 'Added' : '追加'}: {added.join('、')}</p>
+        )}
+        {removed.length > 0 && (
+          <p className="text-rose-600">− {en ? 'Removed' : '削除'}: {removed.join('、')}</p>
+        )}
+        <p className="text-amber-600">
+          ⟵ {en ? 'Application' : '稟議'}: {from}{en ? '' : '名'} → {to}{en ? '' : '名'}
+        </p>
+      </div>
+    );
+  }
+  if (long) return null;
   /* undefined = the 稟議 side was blank, so there is no "from" to show — the applicant
      supplied something new rather than editing an existing figure. */
   const v = diff.ringiValue;

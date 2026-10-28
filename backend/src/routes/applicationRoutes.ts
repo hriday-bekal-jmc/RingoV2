@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { query, pool, withTransaction } from '../config/db';
 import { requireAuth } from '../middlewares/authMiddleware';
-import { assertCanReadApp } from '../middlewares/authz';
+import { assertCanReadApp, isMasterAdmin } from '../middlewares/authz';
 import { can } from '../services/capabilities';
 import { mutationLimiter } from '../middlewares/rateLimit';
 import { skipStepsThroughApplicant, type ResolvedStep } from '../services/approvalStepService';
@@ -1590,12 +1590,11 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     );
     const ownTurn = !!myPendingStep && isCurrentStep(myPendingStep);
 
-    /* can() is the single capability resolver, and it already returns true for is_admin —
-     * so this one call covers both 管理者代行 and 全社承認. Never hand-roll the flag check:
-     * per-user grants live in cap_overrides and a raw `role === …` test misses them. */
+    /* Same predicate the resolver uses — master admin only (管理者代行). is_admin and
+     * 全社承認 no longer grant acting, so they must not draw buttons either. */
     const override = !ownTurn
       && stepsRes.rows.some(isCurrentStep)
-      && await can(req.user, 'can_approve_all');
+      && isMasterAdmin(req.user);
 
     const can_approve = ownTurn || override;
 
@@ -1732,10 +1731,10 @@ router.post('/:id/cancel', async (req: Request, res: Response): Promise<void> =>
         { id: string; applicant_id: string; status: string; application_number: string | null } | undefined;
       if (!app) throw Object.assign(new Error('申請が見つかりません'), { status: 404 });
 
-      // The applicant owns this action. An admin may also cancel — recorded as such, never
-      // silently attributed to the applicant.
+      // The applicant owns this action. The master admin may also cancel (管理者代行) —
+      // recorded as such, never silently attributed to the applicant.
       const isOwner = app.applicant_id === req.user!.id;
-      const isAdmin = req.user!.is_admin === true;
+      const isAdmin = isMasterAdmin(req.user);
       if (!isOwner && !isAdmin) {
         throw Object.assign(new Error('この申請を取り消す権限がありません'), { status: 403 });
       }

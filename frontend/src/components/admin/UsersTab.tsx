@@ -510,7 +510,6 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
     can_settle:      ['/accounting'],
     can_admin:       ['/admin'],
     can_approve:     ['/approvals', '/approval-history'],
-    can_approve_all: ['/approvals', '/approval-history'],
   };
   const toggleCap = (cap: string) => {
     const turningOn = !capOverrides.includes(cap);
@@ -887,9 +886,10 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
             </p>
             <div className="space-y-2">
               {([
-                { cap: 'can_approve_all', labelJa: '全社承認',           labelEn: 'Company-wide approval',
-                  hintJa: '全ての申請を閲覧・承認できます（操作は監査ログに記録）',
-                  hintEn: 'View and approve any application (recorded in the audit log)' },
+                /* 全社承認 removed (管理者代行承認も廃止): acting on someone else's route is
+                   env MASTER_ADMIN_EMAILS only. Existing can_approve_all rows stay in
+                   ALL_CAPS and are saved back untouched — the server now reads them as
+                   view-only, so nobody loses 閲覧. */
                 { cap: 'can_view_all',    labelJa: '全社閲覧（閲覧のみ）', labelEn: 'Company-wide view (read-only)',
                   hintJa: '全ての申請を閲覧できます。操作はできません',
                   hintEn: 'View any application. No actions.' },

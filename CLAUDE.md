@@ -120,7 +120,7 @@ Single resolver: **`backend/src/services/capabilities.ts` → `can(actor, cap)`*
 | `can_settle` | 精算管理アクセス — accounting page + read apps that entered the settlement pipeline |
 | `can_admin` | 管理者パネル, but **cannot** grant permissions or create admins |
 | `can_view_all` | 全社閲覧 — read everything, no actions |
-| `can_approve_all` | 全社承認 — read + act on any step, **audited** (`OUT_OF_ROUTE_APPROVAL`) |
+| `can_approve_all` | legacy 全社承認 — now **read-only** (toggle hidden). Acting on someone else's step = env `MASTER_ADMIN_EMAILS` only (管理者代行, audited `OUT_OF_ROUTE_APPROVAL`; each login → `MASTER_ADMIN_LOGIN` audit + Chat post to `MASTER_ADMIN_LOGIN_WEBHOOK`). `is_admin` alone cannot act on others' routes. |
 
 Per-user rows in `user_capability_overrides` are **tri-state**: no row = inherit the role,
 `ALLOW` = grant, `DENY` = revoke despite the role. The UI shows the *effective* value and

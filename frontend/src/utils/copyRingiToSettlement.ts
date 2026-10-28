@@ -10,6 +10,7 @@ export interface MinField {
   computed?: boolean;
   fields?:   MinField[];
   copy_from?: string;
+  row_compare_with?: string; // settlement field's ringi counterpart for list rows / diff
   count_field?: string; // user_picker: sibling field that holds the selected count
 }
 

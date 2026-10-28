@@ -236,254 +236,271 @@ export default function NewApplication() {
           </div>
         </div>
       </ConfirmDialog>
-      <div className="max-w-3xl mx-auto space-y-5">
-        {/* 戻る. Was `md:hidden`, so only phones ever had a way out of a half-filled form —
-            on desktop the only escape was the sidebar or the browser's own back button.
-            `navigate(-1)` rather than a hard `/applications/new`: arriving here from 申請履歴
-            via 「コピーして新規申請」 should go back to 申請履歴, not to a template picker the
-            user never saw. */}
-        <button
-          type="button"
-          onClick={goBack}
-          className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors"
-        >
-          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
-          </svg>
-          {lang === 'en' ? 'Back' : '戻る'}
-        </button>
-
-        {/* Copy-source chip — traceability back to the application this was copied from */}
-        {copyFromId && copySource && (
-          <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-50 border border-sky-200/60 text-sky-700 text-xs font-semibold animate-fade-up">
-            <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
+      {/* 入力フォームを画面の最上部に、承認ルートは右側（PC）・最下部（スマホ）へ.
+          PC: the page fills <main> (lg:h-full — Layout gives main a definite height) and the
+          two columns scroll INDEPENDENTLY, so the route never scrolls off-screen while the
+          form is filled in. Deliberately no 100dvh: Layout.tsx documents viewport units
+          freezing at a stale value after a native file picker, and this form uploads files.
+          Phone: one column in DOM order — the form first, the route under it. */}
+      <div className="max-w-6xl mx-auto space-y-5 lg:space-y-0 lg:h-full lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[minmax(0,1fr)] lg:gap-6">
+        <div className="space-y-5 lg:min-h-0 lg:overflow-y-auto ringo-scroll lg:pr-3">
+          {/* 戻る. Was `md:hidden`, so only phones ever had a way out of a half-filled form —
+              on desktop the only escape was the sidebar or the browser's own back button.
+              `navigate(-1)` rather than a hard `/applications/new`: arriving here from 申請履歴
+              via 「コピーして新規申請」 should go back to 申請履歴, not to a template picker the
+              user never saw. */}
+          <button
+            type="button"
+            onClick={goBack}
+            className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
             </svg>
-            {lang === 'en' ? 'Copied from' : 'コピー元'}: <span className="font-mono">{copySource.application_number ?? copySource.id.slice(0, 8)}</span>
-          </div>
-        )}
+            {lang === 'en' ? 'Back' : '戻る'}
+          </button>
 
-        {/* Loading / Error — delayed so a fast template fetch shows no flash */}
-        {showTemplateLoader && (
-          <div className="card flex items-center gap-3 text-warmgray-400 py-10 justify-center">
-            <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
-              <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-              <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
-            </svg>
-            {t('form_loading')}
-          </div>
-        )}
-        {templateError && (
-          <div className="card text-ringo-600 text-sm text-center py-8">
-            {t('form_load_error')}
-          </div>
-        )}
+          {/* Copy-source chip — traceability back to the application this was copied from */}
+          {copyFromId && copySource && (
+            <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-sky-50 border border-sky-200/60 text-sky-700 text-xs font-semibold animate-fade-up">
+              <svg className="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
+              </svg>
+              {lang === 'en' ? 'Copied from' : 'コピー元'}: <span className="font-mono">{copySource.application_number ?? copySource.id.slice(0, 8)}</span>
+            </div>
+          )}
 
-        {/* Route preview panel — shown for every pattern. Stage = SETTLEMENT when
-            pattern_id=2 (direct settlement), RINGI otherwise. Selector + timeline
-            identical to other application flows. */}
+          {/* Loading / Error — delayed so a fast template fetch shows no flash */}
+          {showTemplateLoader && (
+            <div className="card flex items-center gap-3 text-warmgray-400 py-10 justify-center">
+              <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+              </svg>
+              {t('form_loading')}
+            </div>
+          )}
+          {templateError && (
+            <div className="card text-ringo-600 text-sm text-center py-8">
+              {t('form_load_error')}
+            </div>
+          )}
+
+          {/* TransportationForm reads defaultValues once at mount (no reactive
+              reset) — hold off rendering until the copy source has arrived. */}
+          {template && template.component_type === 'transportation' && !waitingForCopySource && (
+            <TransportationForm
+              template={template}
+              onSubmit={handleFormSubmit}
+              onDraft={handleDraft}
+              disabled={routePreview?.department_has_route === false}
+              defaultValues={copyTransportDefaults}
+            />
+          )}
+          {template && template.component_type !== 'transportation' && (
+            <DynamicForm
+              template={template}
+              onSubmit={handleFormSubmit}
+              onDraft={handleDraft}
+              // pattern_id=2 → settlement-only form. Renders schema fields w/ "Settlement" header label.
+              isSettlementPhase={template.pattern_id === 2}
+              disabled={routePreview?.department_has_route === false}
+              initialValues={copyInitialValues}
+              onAmountChange={setRouteAmount}
+            />
+          )}
+        </div>
+
+        {/* 承認ルート — moved here from the top of the page, otherwise unchanged. */}
         {template && (
-          <div className="card space-y-4">
-            {/* Collapsible header */}
-            <button
-              type="button"
-              className="flex items-center justify-between w-full text-left group"
-              onClick={() => setRouteExpanded(e => !e)}
-            >
-              <div>
-                <p className="section-title mb-0">
-                  {template.pattern_id === 2 ? (lang === 'ja' ? '精算承認ルート' : 'Settlement Route') : t('route_approval')}
-                </p>
-                {!routeExpanded && selectedRoute && (
-                  <p className="text-xs text-warmgray-400 mt-0.5">
-                    {selectedRoute.steps.length}{lang === 'ja' ? 'ステップ' : ' steps'} — {selectedRoute.name}
-                  </p>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {routeLoading && (
-                  <svg className="animate-spin w-3 h-3 text-warmgray-400" fill="none" viewBox="0 0 24 24">
-                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
-                  </svg>
-                )}
-                <svg className={`w-4 h-4 text-warmgray-400 transition-transform duration-200 ${routeExpanded ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-                </svg>
-              </div>
-            </button>
-
-            {/* Expandable content */}
-            {routeExpanded && (
-              <div className="space-y-4">
-                {routePreview && !routePreview.department_has_route && (
-                  <div className="flex items-start gap-2.5 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
-                    <span className="text-base">⚠️</span>
-                    <p>
-                      {lang === 'ja'
-                        ? 'このフォームの承認パターンが設定されていません。管理者にお問い合わせください。'
-                        : 'No approval pattern configured for this form. Contact your admin.'}
+          <aside className="space-y-4 lg:min-h-0 lg:overflow-y-auto ringo-scroll lg:pr-1">
+            {/* Route preview panel — shown for every pattern. Stage = SETTLEMENT when
+                pattern_id=2 (direct settlement), RINGI otherwise. Selector + timeline
+                identical to other application flows. */}
+            {template && (
+              <div className="card space-y-4">
+                {/* Collapsible header */}
+                <button
+                  type="button"
+                  className="flex items-center justify-between w-full text-left group"
+                  onClick={() => setRouteExpanded(e => !e)}
+                >
+                  <div>
+                    <p className="section-title mb-0">
+                      {template.pattern_id === 2 ? (lang === 'ja' ? '精算承認ルート' : 'Settlement Route') : t('route_approval')}
                     </p>
-                  </div>
-                )}
-
-                {routePreview && (routePreview.all_patterns?.length ?? 0) > 1 && (
-                  <div className="space-y-1.5">
-                    <label className="label">{t('route_select')}</label>
-                    <CustomSelect
-                      options={(routePreview.all_patterns ?? []).map((p) => ({
-                        value: p.id,
-                        label: `${p.name}${p.is_default ? t('route_default_suffix') : ''}`,
-                      }))}
-                      value={selectedPatternId}
-                      onChange={setSelectedPatternId}
-                    />
-                  </div>
-                )}
-
-                {/* The card used to render NOTHING here until the fetch resolved, so it
-                    was its header and no more — then the timeline dropped in at full
-                    height and shoved the buttons below it down the page. That jump is
-                    what reads as 「急に出てくる」.
-
-                    The skeleton reserves the same height so the card is its final size
-                    from the first paint. Shown ONLY when there is nothing to draw yet:
-                    on a refetch (amount typed, pattern switched) `placeholderData` keeps
-                    the previous timeline on screen, and swapping that for a skeleton
-                    would reintroduce exactly the glitch that option was added to stop. */}
-                {!selectedRoute && (
-                  <div className="bg-white/40 backdrop-blur-sm rounded-xl border border-white/60 p-4"
-                       aria-hidden="true">
-                    <div className="flex items-center gap-3 animate-pulse motion-reduce:animate-none">
-                      {[0, 1, 2].map((i) => (
-                        <div key={i} className="flex items-center gap-3 shrink-0">
-                          <div className="flex flex-col items-center gap-1.5">
-                            <div className="w-9 h-9 rounded-full bg-warmgray-200/70" />
-                            <div className="w-12 h-2 rounded bg-warmgray-200/50" />
-                          </div>
-                          {i < 2 && <div className="w-8 h-0.5 rounded bg-warmgray-200/50" />}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {selectedRoute && selectedRoute.steps.length > 0 && (
-                  <div className="bg-white/40 backdrop-blur-sm rounded-xl border border-white/60 p-4 overflow-x-auto">
-                    <RouteTimeline
-                      steps={selectedRoute.steps}
-                      originLabel={t('route_applicant_node')}
-                      doneLabel={t('route_done_node')}
-                      accent={template.pattern_id === 2 ? 'teal' : 'ringo'}
-                      lang={lang}
-                    />
-                    {/* Says so instead of implying the drawn route is final. Shown only
-                        while an AMOUNT rule is still undecided — once the amount is in,
-                        the greying above IS the answer and this would contradict it. */}
-                    {routePreview?.amount_dependent && (
-                      <p className="mt-2 text-[11px] text-warmgray-500">
-                        {lang === 'en'
-                          ? 'Some approvals may be skipped depending on the amount entered.'
-                          : '金額により、一部の承認が省略される場合があります。'}
+                    {!routeExpanded && selectedRoute && (
+                      <p className="text-xs text-warmgray-400 mt-0.5">
+                        {selectedRoute.steps.length}{lang === 'ja' ? 'ステップ' : ' steps'} — {selectedRoute.name}
                       </p>
                     )}
                   </div>
-                )}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {routeLoading && (
+                      <svg className="animate-spin w-3 h-3 text-warmgray-400" fill="none" viewBox="0 0 24 24">
+                        <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                        <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8z" />
+                      </svg>
+                    )}
+                    <svg className={`w-4 h-4 text-warmgray-400 transition-transform duration-200 ${routeExpanded ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+                    </svg>
+                  </div>
+                </button>
 
-                {/* Empty route → say EXACTLY which slots need an approver for this
-                    user, so the admin fills those specific ones (not a guess). */}
-                {selectedRoute && selectedRoute.steps.length === 0 && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-800 space-y-1.5">
-                    <p className="font-semibold">{t('route_no_steps')}</p>
-                    {(routePreview?.unassigned_slots?.length ?? 0) > 0 && (
-                      <div className="text-xs text-amber-700">
-                        <span className="font-semibold">{lang === 'ja' ? '承認者が未設定のスロット：' : 'Slots with no approver:'}</span>
-                        <div className="mt-1 flex flex-wrap gap-1.5">
-                          {routePreview!.unassigned_slots!.map((s) => (
-                            <span key={s.slot_code} className="inline-flex items-center px-2 py-0.5 rounded-full bg-white border border-amber-200 font-medium">
-                              {s.label}
-                            </span>
+                {/* Expandable content */}
+                {routeExpanded && (
+                  <div className="space-y-4">
+                    {routePreview && !routePreview.department_has_route && (
+                      <div className="flex items-start gap-2.5 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-4 py-3">
+                        <span className="text-base">⚠️</span>
+                        <p>
+                          {lang === 'ja'
+                            ? 'このフォームの承認パターンが設定されていません。管理者にお問い合わせください。'
+                            : 'No approval pattern configured for this form. Contact your admin.'}
+                        </p>
+                      </div>
+                    )}
+
+                    {routePreview && (routePreview.all_patterns?.length ?? 0) > 1 && (
+                      <div className="space-y-1.5">
+                        <label className="label">{t('route_select')}</label>
+                        <CustomSelect
+                          options={(routePreview.all_patterns ?? []).map((p) => ({
+                            value: p.id,
+                            label: `${p.name}${p.is_default ? t('route_default_suffix') : ''}`,
+                          }))}
+                          value={selectedPatternId}
+                          onChange={setSelectedPatternId}
+                        />
+                      </div>
+                    )}
+
+                    {/* The card used to render NOTHING here until the fetch resolved, so it
+                        was its header and no more — then the timeline dropped in at full
+                        height and shoved the buttons below it down the page. That jump is
+                        what reads as 「急に出てくる」.
+
+                        The skeleton reserves the same height so the card is its final size
+                        from the first paint. Shown ONLY when there is nothing to draw yet:
+                        on a refetch (amount typed, pattern switched) `placeholderData` keeps
+                        the previous timeline on screen, and swapping that for a skeleton
+                        would reintroduce exactly the glitch that option was added to stop. */}
+                    {!selectedRoute && (
+                      <div className="bg-white/40 backdrop-blur-sm rounded-xl border border-white/60 p-4"
+                           aria-hidden="true">
+                        {/* Stacked like the timeline it stands in for — a horizontal skeleton
+                            would swap for a TALL vertical route and jump the column. */}
+                        <div className="flex flex-col items-center gap-2 animate-pulse motion-reduce:animate-none">
+                          {[0, 1, 2].map((i) => (
+                            <div key={i} className="flex flex-col items-center gap-2 shrink-0">
+                              <div className="flex flex-col items-center gap-1.5">
+                                <div className="w-9 h-9 rounded-full bg-warmgray-200/70" />
+                                <div className="w-12 h-2 rounded bg-warmgray-200/50" />
+                              </div>
+                              {i < 2 && <div className="w-0.5 h-5 rounded bg-warmgray-200/50" />}
+                            </div>
                           ))}
                         </div>
-                        <p className="mt-1.5 text-[11px] text-amber-600">
-                          {lang === 'ja'
-                            ? '管理 › メンバー › 該当ユーザーのルート設定で、上記スロットに承認者を割り当ててください。'
-                            : 'Assign approvers to the slots above in Admin › Members › this user’s route settings.'}
-                        </p>
+                      </div>
+                    )}
+
+                    {selectedRoute && selectedRoute.steps.length > 0 && (
+                      <div className="bg-white/40 backdrop-blur-sm rounded-xl border border-white/60 p-4">
+                        <RouteTimeline
+                          steps={selectedRoute.steps}
+                          originLabel={t('route_applicant_node')}
+                          doneLabel={t('route_done_node')}
+                          accent={template.pattern_id === 2 ? 'teal' : 'ringo'}
+                          lang={lang}
+                          orientation="vertical"
+                        />
+                        {/* Says so instead of implying the drawn route is final. Shown only
+                            while an AMOUNT rule is still undecided — once the amount is in,
+                            the greying above IS the answer and this would contradict it. */}
+                        {routePreview?.amount_dependent && (
+                          <p className="mt-2 text-[11px] text-warmgray-500">
+                            {lang === 'en'
+                              ? 'Some approvals may be skipped depending on the amount entered.'
+                              : '金額により、一部の承認が省略される場合があります。'}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Empty route → say EXACTLY which slots need an approver for this
+                        user, so the admin fills those specific ones (not a guess). */}
+                    {selectedRoute && selectedRoute.steps.length === 0 && (
+                      <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-sm text-amber-800 space-y-1.5">
+                        <p className="font-semibold">{t('route_no_steps')}</p>
+                        {(routePreview?.unassigned_slots?.length ?? 0) > 0 && (
+                          <div className="text-xs text-amber-700">
+                            <span className="font-semibold">{lang === 'ja' ? '承認者が未設定のスロット：' : 'Slots with no approver:'}</span>
+                            <div className="mt-1 flex flex-wrap gap-1.5">
+                              {routePreview!.unassigned_slots!.map((s) => (
+                                <span key={s.slot_code} className="inline-flex items-center px-2 py-0.5 rounded-full bg-white border border-amber-200 font-medium">
+                                  {s.label}
+                                </span>
+                              ))}
+                            </div>
+                            <p className="mt-1.5 text-[11px] text-amber-600">
+                              {lang === 'ja'
+                                ? '管理 › メンバー › 該当ユーザーのルート設定で、上記スロットに承認者を割り当ててください。'
+                                : 'Assign approvers to the slots above in Admin › Members › this user’s route settings.'}
+                            </p>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
                 )}
               </div>
             )}
-          </div>
-        )}
 
-        {/* Two-stage flow banner — ONLY for pattern_id=3 (ringi → settle).
-            Hidden for pattern_id=2 (direct settlement, single phase) and transportation. */}
-        {template?.pattern_id === 3 && template?.component_type !== 'transportation' && (
-          <div className="card !py-3 !px-4 border border-teal-200/60 bg-teal-50/40 space-y-2">
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-widest text-teal-600">{t('two_stage_flow_label')}</span>
-              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-teal-100 text-teal-700 border border-teal-200/60">💴 {t('two_stage_badge')}</span>
-            </div>
-            {/* Visual 3-phase chain */}
-            <div className="flex items-center gap-2 flex-wrap text-[11px] text-warmgray-600">
-              {/* Phase 1: RINGI */}
-              <div className="flex items-center gap-1.5">
-                <span className="w-5 h-5 rounded-full bg-ringo-500 flex items-center justify-center text-white text-[9px] font-bold shrink-0">1</span>
-                <span className="font-medium">{t('phase_ringi')}</span>
+            {/* Two-stage flow banner — ONLY for pattern_id=3 (ringi → settle).
+                Hidden for pattern_id=2 (direct settlement, single phase) and transportation. */}
+            {template?.pattern_id === 3 && template?.component_type !== 'transportation' && (
+              <div className="card !py-3 !px-4 border border-teal-200/60 bg-teal-50/40 space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-widest text-teal-600">{t('two_stage_flow_label')}</span>
+                  <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-teal-100 text-teal-700 border border-teal-200/60">💴 {t('two_stage_badge')}</span>
+                </div>
+                {/* Visual 3-phase chain */}
+                <div className="flex items-center gap-2 flex-wrap text-[11px] text-warmgray-600">
+                  {/* Phase 1: RINGI */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-ringo-500 flex items-center justify-center text-white text-[9px] font-bold shrink-0">1</span>
+                    <span className="font-medium">{t('phase_ringi')}</span>
+                  </div>
+                  <svg className="w-3 h-3 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                  </svg>
+                  {/* Phase 2: 精算入力 (user action) */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-amber-400 flex items-center justify-center text-white text-[9px] font-bold shrink-0">2</span>
+                    <span className="font-medium">{t('phase_waiting_settle')}</span>
+                  </div>
+                  <svg className="w-3 h-3 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                  </svg>
+                  {/* Phase 3: Settlement approval */}
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-teal-500 flex items-center justify-center text-white text-[9px] font-bold shrink-0">3</span>
+                    <span className="font-medium">{t('phase_settlement')}</span>
+                  </div>
+                  <svg className="w-3 h-3 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
+                  </svg>
+                  <div className="flex items-center gap-1.5">
+                    <span className="w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center text-white text-[10px] shrink-0">✓</span>
+                    <span className="font-medium">{t('route_done_node')}</span>
+                  </div>
+                </div>
+                <p className="text-[11px] text-teal-700">{t('two_stage_hint')}</p>
               </div>
-              <svg className="w-3 h-3 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-              </svg>
-              {/* Phase 2: 精算入力 (user action) */}
-              <div className="flex items-center gap-1.5">
-                <span className="w-5 h-5 rounded-full bg-amber-400 flex items-center justify-center text-white text-[9px] font-bold shrink-0">2</span>
-                <span className="font-medium">{t('phase_waiting_settle')}</span>
-              </div>
-              <svg className="w-3 h-3 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-              </svg>
-              {/* Phase 3: Settlement approval */}
-              <div className="flex items-center gap-1.5">
-                <span className="w-5 h-5 rounded-full bg-teal-500 flex items-center justify-center text-white text-[9px] font-bold shrink-0">3</span>
-                <span className="font-medium">{t('phase_settlement')}</span>
-              </div>
-              <svg className="w-3 h-3 text-warmgray-300 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
-              </svg>
-              <div className="flex items-center gap-1.5">
-                <span className="w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center text-white text-[10px] shrink-0">✓</span>
-                <span className="font-medium">{t('route_done_node')}</span>
-              </div>
-            </div>
-            <p className="text-[11px] text-teal-700">{t('two_stage_hint')}</p>
-          </div>
-        )}
+            )}
 
-        {/* TransportationForm reads defaultValues once at mount (no reactive
-            reset) — hold off rendering until the copy source has arrived. */}
-        {template && template.component_type === 'transportation' && !waitingForCopySource && (
-          <TransportationForm
-            template={template}
-            onSubmit={handleFormSubmit}
-            onDraft={handleDraft}
-            disabled={routePreview?.department_has_route === false}
-            defaultValues={copyTransportDefaults}
-          />
-        )}
-        {template && template.component_type !== 'transportation' && (
-          <DynamicForm
-            template={template}
-            onSubmit={handleFormSubmit}
-            onDraft={handleDraft}
-            // pattern_id=2 → settlement-only form. Renders schema fields w/ "Settlement" header label.
-            isSettlementPhase={template.pattern_id === 2}
-            disabled={routePreview?.department_has_route === false}
-            initialValues={copyInitialValues}
-            onAmountChange={setRouteAmount}
-          />
+          </aside>
         )}
       </div>
     </Layout>

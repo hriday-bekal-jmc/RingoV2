@@ -4,6 +4,7 @@
 import type pg from 'pg';
 import { query } from '../config/db';
 import { can, capsOf } from '../services/capabilities';
+import { MASTER_ADMIN_EMAILS } from '../config/env';
 export type { Actor };
 
 /**
@@ -48,10 +49,17 @@ interface Actor {
   id: string;
   role: string;
   is_admin?: boolean | null;
+  email?: string | null;
   cap_overrides: string[] | null | undefined;
 }
 
 const actorIsAdmin = (actor: Actor): boolean => Boolean(actor.is_admin);
+
+/** 管理者代行 — env MASTER_ADMIN_EMAILS only. Not is_admin, not a capability: no admin
+ *  panel toggle can hand out the right to act on someone else's route. Missing email =
+ *  false (fails closed). */
+export const isMasterAdmin = (actor: { email?: string | null } | null | undefined): boolean =>
+  Boolean(actor?.email) && MASTER_ADMIN_EMAILS.has(String(actor!.email).toLowerCase());
 
 /**
  * Can the actor READ this application?
@@ -141,22 +149,19 @@ export async function resolveActingAuthority(
   // Unassigned step — legacy routes only; the slot system always sets approver_id. Nobody
   // in particular was expected, so there is no discrepancy to surface: SELF.
   if (!step.approver_id) {
-    if (!(await can(actor, 'can_approve')) && !(await can(actor, 'can_approve_all'))) {
+    if (!(await can(actor, 'can_approve'))) {
       throw httpErr(403, 'この承認ステップを操作する権限がありません');
     }
     return 'SELF';
   }
 
-  // Someone else's step. Overrides exist for covering an absence or unblocking a stuck
-  // route, but they bypass the segregation of duties the route exists to enforce — so each
-  // one is written to audit_logs together with the approver who was supposed to act.
-  // Without that trail the approval history becomes unexplainable, which is the whole
-  // point of this app.
-  const via: ActedAs | null = actorIsAdmin(actor)
-    ? 'ADMIN'
-    : (await can(actor, 'can_approve_all')) ? 'APPROVE_ALL' : null;
-
-  if (!via) throw httpErr(403, 'この承認ステップはあなたに割り当てられていません');
+  // Someone else's step. The only override left is the master admin (emergency account
+  // from env) — ordinary admins and 全社承認 lost it (管理者代行承認も廃止). It bypasses the
+  // segregation of duties the route exists to enforce, so each one is written to
+  // audit_logs together with the approver who was supposed to act.
+  // 'APPROVE_ALL' is no longer PRODUCED; it stays in the union for historical rows.
+  if (!isMasterAdmin(actor)) throw httpErr(403, 'この承認ステップはあなたに割り当てられていません');
+  const via: ActedAs = 'ADMIN';
 
   await client.query(
     `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
@@ -166,7 +171,7 @@ export async function resolveActingAuthority(
       assigned_approver_id: step.approver_id,
       stage:                step.stage,
       step_order:           step.step_order,
-      via:                  via === 'ADMIN' ? 'is_admin' : 'can_approve_all',
+      via:                  'master_admin',
     })],
   );
   return via;
@@ -180,7 +185,7 @@ export async function resolveActingAuthority(
  * Rules:
  *   - app must be in actionable status (caller passes allowedStatuses)
  *   - exactly one PENDING step must exist
- *   - authority via resolveActingAuthority (assignee, admin, or 全社承認 — audited)
+ *   - authority via resolveActingAuthority (assignee, or master admin — audited)
  */
 export async function assertCanActOnStep(
   client: pg.PoolClient,
