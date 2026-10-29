@@ -33,6 +33,7 @@ import { visibleRoundHeaders, roundOf, ordinalOf, rewindTargetOrder } from '../u
 import { settlementDiff, diffCounts } from '../utils/settlementDiff';
 import UserAvatar from '../components/common/UserAvatar';
 import { badgeClass, statusLabelKey } from '../utils/statusStyles';
+import ApplicationPrint from '../components/print/ApplicationPrint';
 import { numericInputMode } from '../utils/numericInputMode';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -56,6 +57,8 @@ interface Step {
   acted_as?: string | null;
   actor_name?: string | null;
   actor_avatar?: string | null;
+  /** Actor's current department — PDF 承認欄 only. */
+  actor_department?: string | null;
   comment: string | null;
   acted_at: string | null;
   /** Only on a RETURNED step: the step_order it was sent back to (migration 124).
@@ -73,6 +76,7 @@ interface ApplicationDetail {
   applicant_id?: string;   // present since the cancel feature — drives the owner-only view
   applicant_name: string;
   applicant_avatar?: string | null;
+  applicant_department?: string | null;
   status: string;
   has_settlement: boolean;
   can_approve: boolean;
@@ -1356,6 +1360,10 @@ export default function ApplicationDetail() {
 
   return (
     <Layout title={t('title_history')}>
+      {/* PDFで保存 — paper gets its own document (components/print/ApplicationPrint);
+          the whole screen UI below is hidden in print, so the two layouts never fight. */}
+      <ApplicationPrint app={app} statusLabel={t(statusLabelKey(app.status))} printedAt={printedAt} lang={lang} />
+      <div className="print:hidden">
       {approvalToast && <Toast {...approvalToast} onDismiss={dismissApprovalToast} />}
       {/* Stays on this page after confirming: the record is still readable by its applicant,
           and re-rendering it with the 取り消し banner IS the confirmation that it worked. */}
@@ -1374,29 +1382,6 @@ export default function ApplicationDetail() {
         </svg>
         {back.label}
       </button>
-      {/* Print-only masthead. On screen the sidebar, the page header and the URL all say
-          what this is; on paper none of them exist, so a printed page has to identify
-          itself — which application, whose, in what state, and when it was produced. */}
-      <div className="hidden print:block mb-5 pb-3 border-b-2 border-warmgray-300">
-        <div className="flex items-end justify-between gap-4">
-          <div>
-            <p className="text-lg font-bold text-warmgray-900">{app.template_name}</p>
-            <p className="text-sm font-mono text-warmgray-600 mt-0.5">
-              {app.application_number ?? t('detail_no_number')}
-            </p>
-          </div>
-          <div className="text-right text-[11px] text-warmgray-600 leading-relaxed">
-            <p>{t('detail_applicant_lbl')}: <span className="font-bold">{app.applicant_name}</span></p>
-            <p>{t('detail_submitted_lbl')}: {new Date(app.created_at).toLocaleDateString(dateLocale)}</p>
-            <p>{t(statusLabelKey(app.status))}</p>
-            {printedAt && (
-              <p className="mt-0.5">
-                {lang === 'en' ? 'Printed' : '出力日時'}: {printedAt.toLocaleString(dateLocale)}
-              </p>
-            )}
-          </div>
-        </div>
-      </div>
 
       {/* 重複チェック — the same list the applicant saw at submit, so an approver can
           tell whether a clash was considered rather than missed. Deliberately NOT
@@ -1949,6 +1934,7 @@ export default function ApplicationDetail() {
           )}
         </div>
 
+      </div>
       </div>
     </Layout>
   );

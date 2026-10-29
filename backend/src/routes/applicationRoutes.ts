@@ -1468,6 +1468,8 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
               t.component_type,
               u.full_name AS applicant_name,
               u.avatar_url AS applicant_avatar,
+              /* Current department — printed on the PDF 承認欄 (not stored per application). */
+              ud.name AS applicant_department,
               /* The applicant's own 日当 — same single source the settlement calculation
                  uses. A display that disagrees with what is paid is worse than none. */
               u.daily_allowance_rate::int AS applicant_daily_rate,
@@ -1491,6 +1493,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
        JOIN form_templates t ON a.template_id = t.id
        LEFT JOIN form_template_versions v ON v.id = a.template_version_id
        LEFT JOIN users u ON a.applicant_id = u.id
+       LEFT JOIN departments ud ON ud.id = u.department_id
        LEFT JOIN settlements s ON s.application_id = a.id
        LEFT JOIN users adj_u ON adj_u.id = s.adjusted_by
        WHERE a.id = $1`,
@@ -1551,10 +1554,14 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
               s.comment, s.acted_at, s.approver_id, u.full_name AS approver_name,
               u.avatar_url AS approver_avatar,
               s.acted_by, s.acted_as,
-              act.full_name AS actor_name, act.avatar_url AS actor_avatar
+              act.full_name AS actor_name, act.avatar_url AS actor_avatar,
+              /* PDF 承認欄 — the actor's CURRENT department; departments are not stored
+                 at approval time. */
+              ad.name AS actor_department
        FROM approval_steps s
        LEFT JOIN users u   ON s.approver_id = u.id
        LEFT JOIN users act ON s.acted_by    = act.id
+       LEFT JOIN departments ad ON ad.id = act.department_id
        WHERE s.application_id = $1
        ORDER BY s.stage, s.step_order`,
       [req.params.id],

@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
+import NumberInput from '../components/forms/NumberInput';
 import { useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useScrollEnd } from '../hooks/useScrollEnd';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
@@ -254,13 +255,10 @@ function AmountAdjuster({
               <label className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400">
                 {lang === 'en' ? 'New amount (¥)' : '調整後金額（円）'}
               </label>
-              <input
-                type="number"
-                min={0}
+              {/* text, not type="number" — that flips the Windows IME to 英数 (NumberInput). */}
+              <NumberInput
                 value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                autoFocus
-                className="input tabular-nums"
+                onChange={(v) => setAmount(v === '' ? '' : String(v))}
               />
             </div>
 

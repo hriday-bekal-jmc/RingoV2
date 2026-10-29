@@ -518,7 +518,39 @@
   /* The flex column that holds Header + main also carries a height cap. */
   .h-full, .min-h-0 { height: auto !important; min-height: 0 !important; }
 
-  @page { margin: 12mm; }
+  /* Page number in the margin box (Chrome 131+ / Edge; ignored elsewhere — the
+     document footer still identifies the page's owner). */
+  @page {
+    size: A4;
+    margin: 14mm 13mm 16mm;
+    @bottom-right {
+      content: counter(page) " / " counter(pages);
+      font-size: 8pt;
+      color: #8a8178;
+    }
+  }
+
+  /* PDFで保存 — components/print/ApplicationPrint.tsx. Section heading: a terracotta
+     tick and a hairline, the RINGO accent without spending ink on fills. */
+  .print-doc .print-section {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+    padding-bottom: 3px;
+    border-bottom: 1px solid #ddd6cc;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    break-after: avoid;
+  }
+  .print-doc .print-section::before {
+    content: '';
+    width: 3px;
+    height: 11px;
+    border-radius: 1px;
+    background: #ED3A33; /* ringo-500 */
+  }
 
   /* ── Paper is white ───────────────────────────────────────────────────
      .glass is translucent white with a WHITE border over a cream page — on

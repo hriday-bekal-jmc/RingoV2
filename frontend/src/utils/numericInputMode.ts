@@ -43,3 +43,25 @@ export const numericInputMode = (): 'numeric' | undefined =>
 /** Same rule for fields that accept a decimal point. */
 export const decimalInputMode = (): 'decimal' | undefined =>
   numericInputMode() ? 'decimal' : undefined;
+
+/**
+ * What a plain number field keeps of what was typed: 全角 → 半角 (NFKC), then digits,
+ * one '.' when `decimal`, and a leading '-' when `negative`. Commas and spaces dropped.
+ * Partial input ('12.', '-') is kept so typing can continue; toNumberValue decides
+ * what it is worth.
+ */
+export function toNumberText(raw: string, decimal = false, negative = false): string {
+  const s = raw.normalize('NFKC').replace(/[,\s]/g, '');
+  const neg = negative && s.startsWith('-');
+  let body = s.replace(decimal ? /[^0-9.]/g : /[^0-9]/g, '');
+  const dot = body.indexOf('.');
+  if (dot >= 0) body = body.slice(0, dot + 1) + body.slice(dot + 1).replace(/\./g, '');
+  return (neg ? '-' : '') + body;
+}
+
+/** '' for nothing-yet ('', '-', '.'), the number otherwise. */
+export function toNumberValue(text: string): number | '' {
+  if (text === '' || text === '-' || text === '.' || text === '-.') return '';
+  const n = Number(text);
+  return Number.isFinite(n) ? n : '';
+}

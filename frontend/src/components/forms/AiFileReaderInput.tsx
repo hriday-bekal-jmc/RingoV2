@@ -20,6 +20,7 @@
 //   `computed` total — SumWatcher recomputes it from the rows and would overwrite the AI value.
 
 import { useRef, useState } from 'react';
+import NumberInput from './NumberInput';
 import { useLang } from '../../context/LanguageContext';
 import apiClient from '../../services/apiClient';
 import FileThumb from '../common/FileThumb';
@@ -341,11 +342,10 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
                 {item.type === 'amount' ? (
                   <div className="relative flex-1 min-w-0">
                     <span className="absolute left-2 top-1/2 -translate-y-1/2 text-[10px] text-warmgray-400 pointer-events-none">¥</span>
-                    <input
-                      type="number"
+                    <NumberInput
                       value={item.value}
-                      onChange={(e) => updatePreviewItem(item.key, { value: e.target.value, enabled: true })}
-                      className="input pl-5 text-xs w-full tabular-nums"
+                      onChange={(v) => updatePreviewItem(item.key, { value: v === '' ? '' : String(v), enabled: true })}
+                      className="input pl-5 text-xs w-full"
                     />
                   </div>
                 ) : (

@@ -46,6 +46,7 @@ function rowVisibleChildren<T>(children: T[], row: Record<string, unknown>): T[]
 }
 import { useLang } from '../../context/LanguageContext';
 import { numericInputMode } from '../../utils/numericInputMode';
+import NumberInput from './NumberInput';
 
 // File URLs are same-origin (vite proxy /api in dev, reverse proxy in prod)
 
@@ -561,19 +562,21 @@ export default function StandardInput({
             />
           </>
         ) : (
-          <input
-            type="number"
-            /* 「小数点がダメ」. With no `step`, the browser defaults to step=1 and blocks
-               申請する on 12.3 with its own tooltip (「有効な値として最も近いのは 12 と 13
-               です」) — before the app's validation even runs. Saving a 下書き skipped
-               that check, so the same 12.3 then submitted fine from 申請履歴, which is
-               why it looked intermittent. The Maps lookup writes 1-decimal values, so it
-               hit this too. Opt-in per field: a 人数 must stay a whole number. */
-            step={field.decimal ? 'any' : undefined}
-            placeholder={field.placeholder}
-            {...register(field.name, numberRules())}
-            className="input"
-          />
+          /* Same hidden-register shape as MoneyInput above: the registered input carries
+             the value + rules, NumberInput is what the user types into. Decimals are
+             opt-in per field (「小数点がダメ」 — a 人数 must stay a whole number); a text
+             input has no browser step check, so 12.3 can no longer be blocked by Chrome's
+             own tooltip. Negative only when the field's min allows it. */
+          <>
+            <input type="hidden" {...register(field.name, numberRules())} />
+            <NumberInput
+              value={watch ? watch(field.name) : ''}
+              onChange={(v) => setValue?.(field.name, v === '' ? '' : v, { shouldValidate: !isDraft, shouldDirty: true })}
+              placeholder={field.placeholder}
+              decimal={!!field.decimal}
+              negative={typeof field.validation?.min === 'number' && field.validation.min < 0}
+            />
+          </>
         )
       )}
 
@@ -1748,13 +1751,7 @@ function RepeatCell({
         ) : field.money ? (
           <MoneyInput value={value} onChange={onChange} placeholder={field.placeholder} />
         ) : (
-          <input
-            type="number"
-            value={value === 0 ? 0 : String(value ?? '')}
-            onChange={(e) => onChange(e.target.value === '' ? '' : Number(e.target.value))}
-            placeholder={field.placeholder}
-            className="input"
-          />
+          <NumberInput value={value} onChange={onChange} placeholder={field.placeholder} decimal={!!field.decimal} />
         )
       )}
 

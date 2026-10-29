@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback, useRef } from 'react';
 import { useLang } from '../../context/LanguageContext';
+import NumberInput from './NumberInput';
 import { useAuth } from '../../context/AuthContext';
 import CalendarPicker from './CalendarPicker';
 import CustomSelect from './CustomSelect';
@@ -602,20 +603,12 @@ export default function TransportationForm({
                     <div className="flex w-full items-center gap-1.5 md:gap-2 sm:w-auto">
                     <div className="relative flex-1 min-w-0 sm:flex-none sm:w-24 md:w-28">
                       <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-warmgray-400 pointer-events-none">¥</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step={1}
+                      <NumberInput
                         value={route.fare === 0 ? '' : route.fare}
-                        onChange={(e) =>
-                          updateRoute(ri, {
-                            ...route,
-                            fare: e.target.value === '' ? 0 : Math.max(0, parseInt(e.target.value, 10) || 0),
-                          })
-                        }
+                        onChange={(v) => updateRoute(ri, { ...route, fare: v === '' ? 0 : v })}
                         placeholder="0"
                         disabled={busy}
-                        className="input pl-6 tabular-nums w-full text-sm"
+                        className="input pl-6 w-full text-sm"
                       />
                     </div>
                     {currentRoutes.length > 1 && (
@@ -741,17 +734,12 @@ export default function TransportationForm({
                 so a lone money field does not stretch across a desktop form. */}
             <div className="relative w-full sm:w-36">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-warmgray-400 pointer-events-none">¥</span>
-              <input
-                type="number"
-                min={minVal ?? 0}
-                step={1}
+              <NumberInput
                 value={Number(currentEntry[f.name] ?? 0) === 0 ? '' : Number(currentEntry[f.name])}
-                onChange={(e) =>
-                  setEntryField(f.name, e.target.value === '' ? 0 : Math.max(minVal ?? 0, parseInt(e.target.value, 10) || 0))
-                }
+                onChange={(v) => setEntryField(f.name, v === '' ? 0 : Math.max(minVal ?? 0, Math.trunc(v)))}
                 placeholder={f.placeholder ?? '0'}
                 disabled={busy}
-                className={`input pl-6 tabular-nums${hasError ? ' border-red-400' : ''}`}
+                className={`input pl-6${hasError ? ' border-red-400' : ''}`}
               />
             </div>
             {hasError && <p className="text-xs text-red-500">⚠ {errors[f.name]}</p>}
