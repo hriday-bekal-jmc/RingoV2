@@ -33,7 +33,9 @@
  */
 import type pg from 'pg';
 import type { ComputeContext } from './formValidation';
-import { bandFor, loadCommuteRateTable, parseDistanceKm, sideAllowance } from './commuteRates';
+import { bandFor, loadCommuteRateTable, loadRatesForLocation, parseDistanceKm, ruleDate, sideAllowance } from './commuteRates';
+import { commuteMapUrl } from './mapsUrl';
+import { rateOn, dailyAllowanceAmount, firstTripDate, type RateRow } from './dailyRates';
 import { payPeriodRange } from './payPeriod';
 import {
   countWorkingDays, countWorkingDaysBefore, loadCalendar, EMPTY_CALENDAR, type Calendar,
@@ -46,12 +48,20 @@ import {
  * row means the user is gone — not that a default is wanted. Returning 0 in that case
  * is deliberate: an underpayment gets reported, an invented rate does not.
  */
-async function applicantDailyRate(client: pg.PoolClient, applicantId: string): Promise<number> {
+async function applicantDailyRate(client: pg.PoolClient, applicantId: string): Promise<{ base: number; history: RateRow[] }> {
+  /* One round trip: the base rate plus its dated changes (migration 140). */
   const r = await client.query(
-    `SELECT daily_allowance_rate::int AS daily_rate FROM users WHERE id = $1`,
+    `SELECT u.daily_allowance_rate::int AS daily_rate,
+            COALESCE((SELECT json_agg(json_build_object(
+                        'effective_from', to_char(h.effective_from, 'YYYY-MM-DD'), 'amount', h.amount))
+                        FROM user_daily_rates h WHERE h.user_id = u.id), '[]'::json) AS history
+       FROM users u WHERE u.id = $1`,
     [applicantId],
   );
-  return (r.rows[0]?.daily_rate as number | undefined) ?? 0;
+  return {
+    base:    (r.rows[0]?.daily_rate as number | undefined) ?? 0,
+    history: (r.rows[0]?.history as RateRow[] | undefined) ?? [],
+  };
 }
 
 /**
@@ -74,22 +84,56 @@ export async function buildComputeContext(
      once and every distance is banded from it in code. */
   const [dailyRate, rates, calendar] = await Promise.all([
     applicantDailyRate(client, applicantId),
-    loadCommuteRateTable(client, applicantId),
+    /* Rules in effect on the form's 変更日 (else today) — migration 141. */
+    loadCommuteRateTable(client, applicantId, ruleDate(data?.change_date)),
     loadSpanCalendar(client, data),
   ]);
   const workDays = resolveWorkDays(data?.change_date, calendar);
+  /* 日当 by date (テストが必要なケース ①). _daily_rate = the rate on the trip's first day
+     (display + the settlement's daily_rate_applied snapshot); the money is
+     _daily_allowance_amount, each 日当明細 row priced by its own 日付. ALWAYS set, so a
+     client-posted _daily_allowance_amount can never survive. */
+  const firstDay = firstTripDate(data);
+  /* 変更後の勤務地 (テストが必要なケース ② Case 2, migration 142): when the applicant is
+     moving 拠点 (高知 → 大阪), the 変更後 side uses THAT location's bands and office, and
+     the 支給上限額 is the 変更後 location's — rules as of 変更日. Unset or not a real
+     勤務地 → the applicant's current one, which is every form before 142. */
+  const newRates = (await loadRatesForLocation(client, data?.new_work_location as string | undefined,
+    ruleDate(data?.change_date))) ?? rates;
 
   return {
-    _daily_rate:          dailyRate,
-    _commute_cap:         rates.cap,
+    _daily_rate:          rateOn(firstDay, dailyRate.base, dailyRate.history),
+    _daily_allowance_amount: dailyAllowanceAmount(data?.daily_allowances, dailyRate.base, dailyRate.history, firstDay),
+    _commute_cap:         newRates.cap,
     /* Versions before 136: one distance, not gated by a mode (there was none). */
     _commute_allowance:   bandFor(rates.bands, parseDistanceKm(data?.home_distance)),
     _old_allowance:       sideAllowance(data?.old_mode, parseDistanceKm(data?.old_distance), rates.bands),
-    _new_allowance:       sideAllowance(data?.new_mode, parseDistanceKm(data?.new_distance), rates.bands),
+    _new_allowance:       sideAllowance(data?.new_mode, parseDistanceKm(data?.new_distance), newRates.bands),
     _scheduled_work_days: workDays.scheduled,
     _days_before_change:  workDays.before,
     _calendar:            calendar,
+    _daily_rates:         dailyRate,
+    ...routeMaps(data, rates.office_address, newRates.office_address),
   };
+}
+
+/**
+ * 経路地図 (通勤変更届 `{side}_route_map`, migration 139) — built HERE so the link an
+ * approver clicks is never one the applicant typed: ctx overwrites the submitted value.
+ *
+ * Only for records that ARE the change form (they carry old_mode / new_mode) — context
+ * is merged into every form's data, and other forms must not grow these keys. On those
+ * records both keys are ALWAYS set ('' when that side has no route), so a client-sent
+ * link can never survive.
+ */
+function routeMaps(
+  data: Record<string, unknown> | undefined, oldOffice: string | null, newOffice: string | null,
+): Pick<ComputeContext, 'old_route_map' | 'new_route_map'> {
+  if (!data || !('old_mode' in data || 'new_mode' in data)) return {};
+  /* 変更後 measures to the 変更後の勤務地's office when one is chosen. */
+  const side = (s: 'old' | 'new') =>
+    commuteMapUrl(data[`${s}_home_address`], s === 'old' ? oldOffice : newOffice, data[`${s}_mode`], data[`${s}_toll`] === 'AVOID');
+  return { old_route_map: side('old'), new_route_map: side('new') };
 }
 
 const YMD = /^\d{4}-\d{2}-\d{2}$/;

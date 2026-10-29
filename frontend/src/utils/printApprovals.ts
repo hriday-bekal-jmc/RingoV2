@@ -53,3 +53,57 @@ export function printApprovals(steps: PrintStep[], stage: 'RINGI' | 'SETTLEMENT'
       override:   s.acted_as && s.acted_as !== 'SELF' ? s.acted_as : null,
     }));
 }
+
+/** The text inside a 印鑑: the surname — the part before the first space, else the first
+ *  two characters (names are often stored without a space: 古澤由理子 → 古澤). */
+export function sealName(name: string | null | undefined): string {
+  const n = (name ?? '').trim();
+  if (!n) return '—';
+  const first = n.split(/[\s　]+/)[0];
+  return first !== n ? first : Array.from(n).slice(0, 2).join('');
+}
+
+export interface PrintFile { id: string; original_name: string; file_size: number | null }
+export interface Attachment { no: number; id: string; field: string; name: string | null; size: number | null }
+
+const FILE_ID = /\/api\/files\/([0-9a-f-]{36})/gi;
+
+/**
+ * 添付ファイル一覧 — every file this record references, in form order.
+ * Top-level fields in schema order (field_groups opened); a repeat row's files are
+ * labelled via rowLabel (「領収書 2行目」). A file referenced twice is listed once,
+ * where first seen. An id with no metadata row is still listed, name null.
+ */
+export function collectAttachments(
+  fields: any[] | null | undefined,
+  data: Record<string, any> | null | undefined,
+  files: PrintFile[] | null | undefined,
+  label: (f: any) => string,
+  rowLabel: (groupLabel: string, row: number) => string,
+): Attachment[] {
+  const byId = new Map((files ?? []).map((f) => [f.id.toLowerCase(), f]));
+  const out: Attachment[] = [];
+  const seen = new Set<string>();
+  const add = (where: string, value: unknown) => {
+    for (const m of JSON.stringify(value ?? '').matchAll(FILE_ID)) {
+      const id = m[1].toLowerCase();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const f = byId.get(id);
+      out.push({ no: out.length + 1, id, field: where, name: f?.original_name ?? null, size: f?.file_size ?? null });
+    }
+  };
+  const walk = (list: any[]) => {
+    for (const f of list) {
+      if (f?.type === 'field_group') { walk(f.fields ?? []); continue; }
+      const v = data?.[f?.name];
+      if (f?.type === 'repeat_group' && Array.isArray(v)) {
+        v.forEach((row, i) => add(rowLabel(label(f), i + 1), row));
+      } else {
+        add(label(f), v);
+      }
+    }
+  };
+  walk(fields ?? []);
+  return out;
+}

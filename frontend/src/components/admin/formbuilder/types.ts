@@ -152,6 +152,12 @@ export interface FormField {
   /** distance_lookup: sibling fields it reads from, and the number field it fills. */
   source_address_field?:  string;
   source_mode_field?:     string;
+  /** 有料道路 select (USE / AVOID) — 'AVOID' asks Google for a toll-free route. */
+  source_toll_field?:     string;
+  /** 変更後の勤務地 select — distance lookup measures to that office (migration 142). */
+  source_location_field?: string;
+  /** select whose choices come from the DB ('work_locations'), not `options`. */
+  options_source?:        string;
   target_distance_field?: string;
   /** user_picker: most people this field accepts. Absent = unlimited; 1 makes it a
    *  single-person picker. Enforced server-side too (formValidation.ts). */
@@ -297,6 +303,9 @@ export const FIELD_TYPES = [
   // Fetches a route distance from Google Maps into a sibling number field. Degrades
   // to a note when GOOGLE_MAPS_API_KEY is unset; the distance stays hand-typeable.
   { value: 'distance_lookup', label_ja: '通勤距離の取得',                     label_en: 'Distance lookup' },
+  // 経路地図 — a Google Maps link built by the SERVER (通勤変更届 old_/new_route_map,
+  // migration 139). Shown on detail only; on any other form it simply stays empty.
+  { value: 'map_link',        label_ja: '経路地図リンク（通勤変更届・自動）',  label_en: 'Route map link (auto)' },
   // 証拠添付 — the applicant picks WHAT they are attaching (画像 / ファイル / URL) and
   // then attaches it. Several per field, kinds mixable. Exists because a fare is proved
   // either by a screenshot or by a 乗換案内 link, and a paid transit API was ruled out.

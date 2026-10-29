@@ -87,6 +87,9 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
   const limit  = parsePageLimit(req.query.limit, APPROVAL_PAGE_SIZE, 100);
   const offset = Math.max(Number(req.query.offset ?? 0), 0);
   const cursor = decodeCursor(req.query.cursor);
+  /* 並べ替え — 申請日. 古い順 (oldest first) is the spec default, so a caller that omits
+     ?sort gets it too. A boolean, never input interpolated into SQL. */
+  const asc = req.query.sort !== 'desc';
   // 承認 / 確認 tab split must happen HERE, not on the client: filtering a fetched
   // page hides matches that live on later pages and reports the wrong total.
   // The same reasoning governs every 絞り込み below — all of them are SQL predicates.
@@ -151,7 +154,8 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
     params.push(stage);
   }
   if (cursor) {
-    conditions.push(`(a.created_at, a.id) < ($${idx++}::timestamptz, $${idx++}::uuid)`);
+    // The keyset comparison follows the sort direction, or page 2 repeats / skips rows.
+    conditions.push(`(a.created_at, a.id) ${asc ? '>' : '<'} ($${idx++}::timestamptz, $${idx++}::uuid)`);
     params.push(cursor.created_at, cursor.id);
   }
   const limitIdx  = idx++; params.push(limit + 1);
@@ -161,6 +165,7 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
     const result = await query(
       `SELECT
          a.id, a.application_number, a.status, a.created_at,
+         a.created_at::text AS cursor_ts,
          a.form_data, a.settlement_data, a.template_id, a.template_version_id,
          t.title_ja AS template_name, t.title AS template_title_en,
          t.pattern_id,
@@ -191,7 +196,7 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
          WHERE application_id = a.id AND stage = s.stage AND step_order / 100 = s.step_order / 100
        ) step_cnt ON TRUE
        WHERE ${conditions.join('\n         AND ')}
-       ORDER BY a.created_at DESC, a.id DESC
+       ORDER BY a.created_at ${asc ? 'ASC' : 'DESC'}, a.id ${asc ? 'ASC' : 'DESC'}
        LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
       params,
     );
@@ -235,16 +240,22 @@ router.get('/pending', async (req: Request, res: Response): Promise<void> => {
         schemas?.settlement_schema,
         r.settlement_data,
       );
-      const { form_data: _fd, settlement_data: _sd, template_id: _tid, template_version_id: _tvid, total_count: _, ...rest } = r;
+      const { form_data: _fd, settlement_data: _sd, template_id: _tid, template_version_id: _tvid, total_count: _, cursor_ts: _ct, ...rest } = r;
       return { ...rest, row_preview };
     });
 
+    /* The bookmark carries the EXACT timestamp (cursor_ts, text with microseconds).
+       created_at arrives as a JS Date, which keeps only milliseconds — a truncated
+       bookmark sits just BEFORE the last row, so 古い順 re-served it on the next page
+       (40 rows for 33 applications locally), and 新しい順 could skip rows sharing that
+       millisecond. */
+    const last = rows[rows.length - 1] as { cursor_ts?: string; id?: string } | undefined;
     res.json({
       items,
       hasMore,
       total,
       offset,
-      nextCursor: hasMore ? encodeCursor(items[items.length - 1]) : null,
+      nextCursor: hasMore && last ? encodeCursor({ created_at: last.cursor_ts, id: last.id }) : null,
     });
   } catch (err) {
     console.error('[approvals] pending fetch failed:', err);

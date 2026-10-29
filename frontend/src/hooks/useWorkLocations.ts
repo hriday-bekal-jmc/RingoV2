@@ -30,10 +30,14 @@ export interface WorkLocation {
  * the 通勤 admin tab and the Users tab's 勤務地 filter, which is why it is a hook
  * and not local state in either.
  */
-export function useWorkLocations() {
+export function useWorkLocations(versionId?: string | null) {
+  /* versionId: a 通勤ルールの改定 (migration 141) — caps and bands as of that version.
+     Omitted = the version in effect today. Key stays under ['admin','work-locations']
+     so the SSE `commute` scope still invalidates every version at once. */
   return useQuery<WorkLocation[]>({
-    queryKey:  ['admin', 'work-locations'],
-    queryFn:   async () => (await apiClient.get('/admin/work-locations')).data,
+    queryKey:  ['admin', 'work-locations', versionId ?? 'current'],
+    queryFn:   async () => (await apiClient.get(
+      `/admin/work-locations${versionId ? `?version=${encodeURIComponent(versionId)}` : ''}`)).data,
     staleTime: 5 * 60 * 1000,
     gcTime:    10 * 60 * 1000,
   });

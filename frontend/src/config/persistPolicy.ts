@@ -40,6 +40,7 @@ const EXCLUDED_PERSIST_KEYS = new Set([
   'auditLogs',             // 監査ログ
   'auditActions',
   'kot',                   // King of Time attendance
+  'reminderPreview',       // 未処理リマインド 対象者プレビュー — names + backlog counts
 ]);
 
 /** `false` = never written to disk. `queryKey` is React Query's raw key array. */

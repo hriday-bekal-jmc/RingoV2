@@ -22,13 +22,16 @@ interface Props {
   /** Rendered inside the 通勤 tab rather than as its own modal. */
   embedded?: boolean;
   onClose?: () => void;
+  /** 通勤ルールの改定 (migration 141): 支給上限額 shown/edited for that version.
+   *  null / omitted = the version in effect today. Name and address are not versioned. */
+  versionId?: string | null;
 }
 
 const yen = (n: number) => `${Number(n).toLocaleString('ja-JP')}円`;
 
-export default function WorkLocationsPanel({ showToast, embedded, onClose }: Props) {
+export default function WorkLocationsPanel({ showToast, embedded, onClose, versionId }: Props) {
   const queryClient = useQueryClient();
-  const { data: locations = [], isLoading, isError, error, refetch } = useWorkLocations();
+  const { data: locations = [], isLoading, isError, error, refetch } = useWorkLocations(versionId);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState<{ name: string; office_address: string; cap_yen: string }>({
@@ -65,7 +68,8 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose }: Pro
 
   const updateMutation = useMutation({
     mutationFn: async ({ id, patch }: { id: string; patch: Record<string, unknown> }) =>
-      (await apiClient.patch(`/admin/work-locations/${id}`, patch)).data,
+      (await apiClient.patch(
+        `/admin/work-locations/${id}${versionId ? `?version=${encodeURIComponent(versionId)}` : ''}`, patch)).data,
     onSuccess: () => { invalidate(); setEditingId(null); showToast('勤務地を更新しました'); },
     onError: fail('更新'),
   });

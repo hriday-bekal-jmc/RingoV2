@@ -32,6 +32,26 @@ const router = Router();
 
 const CACHE = 'commute';
 
+/* ── 通勤ルールの改定 (migration 141) ──────────────────────────────────────────
+   Caps and bands belong to a dated VERSION of the whole table. Every read and edit
+   below is scoped to `?version=<id>`; without it, the version in effect today. */
+
+const jstToday = (): string => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The version a request means: `?version=` if it exists, else the one in effect today. */
+async function resolveVersion(db: { query: typeof query } | pg.PoolClient, raw: unknown): Promise<{ id: string; effective_from: string } | null> {
+  if (typeof raw === 'string' && UUID_RE.test(raw)) {
+    const r = await db.query(
+      `SELECT id, to_char(effective_from, 'YYYY-MM-DD') AS effective_from FROM commute_rule_versions WHERE id = $1`, [raw]);
+    if (r.rows[0]) return r.rows[0];
+  }
+  const r = await db.query(
+    `SELECT id, to_char(effective_from, 'YYYY-MM-DD') AS effective_from FROM commute_rule_versions
+      WHERE effective_from <= $1::date ORDER BY effective_from DESC LIMIT 1`, [jstToday()]);
+  return r.rows[0] ?? null;
+}
+
 /** Opaque internal code — the admin only ever types the label. Same reasoning as
  *  generateRoleCode(): nothing in the app displays this value. */
 function generateLocationCode(): string {
@@ -39,17 +59,146 @@ function generateLocationCode(): string {
 }
 
 // GET /work-locations — locations with their bands and a live user count.
-router.get('/work-locations', async (_req: Request, res: Response): Promise<void> => {
+// GET /commute-rule-versions — the dated versions, oldest first, with today's marked.
+/**
+ * Has a submitted application been CALCULATED with this version? Deletable until then.
+ *
+ * Used = a non-draft application of a form that reads the 通勤 rules (its schema names
+ * _commute_cap / _commute_allowance / _old_allowance / _new_allowance), last written
+ * after the version was created, whose rule date (変更日, else the submit date) is on or
+ * after the version's 適用開始日. Deliberately generous — `updated_at` moves on any
+ * status change too — so the answer errs toward "keep it": deleting a version that real
+ * money was computed with would leave that money with no explaining rule.
+ */
+const VERSION_USED_SQL = `
+  EXISTS (
+    SELECT 1 FROM applications a
+      JOIN form_templates t ON t.id = a.template_id
+     WHERE a.status <> 'DRAFT'
+       AND t.schema_definition::text ~ '"_(commute_cap|commute_allowance|old_allowance|new_allowance)"'
+       AND GREATEST(a.updated_at, a.submitted_at, a.created_at) >= v.created_at
+       AND COALESCE(
+             CASE WHEN a.form_data->>'change_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                  THEN (a.form_data->>'change_date')::date END,
+             (COALESCE(a.submitted_at, a.created_at) AT TIME ZONE 'Asia/Tokyo')::date
+           ) >= v.effective_from)`;
+
+router.get('/commute-rule-versions', async (_req: Request, res: Response): Promise<void> => {
   try {
-    const cacheKey = adminRefCacheKey(CACHE);
+    const today = jstToday();
+    const r = await query(
+      `SELECT v.id, to_char(v.effective_from, 'YYYY-MM-DD') AS effective_from, ${VERSION_USED_SQL} AS used
+         FROM commute_rule_versions v ORDER BY v.effective_from`);
+    const current = [...r.rows].reverse().find((v: { effective_from: string }) => v.effective_from <= today)?.id ?? null;
+    /* The very first version is the base the others are copied from — never deletable. */
+    const first = r.rows[0]?.id;
+    res.json({
+      today,
+      versions: r.rows.map((v: { id: string; effective_from: string; used: boolean }) => ({
+        id: v.id, effective_from: v.effective_from,
+        is_current: v.id === current, is_future: v.effective_from > today,
+        deletable: v.id !== first && !v.used,
+      })),
+    });
+  } catch (err) {
+    console.error('[admin] rule versions list failed:', err);
+    res.status(500).json({ error: '改定履歴の取得に失敗しました' });
+  }
+});
+
+// POST /commute-rule-versions { effective_from } — a new version, starting as a copy of
+// the version in effect just before that date, so the admin only edits what changes.
+router.post('/commute-rule-versions', async (req: Request, res: Response): Promise<void> => {
+  const { effective_from } = req.body as { effective_from?: unknown };
+  if (typeof effective_from !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(effective_from)
+      || Number.isNaN(Date.parse(`${effective_from}T00:00:00Z`))) {
+    res.status(400).json({ error: '適用開始日を YYYY-MM-DD で指定してください' }); return;
+  }
+  try {
+    const row = await withTransaction(async (client: pg.PoolClient) => {
+      const prev = await client.query(
+        `SELECT id FROM commute_rule_versions WHERE effective_from < $1::date ORDER BY effective_from DESC LIMIT 1`,
+        [effective_from]);
+      const ins = await client.query(
+        `INSERT INTO commute_rule_versions (effective_from, created_by) VALUES ($1::date, $2)
+         RETURNING id, to_char(effective_from, 'YYYY-MM-DD') AS effective_from`,
+        [effective_from, req.user!.id]);
+      const id = ins.rows[0].id as string;
+      const from = prev.rows[0]?.id as string | undefined;
+      if (from) {
+        await client.query(
+          `INSERT INTO commute_rule_caps (version_id, location_id, cap_yen)
+           SELECT $1, location_id, cap_yen FROM commute_rule_caps WHERE version_id = $2`, [id, from]);
+        await client.query(
+          `INSERT INTO commute_allowance_bands (version_id, location_id, min_km, max_km, amount_yen)
+           SELECT $1, location_id, min_km, max_km, amount_yen FROM commute_allowance_bands WHERE version_id = $2`, [id, from]);
+      } else {
+        await client.query(
+          `INSERT INTO commute_rule_caps (version_id, location_id, cap_yen)
+           SELECT $1, id, cap_yen FROM work_locations`, [id]);
+      }
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'COMMUTE_RULES_VERSION_CREATE', 'commute_rule_version', $2, $3::jsonb)`,
+        [req.user!.id, id, JSON.stringify({ effective_from, copied_from: from ?? null })]);
+      return ins.rows[0];
+    });
+    void invalidateAdminReferenceCache(CACHE);
+    res.status(201).json(row);
+  } catch (err) {
+    if ((err as { code?: string }).code === '23505') {
+      res.status(409).json({ error: 'その適用開始日の改定はすでにあります' }); return;
+    }
+    console.error('[admin] rule version create failed:', err);
+    res.status(500).json({ error: '改定の作成に失敗しました' });
+  }
+});
+
+/* Only a FUTURE version can be removed: one that has taken effect is what submitted
+   applications were calculated with. */
+router.delete('/commute-rule-versions/:id', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const v = await query(
+      `SELECT to_char(v.effective_from, 'YYYY-MM-DD') AS effective_from, ${VERSION_USED_SQL} AS used,
+              v.id = (SELECT id FROM commute_rule_versions ORDER BY effective_from LIMIT 1) AS is_first
+         FROM commute_rule_versions v WHERE v.id = $1`,
+      [req.params.id]);
+    if (!v.rows[0]) { res.status(404).json({ error: '改定が見つかりません' }); return; }
+    if (v.rows[0].is_first) {
+      res.status(409).json({ error: '当初のルールは削除できません' }); return;
+    }
+    if (v.rows[0].used) {
+      res.status(409).json({ error: 'この改定で計算された提出済みの申請があるため削除できません' }); return;
+    }
+    await withTransaction(async (client: pg.PoolClient) => {
+      await client.query(`DELETE FROM commute_rule_versions WHERE id = $1`, [req.params.id]);
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'COMMUTE_RULES_VERSION_DELETE', 'commute_rule_version', $2, $3::jsonb)`,
+        [req.user!.id, req.params.id, JSON.stringify({ effective_from: v.rows[0].effective_from })]);
+    });
+    void invalidateAdminReferenceCache(CACHE);
+    res.json({ message: '改定を削除しました' });
+  } catch (err) {
+    console.error('[admin] rule version delete failed:', err);
+    res.status(500).json({ error: '改定の削除に失敗しました' });
+  }
+});
+
+router.get('/work-locations', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const version = await resolveVersion({ query }, req.query.version);
+    const cacheKey = `${adminRefCacheKey(CACHE)}:${version?.id ?? 'none'}`;
     const cached = await getJsonCache<unknown[]>(cacheKey);
     if (cached) { res.json(cached); return; }
 
     /* Bands nested per location so the admin page and the user picker read one
        payload — it is a handful of rows, and two round trips to render one screen
        is the thing the reference cache exists to avoid. */
+    /* cap_yen and bands come from the requested rule VERSION (migration 141). */
     const result = await query(
-      `SELECT w.id, w.code, w.name, w.office_address, w.cap_yen::int AS cap_yen, w.sort_order,
+      `SELECT w.id, w.code, w.name, w.office_address,
+              COALESCE(c.cap_yen, 0)::int AS cap_yen, w.sort_order,
               (SELECT COUNT(*)::int FROM users u
                 WHERE u.work_location_id = w.id AND u.deleted_at IS NULL) AS user_count,
               COALESCE((
@@ -59,10 +208,12 @@ router.get('/work-locations', async (_req: Request, res: Response): Promise<void
                          'max_km',     b.max_km::float8,
                          'amount_yen', b.amount_yen::int
                        ) ORDER BY b.min_km)
-                  FROM commute_allowance_bands b WHERE b.location_id = w.id
+                  FROM commute_allowance_bands b WHERE b.location_id = w.id AND b.version_id = $1
               ), '[]'::json) AS bands
          FROM work_locations w
+         LEFT JOIN commute_rule_caps c ON c.location_id = w.id AND c.version_id = $1
         ORDER BY w.sort_order, w.created_at`,
+      [version?.id ?? null],
     );
     void setJsonCache(cacheKey, result.rows, ADMIN_REF_CACHE_TTL_SEC);
     res.json(result.rows);
@@ -82,6 +233,13 @@ router.post('/work-locations', validateBody(createWorkLocationSchema), async (re
                  COALESCE((SELECT MAX(sort_order) + 1 FROM work_locations), 1))
          RETURNING id, code, name, office_address, cap_yen::int AS cap_yen, sort_order`,
         [generateLocationCode(), name, office_address ?? null, cap_yen ?? 0],
+      );
+      /* A new place gets its cap in EVERY rule version, so whichever date a form
+         resolves to, the place is capped (not silently 0). */
+      await client.query(
+        `INSERT INTO commute_rule_caps (version_id, location_id, cap_yen)
+         SELECT id, $1, $2 FROM commute_rule_versions`,
+        [r.rows[0].id, cap_yen ?? 0],
       );
       await client.query(
         `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
@@ -109,23 +267,39 @@ router.patch('/work-locations/:id', validateBody(updateWorkLocationSchema), asyn
      address or zero its cap by omission — the same guard usersRouter uses for 日当. */
   if (body.name !== undefined)           { params.push(body.name);                 sets.push(`name=$${params.length}`); }
   if (body.office_address !== undefined) { params.push(body.office_address ?? null); sets.push(`office_address=$${params.length}`); }
-  if (body.cap_yen !== undefined)        { params.push(body.cap_yen);              sets.push(`cap_yen=$${params.length}`); }
-  if (sets.length === 0) { res.status(400).json({ error: '更新する項目がありません' }); return; }
+  if (sets.length === 0 && body.cap_yen === undefined) { res.status(400).json({ error: '更新する項目がありません' }); return; }
 
   params.push(req.params.id);
   try {
     const r = await withTransaction(async (client: pg.PoolClient) => {
       const upd = await client.query(
-        `UPDATE work_locations SET ${sets.join(', ')}, updated_at = NOW()
+        `UPDATE work_locations SET ${sets.length ? sets.join(', ') + ',' : ''} updated_at = NOW()
           WHERE id = $${params.length}
           RETURNING id, code, name, office_address, cap_yen::int AS cap_yen, sort_order`,
         params,
       );
       if (upd.rows.length === 0) return null;
+      /* 支給上限額 belongs to a rule VERSION (?version=, default: in effect today).
+         work_locations.cap_yen follows only the version in effect today. */
+      let version: { id: string; effective_from: string } | null = null;
+      if (body.cap_yen !== undefined) {
+        version = await resolveVersion(client, req.query.version);
+        if (version) {
+          await client.query(
+            `INSERT INTO commute_rule_caps (version_id, location_id, cap_yen) VALUES ($1, $2, $3)
+             ON CONFLICT (version_id, location_id) DO UPDATE SET cap_yen = EXCLUDED.cap_yen`,
+            [version.id, req.params.id, body.cap_yen]);
+          const current = await resolveVersion(client, undefined);
+          if (current?.id === version.id) {
+            await client.query(`UPDATE work_locations SET cap_yen = $1 WHERE id = $2`, [body.cap_yen, req.params.id]);
+          }
+        }
+        upd.rows[0].cap_yen = body.cap_yen;
+      }
       await client.query(
         `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
          VALUES ($1, 'WORK_LOCATION_UPDATE', 'work_location', $2, $3::jsonb)`,
-        [req.user!.id, req.params.id, JSON.stringify(body)],
+        [req.user!.id, req.params.id, JSON.stringify({ ...body, rule_version: version?.effective_from ?? undefined })],
       );
       return upd.rows[0];
     });
@@ -180,16 +354,18 @@ router.delete('/work-locations/:id', async (req: Request, res: Response): Promis
 router.post('/work-locations/:id/bands', validateBody(upsertBandSchema), async (req: Request, res: Response): Promise<void> => {
   const { min_km, max_km, amount_yen } = req.body as UpsertBandBody;
   try {
-    /* Upsert on (location_id, min_km): editing a band's amount and creating one are
-       the same action from the UI's point of view, and the unique key is what stops
-       two bands claiming the same start. */
+    const version = await resolveVersion({ query }, req.query.version);
+    if (!version) { res.status(409).json({ error: '通勤ルールの改定が見つかりません' }); return; }
+    /* Upsert on (version, location, min_km): editing a band's amount and creating one
+       are the same action from the UI's point of view, and the unique key is what stops
+       two bands claiming the same start within one version. */
     const r = await query(
-      `INSERT INTO commute_allowance_bands (location_id, min_km, max_km, amount_yen)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (location_id, min_km)
+      `INSERT INTO commute_allowance_bands (version_id, location_id, min_km, max_km, amount_yen)
+       VALUES ($5, $1, $2, $3, $4)
+       ON CONFLICT (version_id, location_id, min_km)
        DO UPDATE SET max_km = EXCLUDED.max_km, amount_yen = EXCLUDED.amount_yen
        RETURNING id, min_km::float8 AS min_km, max_km::float8 AS max_km, amount_yen::int AS amount_yen`,
-      [req.params.id, min_km, max_km ?? null, amount_yen],
+      [req.params.id, min_km, max_km ?? null, amount_yen, version.id],
     );
     void invalidateAdminReferenceCache(CACHE);
     res.status(201).json(r.rows[0]);
@@ -219,12 +395,14 @@ router.post('/bands/row', async (req: Request, res: Response): Promise<void> => 
     res.status(400).json({ error: '上限距離は下限距離より大きい必要があります' }); return;
   }
   try {
+    const version = await resolveVersion({ query }, req.query.version);
+    if (!version) { res.status(409).json({ error: '通勤ルールの改定が見つかりません' }); return; }
     await withTransaction(async (client: pg.PoolClient) => {
       await client.query(
-        `INSERT INTO commute_allowance_bands (location_id, min_km, max_km, amount_yen)
-         SELECT id, $1, $2, 0 FROM work_locations
-         ON CONFLICT (location_id, min_km) DO NOTHING`,
-        [min_km, max_km ?? null],
+        `INSERT INTO commute_allowance_bands (version_id, location_id, min_km, max_km, amount_yen)
+         SELECT $3, id, $1, $2, 0 FROM work_locations
+         ON CONFLICT (version_id, location_id, min_km) DO NOTHING`,
+        [min_km, max_km ?? null, version.id],
       );
     });
     void invalidateAdminReferenceCache(CACHE);
@@ -246,10 +424,12 @@ router.patch('/bands/row/:minKm', async (req: Request, res: Response): Promise<v
     res.status(400).json({ error: '上限距離は下限距離より大きい必要があります' }); return;
   }
   try {
+    const version = await resolveVersion({ query }, req.query.version);
+    if (!version) { res.status(409).json({ error: '通勤ルールの改定が見つかりません' }); return; }
     await withTransaction(async (client: pg.PoolClient) => {
       await client.query(
-        `UPDATE commute_allowance_bands SET min_km = $1, max_km = $2 WHERE min_km = $3`,
-        [min_km, max_km ?? null, oldMin],
+        `UPDATE commute_allowance_bands SET min_km = $1, max_km = $2 WHERE min_km = $3 AND version_id = $4`,
+        [min_km, max_km ?? null, oldMin, version.id],
       );
     });
     void invalidateAdminReferenceCache(CACHE);
@@ -268,7 +448,10 @@ router.delete('/bands/row/:minKm', async (req: Request, res: Response): Promise<
   const minKm = Number(req.params.minKm);
   if (!Number.isFinite(minKm)) { res.status(400).json({ error: '下限距離が不正です' }); return; }
   try {
-    const r = await query(`DELETE FROM commute_allowance_bands WHERE min_km = $1 RETURNING id`, [minKm]);
+    const version = await resolveVersion({ query }, req.query.version);
+    if (!version) { res.status(409).json({ error: '通勤ルールの改定が見つかりません' }); return; }
+    const r = await query(
+      `DELETE FROM commute_allowance_bands WHERE min_km = $1 AND version_id = $2 RETURNING id`, [minKm, version.id]);
     if (r.rows.length === 0) { res.status(404).json({ error: '該当する区分がありません' }); return; }
     void invalidateAdminReferenceCache(CACHE);
     res.json({ message: '区分を削除しました' });

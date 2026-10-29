@@ -486,6 +486,42 @@ async function resolveActorName(actorId: string): Promise<string> {
 // ── Public API ─────────────────────────────────────────────────────────────────
 
 /**
+ * Send one template to one user, through that user's own channels (notify_email /
+ * notify_gchat). Not tied to an application — used by the 未処理リマインド digest
+ * (services/reminders.ts). Awaited by its caller, but never throws.
+ */
+export async function sendTemplateToUser(
+  eventType: string,
+  userId:    string,
+  vars:      Record<string, string>,
+): Promise<'sent' | 'inactive' | 'no-channel' | 'failed'> {
+  try {
+    const template = await getNotificationTemplate(eventType);
+    if (!template || !template.is_active) return 'inactive';
+    const [r] = await fetchRecipients([userId]);
+    if (!r) return 'no-channel';
+
+    const allVars = {
+      date: new Date().toLocaleDateString('ja-JP', { year: 'numeric', month: 'long', day: 'numeric' }),
+      logo_url: `${env.FRONTEND_ORIGIN}/email-logo.png`,
+      ...vars,
+    };
+    const subject = renderTemplate(template.subject, allVars);
+    const body    = renderTemplate(template.body_html, allVars);
+
+    const dispatches: Promise<void>[] = [];
+    if (r.notify_email) dispatches.push(sendEmail(r.email, subject, body));
+    if (r.notify_gchat && r.gchat_webhook_url) dispatches.push(sendGChat(r.gchat_webhook_url, buildChatMessage(subject, body)));
+    if (dispatches.length === 0) return 'no-channel';
+    const results = await Promise.allSettled(dispatches);
+    return results.some((x) => x.status === 'fulfilled') ? 'sent' : 'failed';
+  } catch (err) {
+    console.error(`[notify] sendTemplateToUser ${eventType} → ${userId} failed:`, err);
+    return 'failed';
+  }
+}
+
+/**
  * Fire-and-forget notification dispatch.
  * Call WITHOUT await — never blocks the approval flow.
  *

@@ -15,6 +15,7 @@ import admin from './i18n/admin';
 import forms from './i18n/forms';
 import approvals from './i18n/approvals';
 import common from './i18n/common';
+import commute from './i18n/commute';
 
 export type Lang = 'ja' | 'en';
 
@@ -55,8 +56,8 @@ export function optionLabel(
 
 // ponytail: domain files live in ./i18n/ — edit keys there, not here
 const dict = {
-  ja: { ...nav.ja, ...status.ja, ...buttons.ja, ...admin.ja, ...forms.ja, ...approvals.ja, ...common.ja },
-  en: { ...nav.en, ...status.en, ...buttons.en, ...admin.en, ...forms.en, ...approvals.en, ...common.en },
+  ja: { ...nav.ja, ...status.ja, ...buttons.ja, ...admin.ja, ...forms.ja, ...approvals.ja, ...common.ja, ...commute.ja },
+  en: { ...nav.en, ...status.en, ...buttons.en, ...admin.en, ...forms.en, ...approvals.en, ...common.en, ...commute.en },
 } as const;
 
 // DEV-OVERRIDES (line 2/3): merge override JSON into both langs at module init.

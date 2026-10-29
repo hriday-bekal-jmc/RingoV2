@@ -33,6 +33,8 @@ export interface CommuteRateTable {
   cap: number;
   /** That location's 距離別通勤手当 bands. Empty when unassigned. */
   bands: Band[];
+  /** The 勤務地's office address — destination of the 経路地図 link. null when unset. */
+  office_address: string | null;
 }
 
 /**
@@ -51,29 +53,68 @@ export function parseDistanceKm(raw: unknown): number | null {
   return n;
 }
 
-/** Load the applicant's 勤務地 cap and bands. Unassigned → `{ cap: 0, bands: [] }`. */
-export async function loadCommuteRateTable(
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Today in JST, YYYY-MM-DD — the rule date when a form has no 変更日. */
+export const jstToday = (): string => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+
+/**
+ * The date whose rules apply: the form's 変更日 when it has a valid one, else today.
+ * テストが必要なケース ② Case 1: 申請日 11/1 with 変更日 11/21 → the rules in effect on
+ * 11/21, even though they were entered later than 11/1 (migration 141).
+ */
+export function ruleDate(changeDate: unknown): string {
+  return typeof changeDate === 'string' && YMD.test(changeDate) ? changeDate : jstToday();
+}
+
+/**
+ * One 勤務地's cap and bands from the rule version in effect on `onDate` (the latest
+ * commute_rule_versions.effective_from ≤ onDate). Unknown location → zeros.
+ */
+export async function loadRatesForLocation(
   client: pg.PoolClient,
-  applicantId: string,
-): Promise<CommuteRateTable> {
+  locationId: string | null | undefined,
+  onDate: string,
+): Promise<CommuteRateTable | null> {
+  /* null = not a real 勤務地 (missing / malformed id) — distinct from a real place
+     whose rules happen to be zero, so a caller can fall back instead of paying 0. */
+  if (!locationId || !/^[0-9a-f-]{36}$/i.test(locationId)) return null;
   const loc = await client.query(
-    `SELECT w.id, w.cap_yen::int AS cap
-       FROM users u
-       JOIN work_locations w ON w.id = u.work_location_id
-      WHERE u.id = $1`,
-    [applicantId],
+    `WITH v AS (
+       SELECT id FROM commute_rule_versions
+        WHERE effective_from <= $2::date ORDER BY effective_from DESC LIMIT 1)
+     SELECT w.id, w.office_address, COALESCE(c.cap_yen, 0)::int AS cap, (SELECT id FROM v) AS version_id
+       FROM work_locations w
+       LEFT JOIN commute_rule_caps c ON c.location_id = w.id AND c.version_id = (SELECT id FROM v)
+      WHERE w.id = $1`,
+    [locationId, onDate],
   );
-  if (loc.rows.length === 0) return { cap: 0, bands: [] };
+  if (loc.rows.length === 0) return null;
 
   /* float8: the columns are NUMERIC(6,2), which pg returns as STRINGS — and
      `'10.00' <= 12` would compare as text. */
   const bands = await client.query(
     `SELECT min_km::float8 AS min_km, max_km::float8 AS max_km, amount_yen::int AS amount_yen
        FROM commute_allowance_bands
-      WHERE location_id = $1`,
-    [loc.rows[0].id],
+      WHERE location_id = $1 AND version_id = $2`,
+    [loc.rows[0].id, loc.rows[0].version_id],
   );
-  return { cap: (loc.rows[0].cap as number | undefined) ?? 0, bands: bands.rows as Band[] };
+  return {
+    cap: (loc.rows[0].cap as number | undefined) ?? 0,
+    bands: bands.rows as Band[],
+    office_address: (loc.rows[0].office_address as string | null | undefined) ?? null,
+  };
+}
+
+/** The applicant's own 勤務地, rules as of `onDate`. Unassigned → zeros. */
+export async function loadCommuteRateTable(
+  client: pg.PoolClient,
+  applicantId: string,
+  onDate: string = jstToday(),
+): Promise<CommuteRateTable> {
+  const u = await client.query(`SELECT work_location_id FROM users WHERE id = $1`, [applicantId]);
+  return (await loadRatesForLocation(client, u.rows[0]?.work_location_id as string | null | undefined, onDate))
+    ?? { cap: 0, bands: [], office_address: null };
 }
 
 /**

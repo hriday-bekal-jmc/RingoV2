@@ -44,9 +44,11 @@ export function isMapsEnabled(): boolean {
 
 /* An address is personal data. The cache key is a hash, not the address, so a
    Redis dump does not become a list of where staff live. */
-function cacheKey(origin: string, destination: string, mode: TravelMode): string {
+function cacheKey(origin: string, destination: string, mode: TravelMode, avoidTolls: boolean): string {
+  /* The toll flag joins the hash only when set, so every existing toll-allowed entry
+     keeps its key and stays valid — no version bump needed for an additive option. */
   const h = crypto.createHash('sha256')
-    .update(`${origin}\u0000${destination}\u0000${mode}`)
+    .update(`${origin}\u0000${destination}\u0000${mode}${avoidTolls ? '\u0000AVOID_TOLLS' : ''}`)
     .digest('hex')
     .slice(0, 32);
   /* v2: the answer changed meaning. v1 entries hold the FASTEST route's distance;
@@ -90,12 +92,13 @@ function normaliseAddress(a: string): string {
  * are none here. It is still ONE billable request however many routes come back, and
  * the field mask stays `routes.distanceMeters`, since Routes bills by fields returned.
  *
- * NOT done: `routeModifiers.avoidTolls`. A shortest route may still use a toll road,
- * and whether 通勤手当 should assume toll avoidance is a policy question, not a
- * routing one — ask before adding it.
+ * ── 有料道路 ─────────────────────────────────────────────────────────────────
+ * The APPLICANT decides (通勤変更届 「有料道路」, migration 139): 利用しない sends
+ * `routeModifiers.avoidTolls`, so the shortest route is chosen among toll-free ones;
+ * 利用する leaves tolls allowed. Only meaningful for DRIVE.
  */
 async function fetchDistanceMeters(
-  origin: string, destination: string, mode: TravelMode,
+  origin: string, destination: string, mode: TravelMode, avoidTolls: boolean,
 ): Promise<number> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -118,6 +121,7 @@ async function fetchDistanceMeters(
            the minimum of one route is that route. */
         computeAlternativeRoutes: true,
         ...(mode === 'DRIVE' ? { routingPreference: 'TRAFFIC_UNAWARE' } : {}),
+        ...(mode === 'DRIVE' && avoidTolls ? { routeModifiers: { avoidTolls: true } } : {}),
       }),
     });
 
@@ -151,6 +155,7 @@ export async function getCommuteDistanceKm(
   homeAddress: string,
   officeAddress: string,
   mode: TravelMode = 'DRIVE',
+  avoidTolls = false,
 ): Promise<DistanceResult> {
   if (!isMapsEnabled()) throw new Error('GOOGLE_MAPS_API_KEY not set');
 
@@ -158,11 +163,12 @@ export async function getCommuteDistanceKm(
   const dest   = normaliseAddress(officeAddress);
   if (!origin || !dest) throw new Error('EMPTY_ADDRESS');
 
-  const key = cacheKey(origin, dest, mode);
+  const tolls = mode === 'DRIVE' && avoidTolls;
+  const key = cacheKey(origin, dest, mode, tolls);
   const hit = await getJsonCache<{ distance_km: number }>(key);
   if (hit) return { distance_km: hit.distance_km, cached: true };
 
-  const metres = await fetchDistanceMeters(origin, dest, mode);
+  const metres = await fetchDistanceMeters(origin, dest, mode, tolls);
   /* One decimal: the bands are whole kilometres, so more precision would only make
      two identical commutes look different on screen. */
   const distance_km = Math.round(metres / 100) / 10;

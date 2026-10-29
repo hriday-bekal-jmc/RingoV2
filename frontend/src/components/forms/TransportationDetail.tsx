@@ -81,7 +81,10 @@ function getOtherExpense(e: TransportEntry, entryFields: SchemaField[]): number 
 }
 
 function calcEntryFare(e: TransportEntry, entryFields: SchemaField[]): number {
-  return getRoutes(e, entryFields).reduce((s, r) => s + (Number(r.fare) || 0), 0);
+  /* 往復 counts twice — same as the form and the server total. Without it an entry's
+     row showed half of what its total line added. */
+  return getRoutes(e, entryFields).reduce(
+    (s, r) => s + (Number(r.fare) || 0) * ((r as { round_trip?: boolean }).round_trip ? 2 : 1), 0);
 }
 
 function getAllowanceRate(field: SchemaField, userRate: number | null): number {
@@ -92,7 +95,10 @@ function getAllowanceRate(field: SchemaField, userRate: number | null): number {
 function calcEntryAllowance(e: TransportEntry, entryFields: SchemaField[], rate: number | null): number {
   const af = findByType(entryFields, 'allowance_days');
   if (!af) return 0;
-  return getAllowanceDays(e, entryFields) * getAllowanceRate(af, rate);
+  /* allowance_rate: the rate the SERVER priced this entry at (its 日付's 日当, migration
+     140). Today's rate is only a fallback for entries saved before that. */
+  const stamped = (e as { allowance_rate?: unknown }).allowance_rate;
+  return getAllowanceDays(e, entryFields) * (typeof stamped === 'number' ? stamped : getAllowanceRate(af, rate));
 }
 
 function formatDate(d: string): string {

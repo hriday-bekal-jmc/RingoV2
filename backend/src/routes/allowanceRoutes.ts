@@ -15,10 +15,18 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
       `SELECT daily_allowance_rate FROM users WHERE id = $1`,
       [req.user!.id],
     );
+    /* Dated changes (migration 140) — the 交通費精算 form previews each entry at the
+       rate on its 日付. Display only: the server recomputes on submit. */
+    const hist = await query(
+      `SELECT to_char(effective_from, 'YYYY-MM-DD') AS effective_from, amount
+         FROM user_daily_rates WHERE user_id = $1 ORDER BY effective_from`,
+      [req.user!.id],
+    );
 
     res.json({
       rates: [],
       user_daily_rate: (userRes.rows[0]?.daily_allowance_rate as number | null) ?? null,
+      history: hist.rows,
     });
   } catch (err) {
     console.error('[allowance] fetch failed:', err);

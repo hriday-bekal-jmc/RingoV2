@@ -9,6 +9,7 @@
  */
 import { useLang } from '../../context/LanguageContext';
 import { optionLabel } from '../../i18n';
+import { useOptionsSource } from '../../hooks/useOptionsSource';
 import { TRANSPORT_MODE_OPTIONS } from './TransportationForm';
 import FileThumb from '../common/FileThumb';
 import { parseEvidence } from '../../utils/evidenceValue';
@@ -229,6 +230,8 @@ export function FieldValueContent({
   renderRepeat?: (field: DisplayField, value: unknown) => React.ReactNode;
 }): React.ReactNode {
   const { lang } = useLang();
+  /* options_source select (変更後の勤務地): the stored value is an id; show its name. */
+  const sourceOptions = useOptionsSource((field as { options_source?: string }).options_source);
 
   if (field.type === 'repeat_group') {
     return renderRepeat ? renderRepeat(field, value) : <span className="text-warmgray-300 text-xs">—</span>;
@@ -244,6 +247,23 @@ export function FieldValueContent({
 
   if (field.type === 'user_picker') {
     return <UserPickerDisplay val={value} lang={lang} />;
+  }
+
+  /* 経路地図 (通勤変更届, migration 139). The server builds this URL (computeContext);
+     it is still only made clickable when it IS a Google Maps link — defence in depth
+     for the one value an approver is invited to click. On paper the URL is printed. */
+  if (field.type === 'map_link') {
+    const url = typeof value === 'string' ? value : '';
+    if (!url.startsWith('https://www.google.com/maps')) return <span className="text-warmgray-300 text-xs">—</span>;
+    return (
+      <>
+        <a href={url} target="_blank" rel="noopener noreferrer"
+           className="text-sm font-semibold text-ringo-600 hover:text-ringo-700 underline print:hidden">
+          {lang === 'en' ? 'Open the route in Google Maps ↗' : 'Googleマップで経路を開く ↗'}
+        </a>
+        <span className="hidden print:inline text-[9px] text-warmgray-500 break-all">{url}</span>
+      </>
+    );
   }
 
   /* 証拠添付 — a mixed list, so it cannot go through FileLinks: that renders every
@@ -293,7 +313,9 @@ export function FieldValueContent({
     }
   }
 
-  const label = optionLabel(field as never, value, lang);
+  const label = sourceOptions
+    ? (sourceOptions.find((o) => o.value === value)?.label ?? '')
+    : optionLabel(field as never, value, lang);
   return (
     <span className={field.type === 'textarea' ? 'block whitespace-pre-wrap leading-relaxed' : ''}>
       {label || String(value)}

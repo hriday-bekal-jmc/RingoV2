@@ -133,7 +133,27 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   decoded.cap_overrides = state.cap_overrides ?? [];
   decoded.cap_denies    = state.cap_denies ?? [];
   req.user = decoded;
+  markSeenToday(decoded.id);
   next();
+}
+
+/**
+ * users.last_seen_at — 未処理リマインド's 除外条件 (「前所定労働日にログイン」 means "used
+ * RINGO that day": a session cookie lasts days, so a password login is not the signal).
+ * At most ONE DB write per user per JST day: Redis SET NX gates it. Redis down → the
+ * SET rejects and nothing is written, which only means a reminder may go to someone who
+ * was in — never a blocked request.
+ */
+function markSeenToday(userId: string): void {
+  const day = new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+  redis.set(`seen:${userId}:${day}`, '1', 'EX', 172800, 'NX')
+    .then((ok) => {
+      if (ok) {
+        query(`UPDATE users SET last_seen_at = NOW() WHERE id = $1`, [userId])
+          .catch((e) => console.error('[auth] last_seen update failed:', e));
+      }
+    })
+    .catch(() => { /* Redis unavailable — skip, see above */ });
 }
 
 export function isAdminUser(user?: { role?: string; is_admin?: boolean | null } | null): boolean {

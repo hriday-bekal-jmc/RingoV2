@@ -94,6 +94,8 @@ interface ApplicationDetail {
   duplicates?: DuplicateHit[];
   /** The reason the applicant gave for submitting over the warning (任意). */
   duplicate_note?: string | null;
+  /** Names of the files this record references — PDF 添付ファイル一覧 only. */
+  files?: { id: string; original_name: string; file_size: number | null }[];
   // Accounting fields (from settlements JOIN)
   transfer_date: string | null;
   transfer_proof_url: string | null;

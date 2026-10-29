@@ -55,6 +55,16 @@ export default function Approvals() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [systemView, setSystemView] = useState(searchParams.get('system') === '1');
   const [confirmFilter, setConfirmFilter] = useState(searchParams.get('action') === 'confirm');
+  /* 並べ替え — 申請日. 古い順 by default (承認待ちの並べ替え spec: the longest wait on top);
+     each user's choice is remembered in this browser. */
+  const [sort, setSort] = useState<'asc' | 'desc'>(() => {
+    try { return localStorage.getItem('ringo_approvals_sort') === 'desc' ? 'desc' : 'asc'; } catch { return 'asc'; }
+  });
+  const toggleSort = () => {
+    const next = sort === 'asc' ? 'desc' : 'asc';
+    setSort(next);
+    try { localStorage.setItem('ringo_approvals_sort', next); } catch { /* private mode — fine */ }
+  };
 
   /* 絞り込み. Every one of these goes to the SERVER, never applied to the fetched
      page — the endpoint's own comment says why: filtering a page hides matches on later
@@ -170,11 +180,11 @@ export default function Approvals() {
        main.tsx excludes it from the persisted cache by an EXACT queryKey[0] match —
        renaming the root would silently break live refresh AND start writing an approval
        inbox to localStorage. */
-    queryKey: ['pendingApprovals', systemView, confirmFilter, filterQuery],
+    queryKey: ['pendingApprovals', systemView, confirmFilter, filterQuery, sort],
     queryFn: async ({ pageParam = null }) => {
       const cursor = pageParam ? `&cursor=${encodeURIComponent(String(pageParam))}` : '';
       return (await apiClient.get(
-        `/approvals/pending?limit=${PAGE}${systemView ? '&all=true' : ''}${confirmFilter ? '&action_type=CONFIRM' : ''}${filterQuery}${cursor}`
+        `/approvals/pending?limit=${PAGE}&sort=${sort}${systemView ? '&all=true' : ''}${confirmFilter ? '&action_type=CONFIRM' : ''}${filterQuery}${cursor}`
       )).data;
     },
     initialPageParam: null,
@@ -230,6 +240,21 @@ export default function Approvals() {
                 {systemView ? (lang === 'en' ? 'My View' : 'マイビュー') : (lang === 'en' ? 'Company View' : '全社ビュー')}
               </button>
             )}
+            {/* 並べ替え — 申請日 古い順 / 新しい順 */}
+            <button
+              type="button"
+              onClick={toggleSort}
+              title={lang === 'en'
+                ? (sort === 'asc' ? 'Sorted oldest first — click for newest first' : 'Sorted newest first — click for oldest first')
+                : (sort === 'asc' ? '申請日の古い順に表示中（クリックで新しい順）' : '申請日の新しい順に表示中（クリックで古い順）')}
+              aria-label={lang === 'en' ? 'Change sort order' : '並べ替えを切り替える'}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all duration-150 bg-white/60 text-warmgray-600 border-white/80 hover:bg-white/90 hover:text-warmgray-800"
+            >
+              <span aria-hidden="true">{sort === 'asc' ? '↑' : '↓'}</span>
+              {lang === 'en'
+                ? (sort === 'asc' ? 'Oldest first' : 'Newest first')
+                : (sort === 'asc' ? '申請日：古い順' : '申請日：新しい順')}
+            </button>
             {/* Approval / Confirm tabs */}
             <div className="flex items-center gap-1">
               <button

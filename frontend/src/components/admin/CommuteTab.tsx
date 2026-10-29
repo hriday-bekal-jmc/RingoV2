@@ -16,8 +16,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
 import { useWorkLocations, type CommuteBand, type WorkLocation } from '../../hooks/useWorkLocations';
 import WorkLocationsPanel from './WorkLocationsPanel';
+import CommuteRuleVersionBar from './CommuteRuleVersionBar';
 import HolidayCalendar from './HolidayCalendar';
 import { numericInputMode, decimalInputMode } from '../../utils/numericInputMode';
+import { useLang } from '../../context/LanguageContext';
+import type { DictKey } from '../../i18n';
 
 type HolidayKind = 'PUBLIC' | 'COMPANY' | 'WORKDAY';
 interface Holiday { holiday_date: string; label: string; kind: HolidayKind }
@@ -29,9 +32,9 @@ interface HolidaySyncStatus {
   skipped: string[];
 }
 
-const KIND_LABEL: Record<HolidayKind, string> = {
-  PUBLIC: '祝日', COMPANY: '会社休日', WORKDAY: '土日出勤',
-};
+const KIND_LABEL = {
+  PUBLIC: 'cmt_kind_public', COMPANY: 'cmt_kind_company', WORKDAY: 'cmt_kind_workday',
+} as const satisfies Record<HolidayKind, DictKey>;
 /* 土日出勤 is emerald everywhere — it is the one kind that ADDS a working day
    rather than removing one, and the colour says so in the list as in the grid. */
 const KIND_CHIP: Record<HolidayKind, string> = {
@@ -44,13 +47,18 @@ interface Props {
   showToast: (m: string, t?: 'success' | 'error' | 'info') => void;
 }
 
-const yen = (n: number) => `${Number(n).toLocaleString('ja-JP')}円`;
-const bandLabel = (b: CommuteBand) =>
-  b.max_km === null ? `${b.min_km}km以上` : `${b.min_km}km以上 ${b.max_km}km未満`;
-
 export default function CommuteTab({ showToast }: Props) {
+  const { t } = useLang();
+  const yen = (n: number) => `${t('cmt_yen_prefix')}${Number(n).toLocaleString('ja-JP')}${t('cmt_yen_suffix')}`;
+  const bandLabel = (b: CommuteBand) =>
+    b.max_km === null
+      ? `${b.min_km}${t('cmt_km_and_over')}`
+      : `${b.min_km}${t('cmt_km_from')} ${b.max_km}${t('cmt_km_under')}`;
   const queryClient = useQueryClient();
-  const { data: locations = [], isLoading } = useWorkLocations();
+  /* 通勤ルールの改定 being viewed / edited (migration 141). null = in effect today. */
+  const [versionId, setVersionId] = useState<string | null>(null);
+  const vq = versionId ? `?version=${encodeURIComponent(versionId)}` : '';
+  const { data: locations = [], isLoading } = useWorkLocations(versionId);
 
   const [editing, setEditing] = useState<{ locId: string; minKm: number } | null>(null);
   const [amountDraft, setAmountDraft] = useState('');
@@ -101,8 +109,8 @@ export default function CommuteTab({ showToast }: Props) {
       (await apiClient.post('/admin/holidays', {
         holiday_date: v.date, label: v.label, kind: v.kind,
       })).data,
-    onSuccess: () => { invalidateHolidays(); setNewLabel(''); showToast('登録しました'); },
-    onError: () => showToast('登録に失敗しました', 'error'),
+    onSuccess: () => { invalidateHolidays(); setNewLabel(''); showToast(t('cmt_hol_toast_registered')); },
+    onError: () => showToast(t('cmt_hol_toast_register_fail'), 'error'),
   });
 
   /* 国民の祝日 auto-sync. The cron does this monthly; the button is here so an admin can
@@ -120,28 +128,28 @@ export default function CommuteTab({ showToast }: Props) {
       queryClient.invalidateQueries({ queryKey: ['admin', 'holiday-sync'] });
       const changed = status.added + status.updated + status.removed;
       showToast(changed === 0
-        ? '祝日は最新です'
-        : `祝日を同期しました（追加 ${status.added} / 更新 ${status.updated} / 削除 ${status.removed}）`);
+        ? t('cmt_hol_toast_up_to_date')
+        : `${t('cmt_hol_toast_synced')}${status.added}${t('cmt_hol_toast_synced_updated')}${status.updated}${t('cmt_hol_toast_synced_removed')}${status.removed}${t('cmt_hol_toast_synced_close')}`);
     },
     onError: (e: any) => showToast(
-      `同期に失敗しました: ${e.response?.data?.error ?? e.message}`, 'error'),
+      `${t('cmt_hol_toast_sync_fail')}: ${e.response?.data?.error ?? e.message}`, 'error'),
   });
 
   const removeHoliday = useMutation({
     mutationFn: async (date: string) => (await apiClient.delete(`/admin/holidays/${date}`)).data,
-    onSuccess: () => { invalidateHolidays(); showToast('休日を削除しました'); },
-    onError: () => showToast('休日の削除に失敗しました', 'error'),
+    onSuccess: () => { invalidateHolidays(); showToast(t('cmt_hol_toast_deleted')); },
+    onError: () => showToast(t('cmt_hol_toast_delete_fail'), 'error'),
   });
 
   const saveBand = useMutation({
     mutationFn: async ({ locId, band, amount }: { locId: string; band: CommuteBand; amount: number }) =>
-      (await apiClient.post(`/admin/work-locations/${locId}/bands`, {
+      (await apiClient.post(`/admin/work-locations/${locId}/bands${vq}`, {
         min_km: band.min_km, max_km: band.max_km, amount_yen: amount,
       })).data,
-    onSuccess: () => { invalidate(); setEditing(null); showToast('通勤手当を更新しました'); },
+    onSuccess: () => { invalidate(); setEditing(null); showToast(t('cmt_band_toast_saved')); },
     onError: (err: unknown) => {
       const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
-      showToast(`更新に失敗しました: ${msg ?? ''}`, 'error');
+      showToast(`${t('cmt_toast_update_fail')}: ${msg ?? ''}`, 'error');
     },
   });
 
@@ -152,29 +160,29 @@ export default function CommuteTab({ showToast }: Props) {
   const [addingBand, setAddingBand] = useState(false);
   const [newBand, setNewBand] = useState({ min: '', max: '' });
 
-  const rowErr = (verb: string) => (err: unknown) => {
+  const rowErr = (failKey: DictKey) => (err: unknown) => {
     const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
-    showToast(`${verb}に失敗しました: ${msg ?? ''}`, 'error');
+    showToast(`${t(failKey)}: ${msg ?? ''}`, 'error');
   };
 
   const saveRange = useMutation({
     mutationFn: async (v: { oldMin: number; min: number; max: number | null }) =>
-      (await apiClient.patch(`/admin/bands/row/${v.oldMin}`, { min_km: v.min, max_km: v.max })).data,
-    onSuccess: () => { invalidate(); setEditRange(null); showToast('区分を更新しました'); },
-    onError: rowErr('更新'),
+      (await apiClient.patch(`/admin/bands/row/${v.oldMin}${vq}`, { min_km: v.min, max_km: v.max })).data,
+    onSuccess: () => { invalidate(); setEditRange(null); showToast(t('cmt_band_toast_range_updated')); },
+    onError: rowErr('cmt_toast_update_fail'),
   });
 
   const addBandRow = useMutation({
     mutationFn: async (v: { min: number; max: number | null }) =>
-      (await apiClient.post('/admin/bands/row', { min_km: v.min, max_km: v.max })).data,
-    onSuccess: () => { invalidate(); setAddingBand(false); setNewBand({ min: '', max: '' }); showToast('区分を追加しました'); },
-    onError: rowErr('追加'),
+      (await apiClient.post(`/admin/bands/row${vq}`, { min_km: v.min, max_km: v.max })).data,
+    onSuccess: () => { invalidate(); setAddingBand(false); setNewBand({ min: '', max: '' }); showToast(t('cmt_band_toast_range_added')); },
+    onError: rowErr('cmt_toast_add_fail'),
   });
 
   const deleteBandRow = useMutation({
-    mutationFn: async (minKm: number) => (await apiClient.delete(`/admin/bands/row/${minKm}`)).data,
-    onSuccess: () => { invalidate(); showToast('区分を削除しました'); },
-    onError: rowErr('削除'),
+    mutationFn: async (minKm: number) => (await apiClient.delete(`/admin/bands/row/${minKm}${vq}`)).data,
+    onSuccess: () => { invalidate(); showToast(t('cmt_band_toast_range_deleted')); },
+    onError: rowErr('cmt_toast_delete_fail'),
   });
 
   /** '' in the max box means "and above" — the open-ended top band. */
@@ -182,7 +190,7 @@ export default function CommuteTab({ showToast }: Props) {
 
   const commit = (loc: WorkLocation, band: CommuteBand) => {
     const n = Number(amountDraft);
-    if (!Number.isFinite(n) || n < 0) { showToast('金額が不正です', 'error'); return; }
+    if (!Number.isFinite(n) || n < 0) { showToast(t('cmt_band_toast_amount_invalid'), 'error'); return; }
     saveBand.mutate({ locId: loc.id, band, amount: Math.round(n) });
   };
 
@@ -197,16 +205,18 @@ export default function CommuteTab({ showToast }: Props) {
 
   return (
     <div className="space-y-8">
+      {/* ── 0. 通勤ルールの改定 — which dated version sections 1 and 2 show / edit ── */}
+      <CommuteRuleVersionBar selected={versionId} onSelect={setVersionId} showToast={showToast} />
+
       {/* ── 1. 勤務地 ─────────────────────────────────────────────────────── */}
       <section className="card">
         <header className="mb-3">
-          <h2 className="text-lg font-bold text-warmgray-800">勤務地</h2>
+          <h2 className="text-lg font-bold text-warmgray-800">{t('cmt_loc_title')}</h2>
           <p className="text-xs text-warmgray-400 mt-0.5">
-            会社所在地は通勤距離の自動計算で目的地として使用されます。支給上限額は公共交通機関の
-            定期代日割りの上限です。
+            {t('cmt_loc_desc')}
           </p>
         </header>
-        <WorkLocationsPanel showToast={showToast} embedded />
+        <WorkLocationsPanel showToast={showToast} embedded versionId={versionId} />
       </section>
 
       {/* ── 2. 距離別通勤手当 ──────────────────────────────────────────────── */}
@@ -220,9 +230,9 @@ export default function CommuteTab({ showToast }: Props) {
       <section className="card">
         <header className="mb-3 flex items-start justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-warmgray-800">距離に応じた通勤手当</h2>
+            <h2 className="text-lg font-bold text-warmgray-800">{t('cmt_band_title')}</h2>
             <p className="text-xs text-warmgray-400 mt-0.5">
-              徒歩・自転車・車で通勤する場合の金額です。距離区分は全勤務地で共通です。
+              {t('cmt_band_desc')}
             </p>
           </div>
           <button
@@ -231,14 +241,14 @@ export default function CommuteTab({ showToast }: Props) {
             className={`shrink-0 text-xs font-semibold px-3 py-1.5 rounded-lg transition-colors ${
               compare ? 'bg-ringo-500 text-white' : 'bg-surface-100 text-warmgray-500 hover:bg-surface-200'}`}
           >
-            {compare ? '編集に戻る' : '比較表示'}
+            {compare ? t('cmt_band_back_to_edit') : t('cmt_band_compare')}
           </button>
         </header>
 
         {isLoading ? (
-          <p className="text-xs text-warmgray-400 py-4 text-center">読み込み中…</p>
+          <p className="text-xs text-warmgray-400 py-4 text-center">{t('cmt_loading')}</p>
         ) : locations.length === 0 ? (
-          <p className="text-xs text-warmgray-400 py-4 text-center">勤務地が登録されていません。</p>
+          <p className="text-xs text-warmgray-400 py-4 text-center">{t('cmt_band_no_locations')}</p>
         ) : compare ? (
           /* Read-only comparison. Still one column per 勤務地, but nothing here is
              clickable, so it can scroll sideways without costing anyone an edit. */
@@ -246,7 +256,7 @@ export default function CommuteTab({ showToast }: Props) {
             <table className="w-full text-sm min-w-max">
               <thead>
                 <tr className="text-left text-[11px] uppercase tracking-widest text-warmgray-400">
-                  <th className="py-2 pr-4 whitespace-nowrap">距離</th>
+                  <th className="py-2 pr-4 whitespace-nowrap">{t('cmt_band_col_distance')}</th>
                   {locations.map((l) => (
                     <th key={l.id} className="py-2 pr-4 whitespace-nowrap text-right">{l.name}</th>
                   ))}
@@ -296,13 +306,13 @@ export default function CommuteTab({ showToast }: Props) {
               return (
                 <>
                   <p className="text-[11px] text-warmgray-400 mb-2">
-                    {loc.name}：支給上限額 {yen(loc.cap_yen)}
+                    {loc.name}{t('cmt_band_cap_label')}{yen(loc.cap_yen)}
                   </p>
                   <table className="w-full text-sm">
                     <thead>
                       <tr className="text-left text-[11px] uppercase tracking-widest text-warmgray-400">
-                        <th className="py-2 pr-4">距離</th>
-                        <th className="py-2 pr-4 text-right whitespace-nowrap">{loc.name}の金額</th>
+                        <th className="py-2 pr-4">{t('cmt_band_col_distance')}</th>
+                        <th className="py-2 pr-4 text-right whitespace-nowrap">{t('cmt_band_amount_prefix')}{loc.name}{t('cmt_band_amount_suffix')}</th>
                         <th className="py-2" />
                       </tr>
                     </thead>
@@ -318,11 +328,11 @@ export default function CommuteTab({ showToast }: Props) {
                                   <input className="input w-16 text-right tabular-nums" inputMode={decimalInputMode()} autoFocus
                                     value={editRange.min}
                                     onChange={(e) => setEditRange({ ...editRange, min: e.target.value })} />
-                                  <span className="text-[11px] text-warmgray-400">km以上</span>
+                                  <span className="text-[11px] text-warmgray-400">{t('cmt_km_from')}</span>
                                   <input className="input w-16 text-right tabular-nums" inputMode={decimalInputMode()} placeholder="∞"
                                     value={editRange.max}
                                     onChange={(e) => setEditRange({ ...editRange, max: e.target.value })} />
-                                  <span className="text-[11px] text-warmgray-400">km未満</span>
+                                  <span className="text-[11px] text-warmgray-400">{t('cmt_km_under')}</span>
                                 </div>
                               </td>
                             ) : (
@@ -359,25 +369,25 @@ export default function CommuteTab({ showToast }: Props) {
                                     onClick={() => saveRange.mutate({
                                       oldMin: row.min_km, min: Number(editRange.min), max: parseMax(editRange.max),
                                     })}
-                                    className="text-xs font-bold text-ringo-600 hover:text-ringo-700">保存</button>
+                                    className="text-xs font-bold text-ringo-600 hover:text-ringo-700">{t('cmt_save')}</button>
                                   <button type="button" onClick={() => setEditRange(null)}
-                                    className="ml-2 text-xs text-warmgray-400 hover:text-warmgray-700">取消</button>
+                                    className="ml-2 text-xs text-warmgray-400 hover:text-warmgray-700">{t('cmt_cancel')}</button>
                                 </>
                               ) : (
                                 <>
                                   {/* A 区分 edit hits every 勤務地 — the scale is shared,
                                       so the labels say so rather than surprising. */}
                                   <button type="button"
-                                    title="距離区分を変更（全勤務地共通）"
+                                    title={t('cmt_band_range_title')}
                                     onClick={() => setEditRange({
                                       minKm: row.min_km, min: String(row.min_km),
                                       max: row.max_km === null ? '' : String(row.max_km),
                                     })}
-                                    className="text-xs font-semibold text-warmgray-500 hover:text-ringo-600">区分</button>
+                                    className="text-xs font-semibold text-warmgray-500 hover:text-ringo-600">{t('cmt_band_range_btn')}</button>
                                   <button type="button"
-                                    title="この距離区分を全勤務地から削除"
+                                    title={t('cmt_band_delete_title')}
                                     onClick={() => deleteBandRow.mutate(row.min_km)}
-                                    className="ml-2 text-xs font-semibold text-warmgray-400 hover:text-red-500">削除</button>
+                                    className="ml-2 text-xs font-semibold text-warmgray-400 hover:text-red-500">{t('cmt_delete')}</button>
                                 </>
                               )}
                             </td>
@@ -391,19 +401,19 @@ export default function CommuteTab({ showToast }: Props) {
                             <div className="flex items-center gap-1">
                               <input className="input w-16 text-right tabular-nums" inputMode={decimalInputMode()} autoFocus
                                 value={newBand.min} onChange={(e) => setNewBand({ ...newBand, min: e.target.value })} />
-                              <span className="text-[11px] text-warmgray-400">km以上</span>
+                              <span className="text-[11px] text-warmgray-400">{t('cmt_km_from')}</span>
                               <input className="input w-16 text-right tabular-nums" inputMode={decimalInputMode()} placeholder="∞"
                                 value={newBand.max} onChange={(e) => setNewBand({ ...newBand, max: e.target.value })} />
-                              <span className="text-[11px] text-warmgray-400">km未満</span>
+                              <span className="text-[11px] text-warmgray-400">{t('cmt_km_under')}</span>
                             </div>
                           </td>
-                          <td className="py-2 pr-4 text-[11px] text-warmgray-400 text-right">全勤務地に0円で追加</td>
+                          <td className="py-2 pr-4 text-[11px] text-warmgray-400 text-right">{t('cmt_band_add_hint')}</td>
                           <td className="py-2 text-right whitespace-nowrap">
                             <button type="button" disabled={newBand.min.trim() === ''}
                               onClick={() => addBandRow.mutate({ min: Number(newBand.min), max: parseMax(newBand.max) })}
-                              className="text-xs font-bold text-ringo-600 hover:text-ringo-700 disabled:opacity-30">保存</button>
+                              className="text-xs font-bold text-ringo-600 hover:text-ringo-700 disabled:opacity-30">{t('cmt_save')}</button>
                             <button type="button" onClick={() => { setAddingBand(false); setNewBand({ min: '', max: '' }); }}
-                              className="ml-2 text-xs text-warmgray-400 hover:text-warmgray-700">取消</button>
+                              className="ml-2 text-xs text-warmgray-400 hover:text-warmgray-700">{t('cmt_cancel')}</button>
                           </td>
                         </tr>
                       )}
@@ -417,7 +427,7 @@ export default function CommuteTab({ showToast }: Props) {
                       className="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-ringo-200 bg-ringo-50/30 px-4 py-2.5 text-sm font-semibold text-ringo-600 hover:bg-ringo-50 transition-colors"
                     >
                       <span className="text-base leading-none">+</span>
-                      距離区分を追加
+                      {t('cmt_band_add')}
                     </button>
                   )}
                 </>
@@ -431,19 +441,18 @@ export default function CommuteTab({ showToast }: Props) {
       <section className="card">
         <header className="mb-3 flex items-start justify-between gap-3 flex-wrap">
           <div className="min-w-0">
-            <h2 className="text-lg font-bold text-warmgray-800">会社休日カレンダー</h2>
+            <h2 className="text-lg font-bold text-warmgray-800">{t('cmt_hol_title')}</h2>
             <p className="text-xs text-warmgray-400 mt-0.5">
-              変更月度の所定労働日数・変更前の日数の自動計算に使用します。これらは支給額の
-              除数になるため、祝日の登録漏れはそのまま支給額のずれになります。
+              {t('cmt_hol_desc')}
             </p>
             <p className="text-[11px] text-warmgray-400 mt-1">
-              国民の祝日は毎月自動で同期されます（会社休日は対象外）。
+              {t('cmt_hol_sync_note')}
               {syncStatus?.status && (
                 <span className="ml-1 tabular-nums">
-                  最終同期: {new Date(syncStatus.status.ran_at).toLocaleString('ja-JP')}
+                  {t('cmt_hol_last_sync')}{new Date(syncStatus.status.ran_at).toLocaleString('ja-JP')}
                   {syncStatus.status.skipped.length > 0 && (
                     <span className="text-amber-600 font-semibold ml-1">
-                      （一部スキップ）
+                      {t('cmt_hol_sync_skipped')}
                     </span>
                   )}
                 </span>
@@ -454,13 +463,13 @@ export default function CommuteTab({ showToast }: Props) {
             type="button"
             onClick={() => syncHolidays.mutate()}
             disabled={syncHolidays.isPending}
-            title="国民の祝日を今すぐ取得します。会社休日には影響しません。"
+            title={t('cmt_hol_sync_title')}
             className="shrink-0 text-xs px-3 py-1.5 rounded-lg font-semibold border
                        bg-white/60 text-warmgray-600 border-warmgray-300/70
                        hover:bg-warmgray-100 hover:text-warmgray-800
                        disabled:opacity-50 transition-colors"
           >
-            {syncHolidays.isPending ? '同期中…' : '祝日を同期'}
+            {syncHolidays.isPending ? t('cmt_hol_syncing') : t('cmt_hol_sync')}
           </button>
         </header>
 
@@ -485,18 +494,18 @@ export default function CommuteTab({ showToast }: Props) {
               <div className="flex items-center justify-between">
                 <p className="text-sm font-bold text-warmgray-800 tabular-nums">{selectedDate}</p>
                 <button type="button" onClick={() => setSelectedDate('')}
-                  className="text-xs text-warmgray-400 hover:text-warmgray-700">閉じる</button>
+                  className="text-xs text-warmgray-400 hover:text-warmgray-700">{t('cmt_hol_close')}</button>
               </div>
 
               {existing ? (
                 <>
                   <p className="text-xs text-warmgray-600">
-                    {KIND_LABEL[existing.kind]}：{existing.label}
+                    {t(KIND_LABEL[existing.kind])}{t('cmt_colon')}{existing.label}
                   </p>
                   <button type="button"
                     onClick={() => { removeHoliday.mutate(selectedDate); setSelectedDate(''); }}
                     className="w-full rounded-lg border border-warmgray-200 text-xs font-semibold text-warmgray-500 hover:text-red-600 hover:border-red-200 py-2 transition-colors">
-                    この登録を削除
+                    {t('cmt_hol_delete_entry')}
                   </button>
                 </>
               ) : (
@@ -504,7 +513,7 @@ export default function CommuteTab({ showToast }: Props) {
                   <input
                     className="input"
                     autoFocus
-                    placeholder={isWeekend ? '例）休日出勤' : '例）年末年始休暇'}
+                    placeholder={isWeekend ? t('cmt_hol_ph_weekend') : t('cmt_hol_ph_weekday')}
                     value={newLabel}
                     onChange={(e) => setNewLabel(e.target.value)}
                   />
@@ -515,13 +524,13 @@ export default function CommuteTab({ showToast }: Props) {
                       <button type="button" disabled={!newLabel.trim()}
                         onClick={() => addHoliday.mutate({ date: selectedDate, label: newLabel.trim(), kind: 'WORKDAY' })}
                         className="flex-1 rounded-lg bg-emerald-600 text-white text-xs font-bold py-2 hover:bg-emerald-700 disabled:opacity-30 transition-colors">
-                        土日出勤として登録
+                        {t('cmt_hol_register_workday')}
                       </button>
                     ) : (
                       <button type="button" disabled={!newLabel.trim()}
                         onClick={() => addHoliday.mutate({ date: selectedDate, label: newLabel.trim(), kind: 'COMPANY' })}
                         className="flex-1 rounded-lg bg-ringo-500 text-white text-xs font-bold py-2 hover:bg-ringo-600 disabled:opacity-30 transition-colors">
-                        会社休日として登録
+                        {t('cmt_hol_register_company')}
                       </button>
                     )}
                   </div>
@@ -544,7 +553,7 @@ export default function CommuteTab({ showToast }: Props) {
                   ? 'bg-ringo-500 text-white'
                   : 'bg-surface-100 text-warmgray-500 hover:bg-surface-200'}`}
             >
-              {k === 'ALL' ? 'すべて' : k === 'WEEKEND' ? `土日（${calMonth + 1}月）` : KIND_LABEL[k]}
+              {k === 'ALL' ? t('cmt_hol_filter_all') : k === 'WEEKEND' ? `${t('cmt_hol_weekend_tab_prefix')}${calMonth + 1}${t('cmt_hol_weekend_tab_suffix')}` : t(KIND_LABEL[k])}
               <span className="ml-1 opacity-60">
                 {k === 'ALL' ? holidays.length
                   : k === 'WEEKEND' ? weekendRows.length
@@ -565,24 +574,24 @@ export default function CommuteTab({ showToast }: Props) {
                     onClick={() => setSelectedDate(w.date)}>
                     <td className="py-1.5 pr-3 tabular-nums text-warmgray-700 whitespace-nowrap">{w.date}</td>
                     <td className={`py-1.5 pr-3 text-xs font-semibold ${w.dow === 0 ? 'text-red-400' : 'text-sky-500'}`}>
-                      {w.dow === 0 ? '日' : '土'}
+                      {w.dow === 0 ? t('cmt_hol_sun') : t('cmt_hol_sat')}
                     </td>
                     <td className="py-1.5 pr-3">
                       {w.override ? (
                         <span className={`text-[10px] px-1.5 py-0.5 rounded ${KIND_CHIP[w.override.kind]}`}>
-                          {KIND_LABEL[w.override.kind]}：{w.override.label}
+                          {t(KIND_LABEL[w.override.kind])}{t('cmt_colon')}{w.override.label}
                         </span>
                       ) : (
-                        <span className="text-[10px] text-warmgray-400">休日（既定）</span>
+                        <span className="text-[10px] text-warmgray-400">{t('cmt_hol_default_off')}</span>
                       )}
                     </td>
                     <td className="py-1.5 text-right">
                       {w.override ? (
                         <button type="button"
                           onClick={(e) => { e.stopPropagation(); removeHoliday.mutate(w.date); }}
-                          className="text-xs text-warmgray-400 hover:text-red-500">解除</button>
+                          className="text-xs text-warmgray-400 hover:text-red-500">{t('cmt_hol_unset')}</button>
                       ) : (
-                        <span className="text-[10px] text-warmgray-300">クリックで編集</span>
+                        <span className="text-[10px] text-warmgray-300">{t('cmt_hol_click_to_edit')}</span>
                       )}
                     </td>
                   </tr>
@@ -591,7 +600,7 @@ export default function CommuteTab({ showToast }: Props) {
             </table>
           </div>
         ) : visibleHolidays.length === 0 ? (
-          <p className="text-xs text-warmgray-400 py-2">該当する登録がありません。</p>
+          <p className="text-xs text-warmgray-400 py-2">{t('cmt_hol_empty')}</p>
         ) : (
           <div className="max-h-72 overflow-y-auto dropdown-scroll">
             <table className="w-full text-sm">
@@ -605,13 +614,13 @@ export default function CommuteTab({ showToast }: Props) {
                     <td className="py-1.5 pr-3 text-warmgray-600">{h.label}</td>
                     <td className="py-1.5 pr-3">
                       <span className={`text-[10px] px-1.5 py-0.5 rounded ${KIND_CHIP[h.kind]}`}>
-                        {KIND_LABEL[h.kind]}
+                        {t(KIND_LABEL[h.kind])}
                       </span>
                     </td>
                     <td className="py-1.5 text-right">
                       <button type="button"
                         onClick={(e) => { e.stopPropagation(); removeHoliday.mutate(h.holiday_date); }}
-                        className="text-xs text-warmgray-400 hover:text-red-500">削除</button>
+                        className="text-xs text-warmgray-400 hover:text-red-500">{t('cmt_delete')}</button>
                     </td>
                   </tr>
                 ))}

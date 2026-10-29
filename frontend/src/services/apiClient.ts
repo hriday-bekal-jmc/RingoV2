@@ -33,7 +33,9 @@ async function fetchClient(endpoint: string, options: RequestOptions = {}) {
 
     // 401未認証エラーの場合はログイン画面へ
     if (response.status === 401 && window.location.pathname !== '/login') {
-      window.location.href = '/login';
+      /* Carry the page along (QR on a printed PDF, an expired session) so login lands
+         back here. Login sanitises it — utils/safeNext. */
+      window.location.href = `/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
       throw new Error('Unauthorized');
     }
 

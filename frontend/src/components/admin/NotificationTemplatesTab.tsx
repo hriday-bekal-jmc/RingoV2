@@ -7,6 +7,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
 import { useLang } from '../../context/LanguageContext';
 import { TEMPLATE_VAR_DEFS as HARDCODED_VAR_DEFS, type TemplateVarDef } from '../../config/notificationVars';
+import ReminderSettingsCard from './ReminderSettingsCard';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -39,6 +40,10 @@ const EVENT_META: Record<string, { label: string; label_en: string; icon: string
   SETTLEMENT_SUBMITTED: { label: '精算申請',     label_en: 'Settlement Submitted',     icon: '💴', who: '→ 精算承認者',    who_en: '→ settlement approver' },
   SETTLEMENT_APPROVED:  { label: '精算承認',     label_en: 'Settlement Approved',      icon: '🏦', who: '→ 申請者',        who_en: '→ applicant' },
   SETTLEMENT_AMOUNT_ADJUSTED: { label: '精算金額調整', label_en: 'Settlement Amount Adjusted', icon: '✏️', who: '→ 申請者', who_en: '→ applicant' },
+  /* 未処理リマインド — a daily digest, not an application event. Variables:
+     {{user_name}} {{count}} {{oldest_days}} {{list_url}} {{date}}. Timing: リマインド設定. */
+  REMINDER_APPROVER:    { label: 'リマインド（承認・確認待ち）', label_en: 'Reminder — pending approvals', icon: '⏰', who: '→ 承認・確認待ちがある人', who_en: '→ people with pending approvals' },
+  REMINDER_APPLICANT:   { label: 'リマインド（未精算・差し戻し）', label_en: 'Reminder — unsettled / returned', icon: '⏰', who: '→ 申請者',  who_en: '→ applicant' },
 };
 
 
@@ -632,6 +637,8 @@ export default function NotificationTemplatesTab({
           </p>
         </div>
       </div>
+
+      <ReminderSettingsCard />
 
       {/* Variable reference */}
       <details className="card !p-0 overflow-hidden">

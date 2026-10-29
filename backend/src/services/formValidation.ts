@@ -5,6 +5,7 @@ import RE2 from 're2';
 import { evalFormula, formulaDeps } from './formulaEval';
 import { payPeriodLabel } from './payPeriod';
 import { countDays, EMPTY_CALENDAR, type Calendar, type DayExclusion } from './workingDays';
+import { transportTotals, type RateRow } from './dailyRates';
 //
 // Honours:
 //   - required (skipped when field is hidden via conditional_on)
@@ -199,6 +200,13 @@ export interface ComputeContext {
   _scheduled_work_days?: number;
   /** 変更前の日数 — working days before 変更日 within the same 月度. */
   _days_before_change?: number;
+  /** 出張精算 日当金額 — Σ 日当区分 × the rate on each row's 日付 (migration 140,
+   *  services/dailyRates.ts). Replaces days × one rate when 日当 changes mid-trip. */
+  _daily_allowance_amount?: number;
+  /** 経路地図 links (通勤変更届, migration 139) — server-built Google Maps URLs, stored as
+   *  the `{side}_route_map` fields. Strings, not formula variables. */
+  old_route_map?: string;
+  new_route_map?: string;
   /** 会社休日カレンダー for the span the submitted dates cover.
    *
    *  NOT a formula variable and NOT merged into form_data — it is stripped below
@@ -208,6 +216,9 @@ export interface ComputeContext {
    *  applyComputedFormData is synchronous with no database handle; the context is
    *  already the one channel that carries server-resolved values to it. */
   _calendar?: Calendar;
+  /** The applicant's 日当 base + dated changes (migration 140). Like _calendar: consumed
+   *  here, never stored — 交通費精算 prices each entry by the rate on its 日付. */
+  _daily_rates?: { base: number; history: RateRow[] };
 }
 
 export function applyComputedFormData(
@@ -218,7 +229,7 @@ export function applyComputedFormData(
   /* The calendar is consumed here, never stored. Everything else in the context is
      a number a formula may read, and goes on to overwrite any client-supplied key
      of the same name. */
-  const { _calendar: calendar = EMPTY_CALENDAR, ...numericContext } = context;
+  const { _calendar: calendar = EMPTY_CALENDAR, _daily_rates: dailyRates, ...numericContext } = context;
   const ctx = numericContext as Record<string, unknown>;
   if (!schema?.fields) return { ...data, ...ctx };
 
@@ -229,7 +240,12 @@ export function applyComputedFormData(
   // — they store an `entries` array + client-computed totals that aren't declared as
   // flat schema fields. Skip whitelisting/computation so that data is preserved verbatim.
   // The context still overrides, so even here the client cannot state its own rate.
-  if (flatFields.some((field) => field.entry_field === true)) return { ...data, ...ctx };
+  // The money totals (and each entry's 日当 rate) are recomputed server-side — they
+  // used to be stored exactly as the browser sent them (services/dailyRates.ts).
+  if (flatFields.some((field) => field.entry_field === true)) {
+    const totals = transportTotals(flatFields, data, dailyRates?.base ?? 0, dailyRates?.history ?? []);
+    return { ...data, ...ctx, ...(totals ?? {}) };
+  }
 
   const computedTargets = new Set(
     flatFields.filter((field) => field.type === 'number' && field.computed).map((field) => field.name),

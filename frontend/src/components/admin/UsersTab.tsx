@@ -23,6 +23,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useLang } from '../../context/LanguageContext';
 import UserAvatar from '../common/UserAvatar';
 import ApproverPicker from './ApproverPicker';
+import DailyRateSchedule from './DailyRateSchedule';
 import type { User, Department } from './adminTypes';
 
 // ─── Departments panel — rename existing, add new. No delete (FK-referenced
@@ -687,9 +688,13 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
             />
             <p className="text-[10px] text-warmgray-400 mt-1">
               {lang === 'en'
-                ? 'Used for the per-day allowance in settlements.'
-                : '精算の日当計算に使われます。'}
+                ? 'Used for the per-day allowance in settlements (base rate, before any dated change below).'
+                : '精算の日当計算に使われます（下の改定がない期間の基本単価）。'}
             </p>
+            {user?.id && (
+              <DailyRateSchedule userId={user.id} base={form.daily_allowance_rate ?? 2000}
+                options={DAILY_ALLOWANCE_OPTIONS} lang={lang} />
+            )}
           </div>
           <div>
             {/* KOT の従業員コード。未入力でも何も壊れない — 勤怠取得ボタンが出ないだけ。 */}

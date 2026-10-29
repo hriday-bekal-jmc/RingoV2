@@ -562,4 +562,76 @@ router.post('/users/:id/approval-slots/copy-from', validateBody(copyFromUserSche
   }
 });
 
+// ─── 日当の改定（適用開始日つき） — migration 140, services/dailyRates.ts ────────────
+
+const jstToday = (): string => new Date(Date.now() + 9 * 3600_000).toISOString().slice(0, 10);
+
+router.get('/users/:id/daily-rates', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const r = await query(
+      `SELECT to_char(effective_from, 'YYYY-MM-DD') AS effective_from, amount
+         FROM user_daily_rates WHERE user_id = $1 ORDER BY effective_from`,
+      [req.params.id],
+    );
+    res.json({ today: jstToday(), rates: r.rows });
+  } catch (err) {
+    console.error('[admin] daily-rates fetch failed:', err);
+    res.status(500).json({ error: '日当の改定履歴の取得に失敗しました' });
+  }
+});
+
+router.post('/users/:id/daily-rates', async (req: Request, res: Response): Promise<void> => {
+  const { effective_from, amount } = req.body as { effective_from?: unknown; amount?: unknown };
+  if (typeof effective_from !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(effective_from)
+      || Number.isNaN(Date.parse(`${effective_from}T00:00:00Z`))) {
+    res.status(400).json({ error: '適用開始日を YYYY-MM-DD で指定してください' }); return;
+  }
+  if (!Number.isInteger(amount) || (amount as number) < 0 || (amount as number) > 100000) {
+    res.status(400).json({ error: '日当は 0〜100,000 円の整数で指定してください' }); return;
+  }
+  try {
+    /* Upsert on the date: correcting a mistyped future amount should not need a delete. */
+    await query(
+      `INSERT INTO user_daily_rates (user_id, effective_from, amount, created_by)
+       VALUES ($1, $2::date, $3, $4)
+       ON CONFLICT (user_id, effective_from) DO UPDATE SET amount = EXCLUDED.amount, created_by = EXCLUDED.created_by, created_at = NOW()`,
+      [req.params.id, effective_from, amount, req.user!.id],
+    );
+    await query(
+      `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+       VALUES ($1, 'DAILY_RATE_SCHEDULED', 'user', $2, $3::jsonb)`,
+      [req.user!.id, req.params.id, JSON.stringify({ effective_from, amount })],
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[admin] daily-rate save failed:', err);
+    res.status(500).json({ error: '日当の改定の保存に失敗しました' });
+  }
+});
+
+/* Only a FUTURE change can be removed. A rate that has taken effect is what past
+   settlements were priced with; deleting it would let them be re-priced differently. */
+router.delete('/users/:id/daily-rates/:date', async (req: Request, res: Response): Promise<void> => {
+  const date = String(req.params.date);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) { res.status(400).json({ error: '日付が不正です' }); return; }
+  if (date <= jstToday()) {
+    res.status(409).json({ error: '適用済みの日当は削除できません（過去の精算の根拠のため）。新しい改定を追加してください。' });
+    return;
+  }
+  try {
+    const r = await query(`DELETE FROM user_daily_rates WHERE user_id = $1 AND effective_from = $2::date`, [req.params.id, date]);
+    if ((r.rowCount ?? 0) > 0) {
+      await query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'DAILY_RATE_UNSCHEDULED', 'user', $2, $3::jsonb)`,
+        [req.user!.id, req.params.id, JSON.stringify({ effective_from: date })],
+      );
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('[admin] daily-rate delete failed:', err);
+    res.status(500).json({ error: '日当の改定の削除に失敗しました' });
+  }
+});
+
 export default router;

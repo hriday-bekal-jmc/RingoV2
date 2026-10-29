@@ -1,5 +1,5 @@
 import { ReactNode, Suspense, useEffect } from 'react';
-import { Routes, Route, Navigate } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
 import { usePermissions } from './hooks/usePermissions';
 import type { RolePermissions } from './config/permissions';
@@ -39,8 +39,13 @@ function LazyRoute({ children, title = '' }: { children: ReactNode; title?: stri
 // ─── ログイン認証ガード ───
 function RequireAuth({ children }: { children: ReactNode }) {
   const { isAuthenticated, loading } = useAuth();
+  const location = useLocation();
   if (loading) return <RingoLoader.Page />;
-  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  /* ?next= so a logged-out visit (QR on a printed PDF, a shared link) lands back on the
+     page after login. Login sanitises it (utils/safeNext). */
+  if (!isAuthenticated) {
+    return <Navigate to={`/login?next=${encodeURIComponent(location.pathname + location.search)}`} replace />;
+  }
   return <>{children}</>;
 }
 

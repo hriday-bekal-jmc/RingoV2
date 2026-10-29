@@ -5,6 +5,7 @@ import { requireAuth } from '../middlewares/authMiddleware';
 import { distanceLimiter } from '../middlewares/rateLimit';
 import { validateBody } from '../middlewares/validate';
 import { getCommuteDistanceKm, isMapsEnabled, type TravelMode } from '../services/mapsService';
+import { commuteMapUrl } from '../services/mapsUrl';
 import { payPeriodRange } from '../services/payPeriod';
 import { buildComputeContext } from '../services/computeContext';
 import { loadCalendar } from '../services/workingDays';
@@ -27,6 +28,23 @@ router.use(requireAuth);
 const distanceSchema = z.object({
   address: z.string().trim().min(1).max(500),
   mode:    z.enum(['WALK', 'BICYCLE', 'DRIVE']).optional(),
+  /* 有料道路を利用しない (通勤変更届, migration 139). Ignored unless mode is DRIVE. */
+  avoid_tolls: z.boolean().optional(),
+  /* 変更後の勤務地 (migration 142) — measure to THAT office. Only a real 勤務地 is
+     accepted, so the destination is still always a company office. */
+  location_id: z.string().uuid().optional(),
+});
+
+// GET /commute/work-locations — id + name of every 勤務地, for the 変更後の勤務地 select
+// (and its label on the detail page). Names only: no caps, rates or addresses here.
+router.get('/work-locations', async (_req: Request, res: Response): Promise<void> => {
+  try {
+    const r = await query(`SELECT id, name FROM work_locations ORDER BY sort_order, created_at`);
+    res.json(r.rows);
+  } catch (err) {
+    console.error('[commute] work-locations failed:', err);
+    res.status(500).json({ error: '勤務地の取得に失敗しました' });
+  }
 });
 
 // GET /commute/status — is the lookup available at all?
@@ -37,7 +55,9 @@ router.get('/status', (_req: Request, res: Response): void => {
 });
 
 router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (req: Request, res: Response): Promise<void> => {
-  const { address, mode } = req.body as { address: string; mode?: TravelMode };
+  const { address, mode, avoid_tolls, location_id } = req.body as {
+    address: string; mode?: TravelMode; avoid_tolls?: boolean; location_id?: string;
+  };
 
   if (!isMapsEnabled()) {
     /* 503, not 500: the server is fine, the feature is switched off. The message is
@@ -50,15 +70,18 @@ router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (r
   }
 
   try {
-    /* The destination is the applicant's OWN 勤務地 office, not a parameter — a
-       client that could name the destination could measure any two addresses it
-       liked on the company's Google bill. */
-    const office = await query(
-      `SELECT w.name, w.office_address
-         FROM users u JOIN work_locations w ON w.id = u.work_location_id
-        WHERE u.id = $1`,
-      [req.user!.id],
-    );
+    /* The destination is a COMPANY office, never a free parameter — a client that
+       could name the destination could measure any two addresses it liked on the
+       company's Google bill. Default: the applicant's own 勤務地; with location_id
+       (変更後の勤務地) that 勤務地 — still only an office from work_locations. */
+    const office = location_id
+      ? await query(`SELECT name, office_address FROM work_locations WHERE id = $1`, [location_id])
+      : await query(
+        `SELECT w.name, w.office_address
+           FROM users u JOIN work_locations w ON w.id = u.work_location_id
+          WHERE u.id = $1`,
+        [req.user!.id],
+      );
     const officeAddress = office.rows[0]?.office_address as string | null | undefined;
     if (!officeAddress) {
       res.status(422).json({
@@ -67,8 +90,13 @@ router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (r
       return;
     }
 
-    const result = await getCommuteDistanceKm(address, officeAddress, mode ?? 'DRIVE');
-    res.json({ ...result, office_name: office.rows[0].name });
+    const result = await getCommuteDistanceKm(address, officeAddress, mode ?? 'DRIVE', avoid_tolls === true);
+    res.json({
+      ...result,
+      office_name: office.rows[0].name,
+      /* 経路地図 for the applicant to check — same builder the stored copy uses. */
+      map_url: commuteMapUrl(address, officeAddress, mode ?? 'DRIVE', avoid_tolls === true),
+    });
   } catch (err) {
     const msg = (err as Error).message ?? '';
     if (msg === 'NO_ROUTE') {
@@ -143,8 +171,8 @@ router.post('/context', async (req: Request, res: Response): Promise<void> => {
     const ctx = await buildComputeContext(client, req.user!.id, data);
     /* _calendar is a Map and a Set — it would serialise to `{}` and it is not a
        formula variable anyway. Only the numbers go to the client. */
-    const { _calendar, ...numbers } = ctx;
-    void _calendar;
+    const { _calendar, _daily_rates, ...numbers } = ctx;
+    void _calendar; void _daily_rates;
     const range = payPeriodRange(data.change_date);
     res.json({ ...numbers, period_start: range?.start ?? null, period_end: range?.end ?? null });
   } catch (err) {

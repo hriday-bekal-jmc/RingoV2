@@ -1,5 +1,6 @@
 import { useState, FormEvent } from 'react';
 import apiClient from '../services/apiClient';
+import { safeNext } from '../utils/safeNext';
 
 // ── Floating orb for background animation ───────────────────────────────────
 function Orb({
@@ -49,7 +50,7 @@ export default function Login() {
          Query cache and its open EventSource straight into this session. A
          reload drops both and re-runs the identity gate in main.tsx, which is
          what binds the persisted cache to the right user. */
-      window.location.href = '/dashboard';
+      window.location.href = safeNext(new URLSearchParams(window.location.search).get('next'));
       return; // keep the spinner up until the document is replaced
     } catch (err: any) {
       setError(err.message || 'ログインに失敗しました');
@@ -211,7 +212,10 @@ export default function Login() {
             <div className="form-fade form-fade-2">
               <button
                 type="button"
-                onClick={() => { window.location.href = '/api/auth/google'; }}
+                onClick={() => {
+                  const next = safeNext(new URLSearchParams(window.location.search).get('next'));
+                  window.location.href = `/api/auth/google?next=${encodeURIComponent(next)}`;
+                }}
                 className="w-full flex items-center justify-center gap-3 bg-white border border-surface-200 rounded-xl px-4 py-3.5 text-sm font-semibold text-warmgray-800 hover:bg-surface-50 hover:border-surface-300 hover:shadow-sm transition-all duration-150"
               >
                 <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">

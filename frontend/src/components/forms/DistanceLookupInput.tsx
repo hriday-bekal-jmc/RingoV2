@@ -30,6 +30,10 @@ interface DistanceField {
   source_address_field?: string;
   /** Field holding WALK | BICYCLE | DRIVE. */
   source_mode_field?: string;
+  /** Field holding USE | AVOID — 有料道路 (車 only, 通勤変更届 migration 139). */
+  source_toll_field?: string;
+  /** Field holding a 勤務地 id — 変更後の勤務地 (migration 142); empty = own office. */
+  source_location_field?: string;
   /** The number field this fills — the distance, never the allowance. */
   target_distance_field?: string;
 }
@@ -40,15 +44,23 @@ interface Props {
   /** Current values of the source fields, watched by the parent. */
   address?:  string;
   mode?:     string;
+  /** 有料道路: 'AVOID' asks for a toll-free route. Only sent for DRIVE. */
+  toll?:     string;
+  /** 変更後の勤務地 id: measure to that office instead of the applicant's own. */
+  location?: string;
   disabled?: boolean;
 }
 
-export default function DistanceLookupInput({ field, setValue, address, mode, disabled }: Props) {
+export default function DistanceLookupInput({ field, setValue, address, mode, toll, location, disabled }: Props) {
   const { lang } = useLang();
   const [enabled, setEnabled] = useState<boolean | null>(null);   // null = still asking
   const [loading, setLoading] = useState(false);
-  const [result, setResult]   = useState<{ km: number; office?: string } | null>(null);
+  const [result, setResult]   = useState<{ km: number; office?: string; mapUrl?: string } | null>(null);
   const [err, setErr]         = useState<string | null>(null);
+
+  /* A staged distance belongs to the mode / 有料道路 it was measured with. Changing
+     either makes it a different route — drop it rather than let it be applied. */
+  useEffect(() => { setResult(null); }, [mode, toll, location]);
 
   /* One cheap call, no external request behind it. Failing to answer is treated as
      "off": a form that offers a button it cannot honour is worse than one that
@@ -68,8 +80,16 @@ export default function DistanceLookupInput({ field, setValue, address, mode, di
     }
     setLoading(true); setErr(null); setResult(null);
     try {
-      const r = await apiClient.post('/commute/distance', { address: address.trim(), mode: mode || 'DRIVE' });
-      setResult({ km: r.data.distance_km, office: r.data.office_name });
+      const m = mode || 'DRIVE';
+      if (m === 'DRIVE' && field.source_toll_field && !toll) {
+        setErr(lang === 'en' ? 'Choose whether toll roads are used first' : '先に有料道路の利用有無を選択してください');
+        return;
+      }
+      const r = await apiClient.post('/commute/distance', {
+        address: address.trim(), mode: m, avoid_tolls: m === 'DRIVE' && toll === 'AVOID',
+        ...(location ? { location_id: location } : {}),
+      });
+      setResult({ km: r.data.distance_km, office: r.data.office_name, mapUrl: r.data.map_url || undefined });
     } catch (e: unknown) {
       const msg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
       setErr(msg ?? (lang === 'en' ? 'Lookup failed' : '距離の取得に失敗しました'));
@@ -127,6 +147,19 @@ export default function DistanceLookupInput({ field, setValue, address, mode, di
               <span className="text-[11px] text-warmgray-400">（{result.office}まで）</span>
             )}
           </p>
+          {result.mapUrl && (
+            <p className="text-[11px] leading-snug">
+              <a href={result.mapUrl} target="_blank" rel="noopener noreferrer"
+                 className="font-semibold text-ringo-600 hover:text-ringo-700 underline">
+                {lang === 'en' ? 'Check the route on the map ↗' : '地図で経路を確認 ↗'}
+              </a>
+              <span className="block text-warmgray-400 mt-0.5">
+                {lang === 'en'
+                  ? 'The map route is for reference; the distance is the shortest route.'
+                  : '地図の経路は参考表示です。距離は最短経路で計算しています。'}
+              </span>
+            </p>
+          )}
           <div className="flex gap-2">
             <button type="button" onClick={apply}
               className="flex-1 rounded-lg bg-ringo-500 text-white text-[11px] font-bold py-1.5 hover:bg-ringo-600 transition-colors">

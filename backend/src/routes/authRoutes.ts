@@ -314,6 +314,17 @@ router.post('/logout', (_req: Request, res: Response): void => {
   res.json({ message: 'ログアウトしました' });
 });
 
+/** Post-login landing path (QR on a printed PDF → /applications/<id>). Same rule as
+ *  frontend/src/utils/safeNext.ts: a same-site path only — never `//host` or `/\host`,
+ *  which browsers treat as protocol-relative, and no backslash/control characters. */
+export function safeNext(raw: unknown, fallback = '/dashboard'): string {
+  if (typeof raw !== 'string' || !raw || raw.length > 512) return fallback;
+  if (!raw.startsWith('/') || raw.startsWith('//')) return fallback;
+  if (/[\u0000-\u001f\\]/.test(raw)) return fallback;
+  if (raw.startsWith('/login')) return fallback;
+  return raw;
+}
+
 // GET /auth/google — redirect to Google OAuth consent screen
 router.get('/google', authLimiter, (req: Request, res: Response): void => {
   if (!env.GOOGLE_CLIENT_ID) {
@@ -328,6 +339,13 @@ router.get('/google', authLimiter, (req: Request, res: Response): void => {
     secure:   env.NODE_ENV === 'production',
     sameSite: 'lax', // 'lax' so it survives the Google redirect back to us
     maxAge:   10 * 60 * 1000, // 10 minutes
+  });
+  // Where to land afterwards. Sanitised on the way IN and again on the way out.
+  res.cookie('oauth_next', safeNext(req.query.next), {
+    httpOnly: true,
+    secure:   env.NODE_ENV === 'production',
+    sameSite: 'lax',
+    maxAge:   10 * 60 * 1000,
   });
 
   const opts: Parameters<OAuth2Client['generateAuthUrl']>[0] = {
@@ -465,7 +483,9 @@ router.get('/google/callback', authLimiter, async (req: Request, res: Response):
     notifyMasterLogin(user, req, 'google');
     await loadAuthProfile(user.id);
     res.cookie('token', token, COOKIE_OPTS);
-    res.redirect(`${FRONTEND}/dashboard`);
+    const next = safeNext(req.cookies?.oauth_next);
+    res.clearCookie('oauth_next');
+    res.redirect(`${FRONTEND}${next}`);
   } catch (err) {
     console.error('[auth] google callback failed:', err);
     res.redirect(`${FRONTEND}/login?error=oauth_failed`);

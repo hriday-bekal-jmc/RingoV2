@@ -15,6 +15,7 @@ import CustomSelect from './CustomSelect';
 import AiFileReaderInput from './AiFileReaderInput';
 import { duplicateRowAt } from './repeatRows';
 import DistanceLookupInput from './DistanceLookupInput';
+import { useOptionsSource } from '../../hooks/useOptionsSource';
 import UserPickerInput from './UserPickerInput';
 import TripToggle from './TripToggle';
 import FileThumb from '../common/FileThumb';
@@ -97,6 +98,12 @@ interface FormField {
   /** distance_lookup: the sibling fields it reads from and the one it fills. */
   source_address_field?: string;
   source_mode_field?: string;
+  /** 有料道路 select (USE / AVOID) — 通勤変更届, migration 139. */
+  source_toll_field?: string;
+  /** 変更後の勤務地 select — measure to that 勤務地's office (migration 142). */
+  source_location_field?: string;
+  /** select: choices loaded from the DB instead of `options` ('work_locations'). */
+  options_source?: string;
   target_distance_field?: string;
   date_diff_to?:   string;
   extract_fields?:      Array<{ target: string; hint: string }>;
@@ -347,6 +354,8 @@ export default function StandardInput({
   isDraft,
   initialValue,
 }: StandardInputProps) {
+  /* A select whose choices come from the DB (options_source) — 変更後の勤務地. */
+  const sourceOptions = useOptionsSource(field.options_source);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -526,7 +535,7 @@ export default function StandardInput({
         const watched = watch ? String(watch(field.name) ?? '') : '';
         // Normalise options — supports string[], {value,label}[], and admin
         // {value, label_ja, label_en}[]. Pick locale-correct label.
-        const opts = (field.options ?? []).map((o) => {
+        const opts = sourceOptions ?? (field.options ?? []).map((o) => {
           if (typeof o === 'string') return { value: o, label: o };
           const obj = o as { value: string; label?: string; label_ja?: string; label_en?: string };
           const label = lang === 'en'
@@ -829,8 +838,12 @@ export default function StandardInput({
           setValue={setValue}
           address={field.source_address_field && watch ? String(watch(field.source_address_field) ?? '') : ''}
           mode={field.source_mode_field && watch ? String(watch(field.source_mode_field) ?? '') : ''}
+          toll={field.source_toll_field && watch ? String(watch(field.source_toll_field) ?? '') : ''}
+          location={field.source_location_field && watch ? String(watch(field.source_location_field) ?? '') : ''}
         />
       )}
+      {/* map_link (経路地図): server-built and read-only — nothing to enter on the form; the
+          distance lookup above shows the live link. Rendered on detail by FieldValueDisplay. */}
 
       {field.type === 'user_picker' && setValue && (
         <>
@@ -1709,6 +1722,12 @@ function RepeatCell({
       <label className="text-xs font-bold text-warmgray-500 break-words [overflow-wrap:anywhere]">
         {label}{requiredMark}
       </label>
+      {/* 補足説明 for a row column — row cells drew the label only, so a helper text set
+          in the builder silently never appeared (事務所閉鎖時 出勤場所's 大阪本部 note). Same
+          look as a top-level field; break-all so a long URL cannot stretch the row. */}
+      {field.helper_text && (
+        <p className="text-[11px] text-warmgray-400 -mt-0.5 break-all"><LinkifiedText text={field.helper_text} /></p>
+      )}
 
       {field.type === 'text' && (
         field.auto_number ? (

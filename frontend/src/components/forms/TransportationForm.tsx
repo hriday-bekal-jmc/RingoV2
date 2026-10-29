@@ -1,4 +1,7 @@
 import { useState, useMemo, useCallback, useRef } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import apiClient from '../../services/apiClient';
+import { rateOn, type RateRow } from '../../utils/dailyRates';
 import { useLang } from '../../context/LanguageContext';
 import NumberInput from './NumberInput';
 import { useAuth } from '../../context/AuthContext';
@@ -183,10 +186,19 @@ function getAllowanceRate(field: SchemaField, userDailyRate: number | null): num
   return userDailyRate ?? 0;
 }
 
-function entryAllowanceAmt(e: TransportEntry, entryFields: SchemaField[], userDailyRate: number | null): number {
+/** 日当 for a DATE — the rate in effect that day (migration 140); the server reprices
+ *  every entry the same way on submit, so this is the preview of that. */
+type RateFor = (date?: string) => number | null;
+
+function entryDate(e: TransportEntry, entryFields: SchemaField[]): string | undefined {
+  const df = findFieldByType(entryFields, 'date');
+  return df ? (e[df.name] as string | undefined) : undefined;
+}
+
+function entryAllowanceAmt(e: TransportEntry, entryFields: SchemaField[], rateFor: RateFor): number {
   const af = findFieldByType(entryFields, 'allowance_days');
   if (!af) return 0;
-  return Number(e[af.name] ?? 0) * getAllowanceRate(af, userDailyRate);
+  return Number(e[af.name] ?? 0) * getAllowanceRate(af, rateFor(entryDate(e, entryFields)));
 }
 
 function entryOtherAmt(e: TransportEntry, entryFields: SchemaField[]): number {
@@ -199,21 +211,21 @@ function entryOtherAmt(e: TransportEntry, entryFields: SchemaField[]): number {
 function calcTotals(
   entries: TransportEntry[],
   entryFields: SchemaField[],
-  dailyRate: number | null,
+  rateFor: RateFor,
 ): { transport_total: number; allowance_total: number; other_total: number; grand_total: number } {
   let transport_total = 0;
   let allowance_total = 0;
   let other_total = 0;
   for (const e of entries) {
     transport_total += entryFare(e, entryFields);
-    allowance_total += entryAllowanceAmt(e, entryFields, dailyRate);
+    allowance_total += entryAllowanceAmt(e, entryFields, rateFor);
     other_total     += entryOtherAmt(e, entryFields);
   }
   return { transport_total, allowance_total, other_total, grand_total: transport_total + allowance_total + other_total };
 }
 
-function entrySubtotal(e: TransportEntry, entryFields: SchemaField[], rate: number | null): number {
-  return entryFare(e, entryFields) + entryAllowanceAmt(e, entryFields, rate) + entryOtherAmt(e, entryFields);
+function entrySubtotal(e: TransportEntry, entryFields: SchemaField[], rateFor: RateFor): number {
+  return entryFare(e, entryFields) + entryAllowanceAmt(e, entryFields, rateFor) + entryOtherAmt(e, entryFields);
 }
 
 function yen(n: number): string {
@@ -239,6 +251,17 @@ export default function TransportationForm({
   const { user } = useAuth();
 
   const dailyRate = user?.daily_allowance_rate ?? null;
+  /* Dated 日当 changes (「11/21〜 2200円」): each entry previews at the rate on its 日付. */
+  const { data: rateData } = useQuery<{ history?: RateRow[] }>({
+    queryKey: ['myDailyRates'],
+    queryFn: async () => (await apiClient.get('/allowance-rates')).data,
+    staleTime: 5 * 60 * 1000,
+  });
+  const rateHistory = rateData?.history;
+  const rateFor = useCallback<RateFor>(
+    (date) => rateOn(date, dailyRate, rateHistory ?? []),
+    [dailyRate, rateHistory],
+  );
 
   // ── Schema field split ────────────────────────────────────────────────────
   const allSchemaFields = template.schema_definition?.fields ?? [];
@@ -323,7 +346,7 @@ export default function TransportationForm({
     [currentEntry, allowanceField],
   );
 
-  const totals = useMemo(() => calcTotals(entries, entryFields, dailyRate), [entries, entryFields, dailyRate]);
+  const totals = useMemo(() => calcTotals(entries, entryFields, rateFor), [entries, entryFields, rateFor]);
 
   const hasDuplicateDate = useMemo(() => {
     if (!dateField) return false;
@@ -345,7 +368,7 @@ export default function TransportationForm({
   // ── Payload builder ───────────────────────────────────────────────────────
   const buildPayload = useCallback(
     (ents: TransportEntry[]): { template_id: string; stage: string; form_data: TransportFormData } => {
-      const t = calcTotals(ents, entryFields, dailyRate);
+      const t = calcTotals(ents, entryFields, rateFor);
       return {
         template_id: template.id,
         stage: 'SETTLEMENT',
@@ -356,7 +379,7 @@ export default function TransportationForm({
         },
       };
     },
-    [template.id, dailyRate, headerData, entryFields],
+    [template.id, rateFor, headerData, entryFields],
   );
 
   // ── Validate current entry ────────────────────────────────────────────────
@@ -684,7 +707,7 @@ export default function TransportationForm({
       }
 
       case 'allowance_days': {
-        const effectiveRate = getAllowanceRate(f, dailyRate);
+        const effectiveRate = getAllowanceRate(f, rateFor(entryDate(currentEntry, entryFields)));
         const rateLabel = effectiveRate > 0 ? `¥${effectiveRate.toLocaleString('ja-JP')}/日` : null;
         // Use admin-configured options, or fall back to default 0/0.5/1
         const allowOpts = (f.options && f.options.length > 0)
@@ -944,7 +967,7 @@ export default function TransportationForm({
           <label className="label">{lang === 'ja' ? '役職・日当基準' : 'Role / Daily Allowance'}</label>
           <input
             readOnly
-            value={dailyRate != null ? `${user?.role ?? ''} （日当：${yen(dailyRate)}/日）` : user?.role ?? ''}
+            value={rateFor(todayStr()) != null ? `${user?.role ?? ''} （日当：${yen(rateFor(todayStr()) ?? 0)}/日）` : user?.role ?? ''}
             className="input bg-warmgray-50 cursor-default"
           />
         </div>
@@ -983,7 +1006,7 @@ export default function TransportationForm({
               {lang === 'ja' ? 'この日の小計:' : 'Day subtotal:'}
               {' '}
               <span className="tabular-nums text-ringo-700">
-                {yen(entrySubtotal(currentEntry, entryFields, dailyRate))}
+                {yen(entrySubtotal(currentEntry, entryFields, rateFor))}
               </span>
             </span>
             <button
@@ -1034,9 +1057,9 @@ export default function TransportationForm({
         ) : (
           <div className="space-y-2">
             {entries.map((e) => {
-              const sub  = entrySubtotal(e, entryFields, dailyRate);
+              const sub  = entrySubtotal(e, entryFields, rateFor);
               const fare = entryFare(e, entryFields);
-              const allowAmt = entryAllowanceAmt(e, entryFields, dailyRate);
+              const allowAmt = entryAllowanceAmt(e, entryFields, rateFor);
               const otherAmt = entryOtherAmt(e, entryFields);
               // Read display fields by name (falls back gracefully)
               const displayDate  = dateField     ? (e[dateField.name]     as string | undefined)  ?? '' : '';

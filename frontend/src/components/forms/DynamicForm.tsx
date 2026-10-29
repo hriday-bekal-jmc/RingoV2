@@ -325,7 +325,10 @@ export default function DynamicForm({
      only this list would need it. */
   /* old_/new_ mode + distance: 通勤変更届 from migration 136, one pair per side. A mode
      change alone must refetch — switching a side to 電車 zeroes its 距離別通勤手当. */
-  const CTX_INPUTS = ['change_date', 'home_distance', 'old_mode', 'new_mode', 'old_distance', 'new_distance'];
+  /* daily_allowances / departure_date: 出張精算's 日当 is priced per row by the rate on
+     each 日付 (migration 140) — a day added or re-dated must re-ask the server. */
+  const CTX_INPUTS = ['change_date', 'home_distance', 'old_mode', 'new_mode', 'old_distance', 'new_distance',
+                      'daily_allowances', 'departure_date', 'new_work_location'];
   const watchedCtxInputs = useWatch({
     control, name: contextFields.length ? CTX_INPUTS : ['__noop_ctx__'],
   });
@@ -660,7 +663,8 @@ export default function DynamicForm({
         {allFields.map((field) => {
           // Visual group box — renders its visible children in a nested grid.
           if (field.type === 'field_group') {
-            const kids = (field.fields ?? []).filter((c) => !c.hidden && activeNameSet.has(c.name));
+            /* map_link (経路地図) is detail-only: server-built, nothing to enter here. */
+            const kids = (field.fields ?? []).filter((c) => !c.hidden && c.type !== 'map_link' && activeNameSet.has(c.name));
             if (kids.length === 0) return null;
             return (
               <fieldset key={field.name} className="col-span-1 md:col-span-12 rounded-2xl border border-warmgray-200/70 bg-white/40 px-4 pt-2 pb-4">
@@ -674,7 +678,7 @@ export default function DynamicForm({
               </fieldset>
             );
           }
-          if (field.hidden || !activeNameSet.has(field.name)) return null;
+          if (field.hidden || field.type === 'map_link' || !activeNameSet.has(field.name)) return null;
           return renderLeaf(field);
         })}
       </div>

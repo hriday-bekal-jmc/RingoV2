@@ -20,6 +20,7 @@ import { scheduleBackup } from './workers/backupWorker';
 import { scheduleApplicationArchive } from './services/archiveCleanup';
 import { scheduleCancelledPurge } from './services/cancelledPurge';
 import { scheduleHolidaySync } from './services/holidaySync';
+import { scheduleReminders } from './services/reminders';
 
 import authRoutes from './routes/authRoutes';
 import templateRoutes from './routes/templateRoutes';
@@ -177,6 +178,7 @@ async function start(): Promise<void> {
   scheduleApplicationArchive();
   scheduleCancelledPurge();
   scheduleHolidaySync();
+  scheduleReminders();
 
   // Bust all admin reference caches on startup — ensures templates/routes/depts
   // reflect the latest migration output without waiting for TTL expiry.

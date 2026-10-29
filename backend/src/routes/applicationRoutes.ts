@@ -1633,7 +1633,26 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       console.error('[applications] duplicate notice failed:', dupErr);
     }
 
-    res.json({ ...appRes.rows[0], steps: stepsRes.rows, can_approve, duplicates });
+    /* PDF 添付ファイル一覧 — names for the files THIS record references (a value holds only
+       /api/files/<id>). Scoped to the ids in its own data, so it can reveal nothing the
+       reader could not already open. Like the duplicate notice: an extra, never a 500. */
+    let files: unknown[] = [];
+    try {
+      const ids = [...new Set(
+        [...JSON.stringify([app.form_data ?? null, app.settlement_data ?? null])
+          .matchAll(/\/api\/files\/([0-9a-f-]{36})/gi)].map((m) => m[1].toLowerCase()),
+      )];
+      if (ids.length > 0) {
+        files = (await query(
+          `SELECT id, original_name, file_size FROM uploaded_files WHERE id = ANY($1::uuid[])`,
+          [ids],
+        )).rows;
+      }
+    } catch (fileErr) {
+      console.error('[applications] attachment names failed:', fileErr);
+    }
+
+    res.json({ ...appRes.rows[0], steps: stepsRes.rows, can_approve, duplicates, files });
   } catch (err) {
     const e = err as { status?: number; message?: string };
     if (e.status) { res.status(e.status).json({ error: e.message }); return; }
