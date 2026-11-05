@@ -136,6 +136,21 @@ function routeMaps(
   return { old_route_map: side('old'), new_route_map: side('new') };
 }
 
+/**
+ * 経路地図 at READ time — for a 通勤変更届 whose stored link is missing (saved before
+ * the link existed, or by a server that had not reloaded). Same builder, same offices
+ * as the write path, so the detail page shows the link the save would have stored.
+ */
+export async function routeMapsFor(
+  client: pg.PoolClient, applicantId: string, data: Record<string, unknown> | undefined,
+): Promise<Pick<ComputeContext, 'old_route_map' | 'new_route_map'>> {
+  if (!data || !('old_mode' in data || 'new_mode' in data)) return {};
+  const rates = await loadCommuteRateTable(client, applicantId, ruleDate(data.change_date));
+  const newRates = (await loadRatesForLocation(client, data.new_work_location as string | undefined,
+    ruleDate(data.change_date))) ?? rates;
+  return routeMaps(data, rates.office_address, newRates.office_address);
+}
+
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 
 /**

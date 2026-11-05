@@ -57,10 +57,14 @@ export default function DistanceLookupInput({ field, setValue, address, mode, to
   const [loading, setLoading] = useState(false);
   const [result, setResult]   = useState<{ km: number; office?: string; mapUrl?: string } | null>(null);
   const [err, setErr]         = useState<string | null>(null);
+  /* The route a 反映 came from. Kept after the result box closes so the applicant can
+     still open the map before submitting; dropped once the inputs describe another
+     route. The approver's copy is the server-built 経路地図 on the detail page. */
+  const [applied, setApplied] = useState<{ km: number; mapUrl: string } | null>(null);
 
   /* A staged distance belongs to the mode / 有料道路 it was measured with. Changing
      either makes it a different route — drop it rather than let it be applied. */
-  useEffect(() => { setResult(null); }, [mode, toll, location]);
+  useEffect(() => { setResult(null); setApplied(null); }, [mode, toll, location, address]);
 
   /* One cheap call, no external request behind it. Failing to answer is treated as
      "off": a form that offers a button it cannot honour is worse than one that
@@ -102,6 +106,7 @@ export default function DistanceLookupInput({ field, setValue, address, mode, to
     if (!result || !field.target_distance_field) return;
     setValue(field.target_distance_field as never, result.km as never,
       { shouldDirty: true, shouldValidate: true });
+    setApplied(result.mapUrl ? { km: result.km, mapUrl: result.mapUrl } : null);
     setResult(null);
   };
 
@@ -136,6 +141,16 @@ export default function DistanceLookupInput({ field, setValue, address, mode, to
       </button>
 
       {err && <p className="text-[11px] text-red-600 leading-snug">{err}</p>}
+
+      {applied && !result && (
+        <p className="text-[11px] leading-snug text-warmgray-500">
+          {lang === 'en' ? `Applied ${applied.km} km · ` : `${applied.km} km を反映済み・`}
+          <a href={applied.mapUrl} target="_blank" rel="noopener noreferrer"
+             className="font-semibold text-ringo-600 hover:text-ringo-700 underline">
+            {lang === 'en' ? 'Check the route on the map ↗' : '地図で経路を確認 ↗'}
+          </a>
+        </p>
+      )}
 
       {result && (
         /* Staged, not applied. The applicant sees what will be written, and to

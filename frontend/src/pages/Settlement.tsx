@@ -334,7 +334,10 @@ export default function Settlement() {
   return (
     <Layout title={t('title_settlement')}>
       {settleToast && <Toast {...settleToast} onDismiss={dismissToast} />}
-      <div className="max-w-3xl mx-auto space-y-6">
+      {/* Same layout as 新規申請: form left, 承認ルート right (PC), each column scrolling on
+          its own so the route stays in view; phone = one column, route last. */}
+      <div className="max-w-6xl mx-auto space-y-5 lg:space-y-0 lg:h-full lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[minmax(0,1fr)] lg:gap-6">
+      <div className="space-y-6 lg:min-h-0 lg:overflow-y-auto ringo-scroll lg:pr-3">
 
         {/* Header */}
         <div className="animate-fade-up">
@@ -362,7 +365,55 @@ export default function Settlement() {
           </div>
         </div>
 
+        {/* Original RINGI summary */}
+        <div className="animate-fade-up">
+          <p className="section-title mb-3">{t('settle_original')}</p>
+          <RingiSummary app={app} badge={t('settle_original_badge')} />
+        </div>
+
+        {/* Settlement form */}
+        <div className="animate-fade-up">
+          <div className="flex items-center justify-between mb-3">
+            <p className="section-title mb-0">{t('settle_form_title')}</p>
+            {app.settlement_schema && (
+              <button
+                type="button"
+                onClick={clearAll}
+                className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border bg-white/70 border-warmgray-200 text-warmgray-600 hover:border-red-300 hover:text-red-500 hover:bg-red-50 transition-all duration-150"
+              >
+                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                </svg>
+                {lang === 'en' ? 'Clear all' : 'すべてクリア'}
+              </button>
+            )}
+          </div>
+          {mutation.isError && (
+            <div className="mb-4 px-4 py-3 rounded-xl bg-red-50/80 border border-red-200/60 text-red-600 text-sm">
+              {(mutation.error as any)?.response?.data?.error ?? t('toast_submit_error')}
+            </div>
+          )}
+          <ExpectedAmountCard app={app} t={t} />
+          <div className="mt-4">
+            <DynamicForm
+              key={formKey}
+              template={pseudoTemplate as any}
+              isSettlementPhase={true}
+              initialValues={copiedValues ?? undefined}
+              externalValues={{ _daily_rate: authUser?.daily_allowance_rate ?? 3000 }}
+              onAmountChange={setRouteAmount}
+              onSubmit={async (data) => {
+                const settlementData = (data?.form_data ?? data) as Record<string, unknown>;
+                await mutation.mutateAsync(settlementData);
+              }}
+              disabled={mutation.isPending || routePreview?.department_has_route === false}
+            />
+          </div>
+        </div>
+      </div>
+
         {/* Settlement route preview panel */}
+        <aside className="space-y-4 lg:min-h-0 lg:overflow-y-auto ringo-scroll lg:pr-1">
         <div className="animate-fade-up card space-y-4">
           <div className="flex items-center justify-between">
             <div>
@@ -414,56 +465,13 @@ export default function Settlement() {
                    carries no status, so there is no current node for autoCenter to find. */
                 focusPhase="SETTLEMENT"
                 accent="teal"
+                lang={lang}
+                orientation="vertical"
               />
             </div>
           )}
         </div>
-
-        {/* Original RINGI summary */}
-        <div className="animate-fade-up">
-          <p className="section-title mb-3">{t('settle_original')}</p>
-          <RingiSummary app={app} badge={t('settle_original_badge')} />
-        </div>
-
-        {/* Settlement form */}
-        <div className="animate-fade-up">
-          <div className="flex items-center justify-between mb-3">
-            <p className="section-title mb-0">{t('settle_form_title')}</p>
-            {app.settlement_schema && (
-              <button
-                type="button"
-                onClick={clearAll}
-                className="flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl border bg-white/70 border-warmgray-200 text-warmgray-600 hover:border-red-300 hover:text-red-500 hover:bg-red-50 transition-all duration-150"
-              >
-                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                </svg>
-                {lang === 'en' ? 'Clear all' : 'すべてクリア'}
-              </button>
-            )}
-          </div>
-          {mutation.isError && (
-            <div className="mb-4 px-4 py-3 rounded-xl bg-red-50/80 border border-red-200/60 text-red-600 text-sm">
-              {(mutation.error as any)?.response?.data?.error ?? t('toast_submit_error')}
-            </div>
-          )}
-          <ExpectedAmountCard app={app} t={t} />
-          <div className="mt-4">
-            <DynamicForm
-              key={formKey}
-              template={pseudoTemplate as any}
-              isSettlementPhase={true}
-              initialValues={copiedValues ?? undefined}
-              externalValues={{ _daily_rate: authUser?.daily_allowance_rate ?? 3000 }}
-              onAmountChange={setRouteAmount}
-              onSubmit={async (data) => {
-                const settlementData = (data?.form_data ?? data) as Record<string, unknown>;
-                await mutation.mutateAsync(settlementData);
-              }}
-              disabled={mutation.isPending || routePreview?.department_has_route === false}
-            />
-          </div>
-        </div>
+        </aside>
       </div>
     </Layout>
   );

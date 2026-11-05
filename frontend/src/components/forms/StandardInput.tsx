@@ -509,14 +509,18 @@ export default function StandardInput({
       data-field-error={hasError ? 'true' : undefined}
       // scroll-mt keeps the field clear of any sticky header when scrolled into view.
       // Ring is an outline (no box-model space) → highlight never shifts layout.
-      className={`group flex flex-col gap-1.5 scroll-mt-24 transition-all duration-200 ${
+      className={`group flex flex-col gap-1.5 h-full scroll-mt-24 transition-all duration-200 ${
         hasError ? 'ring-1 ring-red-300 rounded-xl p-2 -m-2 bg-red-50/30' : ''
       }`}
     >
+      {/* Label + helper grow to fill the grid row, so every control in a row sits on the
+          same line however many lines its neighbours' labels / helpers wrap to. */}
+      <div className="flex flex-col gap-1.5 flex-1">
       <label className={`label-normal flex items-center justify-between gap-2 ${hasError ? 'text-red-600' : ''}`}>
         <span>
           {displayLabel}
-          {field.required && !isDraft && <span className="text-ringo-500 ml-0.5">*</span>}
+          {/* U+2060 word joiner: the * never wraps onto a line of its own. */}
+          {field.required && !isDraft && <span className="text-ringo-500 ml-0.5">{'⁠'}*</span>}
         </span>
         {canClear && hasValue && (
           <button
@@ -536,6 +540,7 @@ export default function StandardInput({
       {field.helper_text && (
         <p className="text-[11px] text-warmgray-400 -mt-0.5"><LinkifiedText text={field.helper_text} /></p>
       )}
+      </div>
 
       {field.type === 'repeat_group' && (
         <RepeatGroupInput
@@ -1027,12 +1032,14 @@ function ComputedNumberDisplay({
   // money → 40,000円 (suffix); unit → "40,000 人"; else ¥ prefix (legacy default).
   const display = field.money ? `${fmtCurrent}円` : field.unit ? `${fmtCurrent} ${field.unit}` : `¥${fmtCurrent}`;
   return (
-    <div className="flex items-center gap-3 px-4 py-3 rounded-xl bg-teal-50/60 border border-teal-200/60">
+    /* Same height as an .input, one line: the value never wraps ("0 / 日"), and the tag
+       truncates instead of stacking when the column is narrow. */
+    <div className="flex items-center justify-between gap-2 min-w-0 px-3.5 py-2.5 rounded-xl bg-teal-50/60 border border-teal-200/60">
       <input type="hidden" {...register(field.name, { valueAsNumber: true })} />
-      <span className="text-xl font-bold text-teal-700">
+      <span className="text-base leading-5 font-bold text-teal-700 whitespace-nowrap tabular-nums">
         {display}
       </span>
-      <span className="text-xs text-teal-500 font-medium">{lang === 'en' ? '(auto)' : '（自動計算）'}</span>
+      <span className="text-[10px] text-teal-500 font-medium whitespace-nowrap truncate min-w-0">{lang === 'en' ? 'auto' : '自動計算'}</span>
     </div>
   );
 }
@@ -1554,7 +1561,9 @@ function RepeatGroupInput({
          demanded 代休取得予定日, which is not on screen for that row. The render filter alone was
          not enough — this validator is the second place that has to agree with the condition. */
       for (const child of rowVisibleChildren(childFields, row)) {
-        if (!child.required) continue;
+        /* 変更不可 自動採番: the server fills it at submit (migration 143) — empty here is
+           correct, same skip as backend formValidation. */
+        if (!child.required || child.auto_number_locked) continue;
         if (isEmptyValue(row[child.name])) {
           return `${localizedLabel(child, lang)} ${lang === 'en' ? `is required in row ${rowIndex + 1}.` : `は${rowIndex + 1}行目で必須です。`}`;
         }

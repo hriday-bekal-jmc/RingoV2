@@ -16,7 +16,7 @@ import { notifyApplicationEvent }   from '../services/notificationService';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../services/pagination';
 import { extractRowPreview } from '../services/rowPreview';
 import { findDuplicateClaims, currentClaimIntervals } from '../services/duplicateClaims';
-import { buildComputeContext } from '../services/computeContext';
+import { buildComputeContext, routeMapsFor } from '../services/computeContext';
 import { ensureApplicationNumber, nextApplicationNumber } from '../services/applicationNumber';
 import { stampReceiptNumbers, receiptNumbersForFiles } from '../services/receiptNumbers';
 import { validateBody } from '../middlewares/validate';
@@ -1652,6 +1652,20 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       /* A notice is an extra, not the record. Losing it must not 500 the page the
          approver needs in order to act. */
       console.error('[applications] duplicate notice failed:', dupErr);
+    }
+
+    /* 経路地図 fallback — a 通勤変更届 whose stored link is empty gets one built now from
+       its own address / 交通手段 / 有料道路, so applicant and approver can always check
+       the route. Stored links win. An extra, never a 500. */
+    try {
+      const fd = app.form_data;
+      if (fd && app.applicant_id && (!fd.old_route_map || !fd.new_route_map)) {
+        const maps = await routeMapsFor({ query } as never, app.applicant_id, fd);
+        if (!fd.old_route_map && maps.old_route_map) fd.old_route_map = maps.old_route_map;
+        if (!fd.new_route_map && maps.new_route_map) fd.new_route_map = maps.new_route_map;
+      }
+    } catch (mapErr) {
+      console.error('[applications] route map fallback failed:', mapErr);
     }
 
     /* PDF 添付ファイル一覧 — names for the files THIS record references (a value holds only
