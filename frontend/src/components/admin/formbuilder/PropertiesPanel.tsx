@@ -15,6 +15,7 @@ import { OptionsEditor } from '../FormsTab';
 import { catalogFor, fieldGlyph, FIELD_CATALOG } from './fieldCatalog';
 import { DEFAULT_REPEAT_MAX_ROWS, defaultKeepOnCopy, type FormField } from './types';
 import { COL_SPAN_OPTIONS } from '../../forms/fieldLayout';
+import DuplicateMenu from './DuplicateMenu';
 
 type Tab = 'basic' | 'logic' | 'appearance';
 
@@ -172,7 +173,7 @@ function slugify(s: string): string {
 // ─────────────────────────────────────────────────────────────────────────────
 export default function PropertiesPanel({
   field, index, total, siblingNames, siblingFields, rootFields = [], formLeaves, computedFieldNames, otherSchemaFields,
-  isCustomRenderer, isChild, isSettlementField, onUpdate, onRemove, onMove, onDuplicate,
+  isCustomRenderer, isChild, isSettlementField, onUpdate, onRemove, onMove, onDuplicate, onCopyOther, otherLabel,
 }: {
   field: FormField;
   index: number;
@@ -197,6 +198,9 @@ export default function PropertiesPanel({
   onRemove: () => void;
   onMove: (dir: -1 | 1) => void;
   onDuplicate: () => void;
+  /** 他フェーズへコピー — top-level fields of 稟議+精算 forms only. */
+  onCopyOther?: () => void;
+  otherLabel?: string;
 }) {
   const { lang } = useLang();
   const en = lang === 'en';
@@ -329,7 +333,8 @@ export default function PropertiesPanel({
         <div className="flex items-center gap-0.5 shrink-0">
           <button onClick={() => onMove(-1)} disabled={index === 0} className="btn-ghost px-2 py-1.5 text-xs disabled:opacity-30" title={en ? 'Move up' : '上へ'}>▲</button>
           <button onClick={() => onMove(1)} disabled={index === total - 1} className="btn-ghost px-2 py-1.5 text-xs disabled:opacity-30" title={en ? 'Move down' : '下へ'}>▼</button>
-          <button onClick={onDuplicate} className="btn-ghost px-2 py-1.5 text-xs" title={en ? 'Duplicate' : '複製'}>⧉</button>
+          <DuplicateMenu onDuplicate={onDuplicate} onCopyOther={onCopyOther} otherLabel={otherLabel}
+            className="btn-ghost px-2 py-1.5 text-xs" />
           <button onClick={onRemove} className="text-red-400 hover:text-red-600 px-2 py-1.5 text-sm rounded-lg hover:bg-red-50" title={en ? 'Delete' : '削除'}>✕</button>
         </div>
       </div>
@@ -927,6 +932,19 @@ export default function PropertiesPanel({
                     className="input text-xs w-full"
                   />
                 )}
+              </Field>
+            )}
+
+            {/* default_from — fill from another field of the same kind (出張先 → 訪問先). Inside a
+                明細 table the list is the same row's columns. Unset = nothing happens. */}
+            {!isHeader && !isGroup && !field.computed && (isText || isNumber || isDate || isSelect) && (
+              <Field label={en ? 'Fill from another field' : '初期値を他の項目から'}
+                hint={en ? 'Copies that field\'s value here until the user edits this one. Stays editable.'
+                         : 'その項目の入力値をここにも入れます。この項目を編集すると以後は上書きしません。'}>
+                <FieldRef value={field.default_from} onChange={(v) => onUpdate({ default_from: v })}
+                  placeholder={en ? '— none —' : '— なし —'}
+                  only={(f) => !f.computed && (
+                    isText ? ['text', 'textarea'].includes(f.type) : f.type === field.type)} />
               </Field>
             )}
 

@@ -8,6 +8,7 @@ import { useLang } from '../../context/LanguageContext';
 import { evalFormula, formulaDeps } from '../../utils/formulaEval';
 import { payPeriodLabel } from '../../utils/payPeriod';
 import { fieldColSpanClass, flattenFieldGroups } from './fieldLayout';
+import { seedFrom } from './seedFrom';
 
 interface FormField {
   name: string;
@@ -279,24 +280,24 @@ export default function DynamicForm({
   const seedPairs = useMemo(
     () => allLeaves
       .filter((f) => f.default_from)
-      .map((f) => ({ target: f.name, source: f.default_from as string })),
+      .map((f) => ({ target: f.name, source: f.default_from as string, type: f.type })),
     [allLeaves],
   );
   const watchedSeedSources = useWatch({
     control, name: seedPairs.length ? seedPairs.map((p) => p.source) : ['__noop_seed__'],
   });
+  /* Generalised (初期値を他の項目から): any text / number / select / date may declare
+     default_from. seedFrom() is the rule — fill while the target is empty or still our
+     last copy; a user edit stops it. Dates keep "also when earlier" above. */
+  const prevSeedSources = useRef<unknown[]>([]);
   useEffect(() => {
     if (seedPairs.length === 0) return;
-    seedPairs.forEach(({ target }, i) => {
-      const from = String((watchedSeedSources as unknown[])[i] ?? '');
-      if (!from) return;
-      const current = String(getValues(target as never) ?? '');
-      /* ISO YYYY-MM-DD, so a string compare IS a date compare — the same assumption
-         validation.date_after_or_equal makes on the server. */
-      if (current === '' || current < from) {
-        setValue(target as never, from as never, { shouldDirty: false });
-      }
+    seedPairs.forEach(({ target, type }, i) => {
+      const next = (watchedSeedSources as unknown[])[i];
+      const v = seedFrom(prevSeedSources.current[i], next, getValues(target as never), type);
+      if (v !== undefined) setValue(target as never, v as never, { shouldDirty: false });
     });
+    prevSeedSources.current = [...(watchedSeedSources as unknown[])];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [JSON.stringify(watchedSeedSources), seedPairs.length]);
 

@@ -11,15 +11,19 @@ import { useLang } from '../../../context/LanguageContext';
 import { catalogFor, fieldGlyph } from './fieldCatalog';
 import { COL_SPAN_OPTIONS } from '../../forms/fieldLayout';
 import type { FormField } from './types';
+import DuplicateMenu from './DuplicateMenu';
 
 function CanvasField({
-  id, field, isSelected, onSelect, onDuplicate, onDelete, nested = false,
+  id, field, isSelected, onSelect, onDuplicate, onCopyOther, otherLabel, onDelete, nested = false,
 }: {
   id:          string;
   field:       FormField;
   isSelected:  boolean;
   onSelect:    () => void;
   onDuplicate?: () => void;
+  /** 他フェーズへコピー — set only on 稟議+精算 forms, top-level fields. */
+  onCopyOther?: () => void;
+  otherLabel?:  string;
   onDelete:    () => void;
   /** Nested container child — no drag handle, no duplicate, compact. */
   nested?:     boolean;
@@ -91,14 +95,8 @@ function CanvasField({
       <div className={`flex items-center gap-0.5 shrink-0 transition-opacity
                        ${isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
         {onDuplicate && (
-          <button
-            type="button"
-            onClick={(e) => { e.stopPropagation(); onDuplicate(); }}
-            className="text-warmgray-400 hover:text-ringo-600 px-1.5 py-1 rounded-md hover:bg-ringo-50 transition-colors text-xs"
-            title={lang === 'en' ? 'Duplicate' : '複製'}
-          >
-            ⧉
-          </button>
+          <DuplicateMenu onDuplicate={onDuplicate} onCopyOther={onCopyOther} otherLabel={otherLabel}
+            className="text-warmgray-400 hover:text-ringo-600 px-1.5 py-1 rounded-md hover:bg-ringo-50 transition-colors text-xs" />
         )}
         <button
           type="button"

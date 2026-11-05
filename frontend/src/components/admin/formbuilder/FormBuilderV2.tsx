@@ -26,6 +26,7 @@ import FieldPalette from './FieldPalette';
 import CanvasField from './CanvasField';
 import PropertiesPanel from './PropertiesPanel';
 import DynamicForm from '../../forms/DynamicForm';
+import { copyFieldToPhase } from './copyFieldToPhase';
 import { catalogFor, fieldGlyph } from './fieldCatalog';
 import { tableViewMode, type TableViewMode } from '../../forms/detailView';
 import {
@@ -254,6 +255,20 @@ export default function FormBuilderV2({
     setCurrentFields(nextFields);
     setCurrentIds(nextIds);
     setSelectedUid(uid); setSelectedChild(null);
+  };
+  /* 他フェーズへコピー: appended to the other phase; settings that would dangle there are
+     dropped by copyFieldToPhase and named in the toast. Stays on the current phase. */
+  const canCopyAcross = hasRingi && hasSettlement && !isCustomRenderer;
+  const otherLabel = editingSettle ? '稟議' : '精算';
+  const copyTopToOther = (idx: number) => {
+    const to = editingSettle ? 'ringi' : 'settlement';
+    const { field, removed } = copyFieldToPhase(currentFields[idx], editingSettle ? fields : settleFields, to);
+    if (editingSettle) { setFields([...fields, field]); setIdsRingi([...idsRingi, genUid()]); }
+    else { setSettleFields([...settleFields, field]); setIdsSettle([...idsSettle, genUid()]); }
+    const head = lang === 'en' ? `Copied to ${to === 'ringi' ? 'ringi' : 'settlement'}` : `${otherLabel}にコピーしました`;
+    showToast(removed.length
+      ? `${head}（${lang === 'en' ? 'removed — not in that phase' : '相手フェーズにない項目を参照する設定を解除'}: ${removed.join(' / ')}）`
+      : head, removed.length ? 'info' : 'success');
   };
   const moveTop = (idx: number, dir: -1 | 1) => {
     const target = idx + dir;
@@ -844,6 +859,8 @@ export default function FormBuilderV2({
                                 isSelected={selectedUid === currentIds[i] && selectedChild === null}
                                 onSelect={() => selectTop(currentIds[i])}
                                 onDuplicate={() => duplicateTop(i)}
+                                onCopyOther={canCopyAcross ? () => copyTopToOther(i) : undefined}
+                                otherLabel={otherLabel}
                                 onDelete={() => removeTop(i)}
                               />
                               {/* Container children — own sortable zone (reorder + drop in/out) */}
@@ -908,6 +925,8 @@ export default function FormBuilderV2({
                     onRemove={removeSelected}
                     onMove={moveSelected}
                     onDuplicate={duplicateSelected}
+                    onCopyOther={canCopyAcross && !editingChild ? () => copyTopToOther(selTopIndex) : undefined}
+                    otherLabel={otherLabel}
                     otherSchemaFields={otherSchemaFields}
                   />
                 ) : (

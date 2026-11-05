@@ -48,6 +48,7 @@ function rowVisibleChildren<T>(children: T[], row: Record<string, unknown>): T[]
 import { useLang } from '../../context/LanguageContext';
 import { numericInputMode } from '../../utils/numericInputMode';
 import NumberInput from './NumberInput';
+import { seedFrom } from './seedFrom';
 
 // File URLs are same-origin (vite proxy /api in dev, reverse proxy in prod)
 
@@ -79,6 +80,8 @@ interface FormField {
   money?:      boolean;  // number: currency — ¥ prefix + live comma formatting while typing + ¥ in read view
   decimal?:    boolean;  // number: accept decimals (step="any"); default is whole numbers only
   auto_number?: boolean; // text (repeat_group): prefill sequential row number (001, 002…), editable
+  /** 初期値を他の項目から — sibling (same row) / form field this one is filled from. */
+  default_from?: string;
   auto_number_locked?: boolean;  // 変更不可 — server-assigned on submit (migration 143)
   auto_number_prefix?: string;   // 'application' = 「申請番号-001」
   receipt_number?: boolean;      // file: each upload gets 「申請番号-001」 on submit
@@ -1511,7 +1514,18 @@ function RepeatGroupInput({
 
   const updateCell = (rowIndex: number, childName: string, value: unknown) => {
     setRows((prev) => {
-      const next = prev.map((row, i) => i === rowIndex ? { ...row, [childName]: value } : row);
+      const next = prev.map((row, i) => {
+        if (i !== rowIndex) return row;
+        const r = { ...row, [childName]: value };
+        /* 初期値を他の項目から, within the row: columns whose default_from is this one
+           follow it while untouched (seedFrom — same rule as top-level fields). */
+        for (const c of childFields) {
+          if (c.default_from !== childName) continue;
+          const v = seedFrom(row[childName], value, row[c.name], c.type);
+          if (v !== undefined) r[c.name] = v;
+        }
+        return r;
+      });
       // Auto-calc nights when check-in or check-out date changes
       const nightsField = childFields.find((f) => f.validation?.validate_nights_from);
       if (nightsField) {
