@@ -28,11 +28,13 @@ import ViewModeToggle, { useDetailViewMode } from '../components/forms/ViewModeT
 import type { DetailViewMode } from '../components/forms/detailView';
 import CollapsibleComment from '../components/common/CollapsibleComment';
 import DuplicateList, { type DuplicateHit } from '../components/common/DuplicateList';
+import DuplicateWarningDialog from '../components/common/DuplicateWarningDialog';
 import KotAttendance from '../components/common/KotAttendance';
 import { visibleRoundHeaders, roundOf, ordinalOf, rewindTargetOrder } from '../utils/timelineRounds';
 import { settlementDiff, diffCounts } from '../utils/settlementDiff';
 import UserAvatar from '../components/common/UserAvatar';
 import { badgeClass, statusLabelKey } from '../utils/statusStyles';
+import { ReceiptNumberContext } from '../components/forms/receiptNumberContext';
 import ApplicationPrint from '../components/print/ApplicationPrint';
 import { numericInputMode } from '../utils/numericInputMode';
 
@@ -95,7 +97,7 @@ interface ApplicationDetail {
   /** The reason the applicant gave for submitting over the warning (任意). */
   duplicate_note?: string | null;
   /** Names of the files this record references — PDF 添付ファイル一覧 only. */
-  files?: { id: string; original_name: string; file_size: number | null }[];
+  files?: { id: string; original_name: string; file_size: number | null; receipt_no?: string | null }[];
   // Accounting fields (from settlements JOIN)
   transfer_date: string | null;
   transfer_proof_url: string | null;
@@ -515,8 +517,16 @@ function DraftEditor({
   });
 
   const submitApp = useMutation({
-    mutationFn: async () => apiClient.post(`/applications/${app.id}/submit`, { route_id: selectedRouteId }),
+    mutationFn: async (note?: string) => apiClient.post(`/applications/${app.id}/submit`, {
+      route_id: selectedRouteId, ...(note ? { duplicate_note: note } : {}),
+    }),
   });
+
+  /* 重複チェック for this 下書き — submitting from here used to skip the warning (only
+     新規申請 had it). Checked AFTER the draft is saved, so the server reads exactly what
+     is about to be submitted; a failed check never blocks filing. */
+  const [dupWarn, setDupWarn] = useState<DuplicateHit[] | null>(null);
+  const [dupNote, setDupNote] = useState('');
 
   const resubmitApp = useMutation({
     mutationFn: async ({ form_data, route_id }: { form_data: Record<string, unknown>; route_id?: string }) =>
@@ -535,13 +545,30 @@ function DraftEditor({
         await resubmitApp.mutateAsync({ form_data: payload.form_data ?? payload, route_id: selectedRouteId || undefined });
       } else {
         await updateDraft.mutateAsync(payload);
-        await submitApp.mutateAsync();
+        try {
+          const { data } = await apiClient.post('/applications/duplicate-check', { application_id: app.id });
+          const hits = (data?.duplicates ?? []) as DuplicateHit[];
+          if (hits.length > 0) { invalidate(); setDupNote(''); setDupWarn(hits); return; }
+        } catch { /* fall through and submit */ }
+        await submitApp.mutateAsync(undefined);
       }
       invalidate();
       onSuccess();
     } catch (err: any) {
       const msg = err?.data?.error ?? err?.message ?? t('error_load');
       show(msg, 'error');
+    }
+  };
+
+  /* 「このまま提出する」 from the duplicate warning. */
+  const submitDespiteDuplicate = async () => {
+    setDupWarn(null);
+    try {
+      await submitApp.mutateAsync(dupNote);
+      invalidate();
+      onSuccess();
+    } catch (err: any) {
+      show(err?.data?.error ?? err?.message ?? t('error_load'), 'error');
     }
   };
 
@@ -568,6 +595,13 @@ function DraftEditor({
   return (
     <div className="space-y-5 animate-fade-up">
       {toast && <Toast {...toast} onDismiss={dismiss} />}
+      <DuplicateWarningDialog
+        hits={dupWarn}
+        note={dupNote}
+        onNoteChange={setDupNote}
+        onConfirm={() => { void submitDespiteDuplicate(); }}
+        onCancel={() => setDupWarn(null)}
+      />
 
       <RoutePreviewCard
         selectedRouteId={selectedRouteId}
@@ -762,6 +796,12 @@ export default function ApplicationDetail() {
      the one trick that makes a print dialog behave like an export.
      Characters illegal in a filename are stripped rather than left for the OS to
      mangle silently. */
+  /* 領収書番号 by file id (migration 143) — read by every file chip below. Above the
+     early returns: a hook after them is exactly the #310 crash Settlement had. */
+  const receiptNos = useMemo(
+    () => new Map((app?.files ?? []).filter((f) => f.receipt_no).map((f) => [f.id.toLowerCase(), f.receipt_no as string])),
+    [app?.files],
+  );
   const printDocName = app
     ? `${app.application_number ?? '申請'}_${app.template_name ?? ''}`.replace(/[\\/:*?"<>|]/g, '').trim()
     : '';
@@ -1362,6 +1402,7 @@ export default function ApplicationDetail() {
 
   return (
     <Layout title={t('title_history')}>
+      <ReceiptNumberContext.Provider value={receiptNos}>
       {/* PDFで保存 — paper gets its own document (components/print/ApplicationPrint);
           the whole screen UI below is hidden in print, so the two layouts never fight. */}
       <ApplicationPrint app={app} statusLabel={t(statusLabelKey(app.status))} printedAt={printedAt} lang={lang} />
@@ -1938,6 +1979,7 @@ export default function ApplicationDetail() {
 
       </div>
       </div>
+      </ReceiptNumberContext.Provider>
     </Layout>
   );
 }

@@ -10,6 +10,7 @@
 import { useLang } from '../../context/LanguageContext';
 import { optionLabel } from '../../i18n';
 import { useOptionsSource } from '../../hooks/useOptionsSource';
+import { useReceiptNumbers, fileIdOf } from './receiptNumberContext';
 import { TRANSPORT_MODE_OPTIONS } from './TransportationForm';
 import FileThumb from '../common/FileThumb';
 import { parseEvidence } from '../../utils/evidenceValue';
@@ -62,16 +63,22 @@ export function formatAllowanceDays(value: unknown, lang: 'ja' | 'en'): string {
 
 function FileLinks({ val }: { val: unknown }) {
   const { lang } = useLang();
+  /* 領収書番号 (migration 143): a numbered receipt shows its 「申請番号-001」. */
+  const receiptNos = useReceiptNumbers();
   return (
     <div className="flex flex-wrap gap-2 mt-0.5">
       {String(val).split(',').filter(Boolean).map((raw, i) => {
         const url = raw.trim();
         const name = decodeURIComponent(url.split('/').pop() ?? '').replace(/^\d+_/, '') || `file${i + 1}`;
+        const id = fileIdOf(url);
+        const receiptNo = id ? receiptNos.get(id) : undefined;
         return (
           <a key={i} href={url} target="_blank" rel="noopener noreferrer"
             className="inline-flex items-center gap-2 text-xs text-ringo-600 hover:text-ringo-700 bg-ringo-50/60 border border-ringo-200/60 pl-1.5 pr-2.5 py-1 rounded-lg font-medium transition-colors">
             <FileThumb url={url} name={name} size={32} />
-            {lang === 'ja' ? 'ファイル' : 'File'} {i + 1}
+            {receiptNo
+              ? <span className="tabular-nums">{receiptNo}</span>
+              : <>{lang === 'ja' ? 'ファイル' : 'File'} {i + 1}</>}
           </a>
         );
       })}

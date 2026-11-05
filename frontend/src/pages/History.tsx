@@ -19,6 +19,8 @@ import AmountPreview, { amountLegend } from '../components/common/AmountPreview'
 import StepBar from '../components/common/StepBar';
 import { badgeClass, rowDotClass, rowToneClass, isVoided, statusLabelKey } from '../utils/statusStyles';
 import { Sk } from '../components/common/Skeleton';
+import DuplicateWarningDialog from '../components/common/DuplicateWarningDialog';
+import type { DuplicateHit } from '../components/common/DuplicateList';
 
 interface RowTextPreview { label: string; label_en: string; value: string }
 interface RowNumberPreview {
@@ -342,13 +344,28 @@ export default function History() {
   });
 
   const submitDraft = useMutation({
-    mutationFn: async (id: string) => (await apiClient.post(`/applications/${id}/submit`, {})).data,
+    mutationFn: async ({ id, note }: { id: string; note?: string }) =>
+      (await apiClient.post(`/applications/${id}/submit`, note ? { duplicate_note: note } : {})).data,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['myApplications'] });
       showToast(t('toast_submitted'));
     },
     onError: (err: any) => showToast(`${t('toast_submit_error')}: ${err.message}`, 'error'),
   });
+
+  /* 重複チェック for a 下書き submitted from here — it used to go straight to /submit and
+     never warned (only 新規申請 did). Same dialog, same rule; a failed check never blocks
+     filing, it just submits. */
+  const [dupWarn, setDupWarn] = useState<{ id: string; hits: DuplicateHit[] } | null>(null);
+  const [dupNote, setDupNote] = useState('');
+  const submitWithDuplicateCheck = async (id: string) => {
+    try {
+      const { data } = await apiClient.post('/applications/duplicate-check', { application_id: id });
+      const hits = (data?.duplicates ?? []) as DuplicateHit[];
+      if (hits.length > 0) { setDupNote(''); setDupWarn({ id, hits }); return; }
+    } catch { /* fall through and submit */ }
+    submitDraft.mutate({ id });
+  };
 
   const draftCount = applications.filter((a) => a.status === 'DRAFT').length;
 
@@ -385,8 +402,15 @@ export default function History() {
               message={`${open}${sName}${close} ${t('confirm_submit_body')}`}
               confirmLabel={t('btn_submit')}
               confirmClass="btn-primary"
-              onConfirm={() => { if (confirmSubmit) { submitDraft.mutate(confirmSubmit.id); setConfirmSubmit(null); } }}
+              onConfirm={() => { if (confirmSubmit) { void submitWithDuplicateCheck(confirmSubmit.id); setConfirmSubmit(null); } }}
               onCancel={() => setConfirmSubmit(null)}
+            />
+            <DuplicateWarningDialog
+              hits={dupWarn?.hits ?? null}
+              note={dupNote}
+              onNoteChange={setDupNote}
+              onConfirm={() => { const d = dupWarn; setDupWarn(null); if (d) submitDraft.mutate({ id: d.id, note: dupNote }); }}
+              onCancel={() => setDupWarn(null)}
             />
           </>
         );

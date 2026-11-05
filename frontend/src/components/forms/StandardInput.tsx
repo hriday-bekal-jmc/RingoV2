@@ -79,6 +79,9 @@ interface FormField {
   money?:      boolean;  // number: currency — ¥ prefix + live comma formatting while typing + ¥ in read view
   decimal?:    boolean;  // number: accept decimals (step="any"); default is whole numbers only
   auto_number?: boolean; // text (repeat_group): prefill sequential row number (001, 002…), editable
+  auto_number_locked?: boolean;  // 変更不可 — server-assigned on submit (migration 143)
+  auto_number_prefix?: string;   // 'application' = 「申請番号-001」
+  receipt_number?: boolean;      // file: each upload gets 「申請番号-001」 on submit
   col_span?: 'half' | 'full';
   show_mode?:         boolean;  // route_entry: show mode selector per row
   show_copy_return?:  boolean;  // route_entry: show copy-return button (default true)
@@ -318,22 +321,44 @@ export function MoneyInput({
 //   text   (default) → zero-padded string "001, 002…" (editable to letters, e.g. a/b/c)
 //   numeric          → plain number 1, 2, 3… (no leading zeros)
 function AutoNumberCell({
-  value, onChange, rowIndex, placeholder, numeric = false,
+  value, onChange, rowIndex, placeholder, numeric = false, locked = false, prefixed = false,
 }: {
   value: unknown;
   onChange: (v: string | number) => void;
   rowIndex: number;
   placeholder?: string;
   numeric?: boolean;
+  /** 変更不可 (migration 143): the server assigns it on 提出 — show, never edit or seed. */
+  locked?: boolean;
+  /** 申請番号を先頭に: 「申請番号-001」. */
+  prefixed?: boolean;
 }) {
+  const { lang } = useLang();
   const seedText = numeric ? String(rowIndex + 1) : String(rowIndex + 1).padStart(3, '0'); // ponytail: pad width 3 (001)
   const seeded = useRef(false);
   useEffect(() => {
     if (seeded.current) return;
     seeded.current = true;
+    /* Locked / 申請番号 numbers belong to the server; seeding a guess would only be
+       overwritten (and would show a number that may not be the one assigned). */
+    if (locked || prefixed) return;
     if (value == null || String(value).trim() === '') onChange(numeric ? rowIndex + 1 : seedText);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  if (locked) {
+    const has = value != null && String(value).trim() !== '';
+    return (
+      <div className="input bg-warmgray-50 text-warmgray-700 tabular-nums cursor-default select-all"
+           title={lang === 'en' ? 'Assigned automatically — cannot be changed' : '自動付与（変更できません）'}>
+        {has ? String(value) : (
+          <span className="text-warmgray-400">
+            {prefixed ? `${lang === 'en' ? 'App No.' : '申請番号'}-${String(rowIndex + 1).padStart(3, '0')}` : seedText}
+            <span className="text-[10px] ml-1.5">{lang === 'en' ? '(assigned on submit)' : '（提出時に付与）'}</span>
+          </span>
+        )}
+      </div>
+    );
+  }
   return (
     <input
       type={numeric ? 'number' : 'text'}
@@ -1731,7 +1756,8 @@ function RepeatCell({
 
       {field.type === 'text' && (
         field.auto_number ? (
-          <AutoNumberCell value={value} onChange={onChange} rowIndex={rowIndex} placeholder={field.placeholder} />
+          <AutoNumberCell value={value} onChange={onChange} rowIndex={rowIndex} placeholder={field.placeholder}
+            locked={field.auto_number_locked} prefixed={field.auto_number_prefix === 'application'} />
         ) : (
           <input
             type="text"
@@ -1766,7 +1792,8 @@ function RepeatCell({
 
       {field.type === 'number' && (
         field.auto_number ? (
-          <AutoNumberCell value={value} onChange={onChange} rowIndex={rowIndex} placeholder={field.placeholder} numeric />
+          <AutoNumberCell value={value} onChange={onChange} rowIndex={rowIndex} placeholder={field.placeholder} numeric
+            locked={field.auto_number_locked} prefixed={field.auto_number_prefix === 'application'} />
         ) : field.money ? (
           <MoneyInput value={value} onChange={onChange} placeholder={field.placeholder} />
         ) : (

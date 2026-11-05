@@ -63,8 +63,12 @@ export function sealName(name: string | null | undefined): string {
   return first !== n ? first : Array.from(n).slice(0, 2).join('');
 }
 
-export interface PrintFile { id: string; original_name: string; file_size: number | null }
-export interface Attachment { no: number; id: string; field: string; name: string | null; size: number | null }
+export interface PrintFile { id: string; original_name: string; file_size: number | null; receipt_no?: string | null }
+export interface Attachment {
+  no: number; id: string; field: string; name: string | null; size: number | null;
+  /** 領収書番号 (migration 143), when the file is a numbered receipt. */
+  receipt_no?: string | null;
+}
 
 const FILE_ID = /\/api\/files\/([0-9a-f-]{36})/gi;
 
@@ -90,7 +94,8 @@ export function collectAttachments(
       if (seen.has(id)) continue;
       seen.add(id);
       const f = byId.get(id);
-      out.push({ no: out.length + 1, id, field: where, name: f?.original_name ?? null, size: f?.file_size ?? null });
+      out.push({ no: out.length + 1, id, field: where, name: f?.original_name ?? null, size: f?.file_size ?? null,
+                 receipt_no: f?.receipt_no ?? null });
     }
   };
   const walk = (list: any[]) => {

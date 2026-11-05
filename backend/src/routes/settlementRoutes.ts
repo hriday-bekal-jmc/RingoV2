@@ -11,6 +11,7 @@ import { buildComputeContext } from '../services/computeContext';
 import { claimFilesForApplication } from '../services/fileCleanup';
 import { notifyApplicationEvent }                 from '../services/notificationService';
 import type pg from 'pg';
+import { stampReceiptNumbers } from '../services/receiptNumbers';
 
 const router = Router();
 router.use(requireAuth);
@@ -96,6 +97,7 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
         [application_id, normalizedActualAmount, JSON.stringify(normalizedSettlementData), settleCtx._daily_rate],
       );
       await claimFilesForApplication(client, application_id, applicant_id, normalizedSettlementData);
+      await stampReceiptNumbers(client, application_id);   // 領収書番号 (143)
 
       await client.query(
         `UPDATE applications SET status = 'PENDING_SETTLEMENT' WHERE id = $1`,

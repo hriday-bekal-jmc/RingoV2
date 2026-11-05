@@ -48,7 +48,7 @@ interface Props {
 }
 
 export default function CommuteTab({ showToast }: Props) {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const yen = (n: number) => `${t('cmt_yen_prefix')}${Number(n).toLocaleString('ja-JP')}${t('cmt_yen_suffix')}`;
   const bandLabel = (b: CommuteBand) =>
     b.max_km === null
@@ -449,7 +449,7 @@ export default function CommuteTab({ showToast }: Props) {
               {t('cmt_hol_sync_note')}
               {syncStatus?.status && (
                 <span className="ml-1 tabular-nums">
-                  {t('cmt_hol_last_sync')}{new Date(syncStatus.status.ran_at).toLocaleString('ja-JP')}
+                  {t('cmt_hol_last_sync')}{new Date(syncStatus.status.ran_at).toLocaleString(lang === 'en' ? 'en-US' : 'ja-JP')}
                   {syncStatus.status.skipped.length > 0 && (
                     <span className="text-amber-600 font-semibold ml-1">
                       {t('cmt_hol_sync_skipped')}

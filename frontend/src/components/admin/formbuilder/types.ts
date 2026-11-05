@@ -181,8 +181,14 @@ export interface FormField {
    *  the browser's default `step` of 1, which is right for 人数/日数 and wrong for a
    *  distance. Set by migration (135/136), not yet exposed in the builder. */
   decimal?: boolean;
-  /** text (in a repeat_group): prefill a zero-padded sequential row number (001, 002…); stays editable. */
+  /** text (in a repeat_group): prefill a zero-padded sequential row number (001, 002…). */
   auto_number?: boolean;
+  /** 自動採番: server-assigned on submit, read-only to the applicant (migration 143). */
+  auto_number_locked?: boolean;
+  /** 自動採番: 'application' = 「申請番号-001」. */
+  auto_number_prefix?: 'application';
+  /** file / ai_file_reader: each uploaded receipt gets 「申請番号-001」 (migration 143). */
+  receipt_number?: boolean;
   /** number: designates this field as the headline amount for accounting/settlements page */
   amount_field?: boolean;
   /**

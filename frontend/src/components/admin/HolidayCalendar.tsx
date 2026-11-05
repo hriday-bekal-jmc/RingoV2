@@ -31,14 +31,16 @@ interface Props {
   onMonthChange: (y: number, m: number) => void;
 }
 
-const DAYS_JA = ['日', '月', '火', '水', '木', '金', '土'];
-const DAYS_EN = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+const DAY_KEYS = [
+  'cmt_cal_dow_0', 'cmt_cal_dow_1', 'cmt_cal_dow_2', 'cmt_cal_dow_3',
+  'cmt_cal_dow_4', 'cmt_cal_dow_5', 'cmt_cal_dow_6',
+] as const;
 
 const ymd = (y: number, m: number, d: number) =>
   `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
 export default function HolidayCalendar({ holidays, onPick, selected, year, month, onMonthChange }: Props) {
-  const { t, lang } = useLang();
+  const { t } = useLang();
   const today = new Date();
   /* UTC, like every other date here — otherwise "today" is a different day for
      anyone whose clock sits the other side of midnight from the server's. */
@@ -93,7 +95,7 @@ export default function HolidayCalendar({ holidays, onPick, selected, year, mont
     else             onMonthChange(year, m);
   };
 
-  const labels = lang === 'en' ? DAYS_EN : DAYS_JA;
+  const labels = DAY_KEYS.map((k) => t(k));
 
   return (
     <div className="rounded-2xl border border-surface-200/80 bg-white/60 p-4 mb-4 max-w-sm mx-auto">
@@ -101,10 +103,10 @@ export default function HolidayCalendar({ holidays, onPick, selected, year, mont
         <button type="button" onClick={() => step(-1)}
           className="w-7 h-7 rounded-lg text-warmgray-400 hover:text-ringo-600 hover:bg-white/80 transition-colors">‹</button>
         <div className="text-center">
-          <p className="text-sm font-bold text-warmgray-800">{year}年{month + 1}月</p>
+          <p className="text-sm font-bold text-warmgray-800">{year}{t('cmt_cal_year')}{month + 1}{t('cmt_cal_month')}</p>
           <p className="text-[10px] text-warmgray-400">
-            {month + 1}月度 所定労働日 <span className="font-bold text-warmgray-600">{workingDays}</span>日
-            <span className="ml-1 tabular-nums">（{payPeriodSpanLabel(period)}）</span>
+            {t('cmt_cal_period_prefix')}{month + 1}{t('cmt_cal_period_mid')}<span className="font-bold text-warmgray-600">{workingDays}</span>{t('cmt_cal_days_suffix')}
+            <span className="ml-1 tabular-nums">{t('cmt_cal_paren_open')}{payPeriodSpanLabel(period)}{t('cmt_cal_paren_close')}</span>
           </p>
         </div>
         <button type="button" onClick={() => step(1)}
@@ -157,20 +159,20 @@ export default function HolidayCalendar({ holidays, onPick, selected, year, mont
 
       <div className="flex items-center gap-3 mt-2 text-[10px] text-warmgray-400">
         <span className="inline-flex items-center gap-1">
-          <span className="w-2.5 h-2.5 rounded bg-ringo-100 ring-1 ring-ringo-200" />祝日
+          <span className="w-2.5 h-2.5 rounded bg-ringo-100 ring-1 ring-ringo-200" />{t('cmt_kind_public')}
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="w-2.5 h-2.5 rounded bg-mustard-100 ring-1 ring-mustard-300" />会社休日
+          <span className="w-2.5 h-2.5 rounded bg-mustard-100 ring-1 ring-mustard-300" />{t('cmt_kind_company')}
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="w-2.5 h-2.5 rounded bg-sky-50 ring-1 ring-sky-200/70" />土日
+          <span className="w-2.5 h-2.5 rounded bg-sky-50 ring-1 ring-sky-200/70" />{t('cmt_weekend')}
         </span>
         <span className="inline-flex items-center gap-1">
-          <span className="w-2.5 h-2.5 rounded bg-emerald-100 ring-1 ring-emerald-300" />土日出勤
+          <span className="w-2.5 h-2.5 rounded bg-emerald-100 ring-1 ring-emerald-300" />{t('cmt_kind_workday')}
         </span>
         {/* Says what the dimming means, so a faded 21日 does not read as "disabled". */}
         <span className="inline-flex items-center gap-1 opacity-40">
-          <span className="w-2.5 h-2.5 rounded bg-warmgray-200 ring-1 ring-warmgray-300" />翌月度
+          <span className="w-2.5 h-2.5 rounded bg-warmgray-200 ring-1 ring-warmgray-300" />{t('cmt_cal_next_period')}
         </span>
       </div>
       <div className="mt-2 pt-2 border-t border-surface-200/60 flex items-center justify-between gap-2">
@@ -183,7 +185,7 @@ export default function HolidayCalendar({ holidays, onPick, selected, year, mont
           {t('date_today')}
         </button>
         <span className="text-[10px] text-warmgray-400 text-right">
-          日付をクリックで編集
+          {t('cmt_cal_click_hint')}
         </span>
       </div>
     </div>

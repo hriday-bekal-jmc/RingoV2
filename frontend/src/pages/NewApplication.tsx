@@ -12,8 +12,8 @@ import RouteTimeline from '../components/common/RouteTimeline';
 import Toast, { useToast } from '../components/common/Toast';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 import { sanitizeCopiedFormData, sanitizeCopiedTransportData } from '../utils/copyApplication';
-import ConfirmDialog from '../components/common/ConfirmDialog';
-import DuplicateList, { type DuplicateHit } from '../components/common/DuplicateList';
+import type { DuplicateHit } from '../components/common/DuplicateList';
+import DuplicateWarningDialog from '../components/common/DuplicateWarningDialog';
 
 interface RouteStep {
   step_order: number;
@@ -201,41 +201,14 @@ export default function NewApplication() {
     <Layout title={t('title_new_app')}>
       {toast && <Toast message={toast.message} type={toast.type} onDismiss={dismiss} />}
 
-      {/* 重複チェック — a warning, never a block. The confirm button is enabled from the
-          start and the reason is optional: a same-day claim is often legitimate (a trip
-          in the morning, an unrelated client visit at night), and making people argue
-          their way past it would just teach them to click through without reading. */}
-      <ConfirmDialog
-        isOpen={dupWarn !== null}
-        title={lang === 'en' ? 'A application already covers this date'
-                             : '同じ日付の申請があります'}
-        message={lang === 'en'
-          ? 'You have already filed an application covering one of these days. Check it is not the same claim, then submit if it is separate work.'
-          : '同じ日を含む申請をすでに提出しています。二重申請でないかご確認のうえ、別件であればそのまま提出してください。'}
-        confirmLabel={lang === 'en' ? 'Submit anyway' : 'このまま提出する'}
-        confirmClass="btn-mustard"
-        cancelLabel={lang === 'en' ? 'Go back' : '戻って確認する'}
+      {/* 重複チェック — a warning, never a block (shared with the 下書き submit paths). */}
+      <DuplicateWarningDialog
+        hits={dupWarn?.hits ?? null}
+        note={dupNote}
+        onNoteChange={setDupNote}
         onConfirm={() => { const d = dupWarn; setDupWarn(null); if (d) void postApplication(d.payload, dupNote); }}
         onCancel={() => setDupWarn(null)}
-      >
-        <div className="space-y-2">
-          <DuplicateList hits={dupWarn?.hits ?? []} />
-          <div>
-            <p className="text-[11px] font-semibold text-warmgray-600 mb-1">
-              {lang === 'en' ? 'Reason (optional — shown to the approver)'
-                             : '理由（任意・承認者に表示されます）'}
-            </p>
-            <input
-              value={dupNote}
-              onChange={(e) => setDupNote(e.target.value)}
-              maxLength={500}
-              placeholder={lang === 'en' ? 'e.g. a separate visit the same afternoon'
-                                         : '例）午後に別件で訪問したため'}
-              className="input w-full text-sm"
-            />
-          </div>
-        </div>
-      </ConfirmDialog>
+      />
       {/* 入力フォームを画面の最上部に、承認ルートは右側（PC）・最下部（スマホ）へ.
           PC: the page fills <main> (lg:h-full — Layout gives main a definite height) and the
           two columns scroll INDEPENDENTLY, so the route never scrolls off-screen while the

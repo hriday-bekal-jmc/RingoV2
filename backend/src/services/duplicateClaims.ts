@@ -40,6 +40,10 @@ interface CandidateRow {
   status: string;
   template_name: string;
   component_type: string | null;
+  /** The form AS CONFIGURED NOW — decides which dates take part. */
+  claim_schema: { fields?: ClaimField[] } | null;
+  claim_settlement_schema: { fields?: ClaimField[] } | null;
+  /** The version the application was submitted under — only for its row preview. */
   schema_definition: { fields?: ClaimField[] } | null;
   settlement_schema: { fields?: ClaimField[] } | null;
   form_data: Record<string, unknown> | null;
@@ -51,10 +55,19 @@ interface CandidateRow {
  *
  * `excludeId` keeps an application from matching itself when this runs on a stored row.
  *
- * Candidates are read with their VERSION-LOCKED schema (`COALESCE(v…, t…)`), the same
- * way the detail endpoint does: an application submitted before a field was marked is
- * judged by the schema it was actually submitted under, so marking a date later cannot
- * retroactively rewrite what an old application claimed.
+ * ── WHICH FORM SETTING COUNTS: THE CURRENT ONE ─────────────────────────────────
+ * Participation (which fields are 利用日) is read from the form AS CONFIGURED NOW
+ * (`form_templates`), not from the version the application was submitted under; the
+ * date VALUES still come from each application's own data.
+ *
+ * It used to be the version-locked schema, so turning 重複チェック off on a form only
+ * affected NEW submissions — applications filed while it was on kept taking part
+ * forever. That is exactly what the test sheet reported (「PC持ち出しが重複条件チェックに
+ * ないが、チェックされる」): the form was not in the 対象フォーム list yet its old
+ * applications still raised warnings. The admin's switch is a statement about the
+ * form, so it now applies to all of its applications at once — off means off. A field
+ * renamed since simply has no value under its current name and claims nothing, which
+ * is the same rule applied consistently.
  */
 export async function findDuplicateClaims(
   client: pg.PoolClient | { query: pg.ClientBase['query'] },
@@ -65,6 +78,8 @@ export async function findDuplicateClaims(
   const { rows } = await client.query(
     `SELECT a.id, a.application_number, a.status,
             t.title_ja AS template_name, t.component_type,
+            t.schema_definition AS claim_schema,
+            t.settlement_schema AS claim_settlement_schema,
             COALESCE(v.schema_definition, t.schema_definition) AS schema_definition,
             COALESCE(v.settlement_schema, t.settlement_schema) AS settlement_schema,
             a.form_data, a.settlement_data
@@ -74,12 +89,10 @@ export async function findDuplicateClaims(
       WHERE a.applicant_id = $1
         AND a.status NOT IN ('DRAFT', 'CANCELLED', 'REJECTED')
         AND ($2::uuid IS NULL OR a.id <> $2)
-        /* Cheap pre-filter: a template with no assigned 利用日 can never match, so this
-           keeps the per-row interval work off every application the applicant ever
-           filed. Correct because the check is opt-in — the key is present exactly when
-           a form takes part. */
-        AND (COALESCE(v.schema_definition, t.schema_definition)::text LIKE '%claim_date%'
-          OR COALESCE(v.settlement_schema, t.settlement_schema)::text LIKE '%claim_date%')
+        /* Cheap pre-filter on the form AS CONFIGURED NOW: a form with no assigned 利用日
+           never matches — including every application filed while it still had one. */
+        AND (t.schema_definition::text LIKE '%claim_date%'
+          OR t.settlement_schema::text LIKE '%claim_date%')
       ORDER BY a.created_at DESC`,
     [opts.applicantId, opts.excludeId ?? null],
   );
@@ -89,8 +102,8 @@ export async function findDuplicateClaims(
     /* Both phases: a 精算 can carry its own marked dates, and on a single-phase form
        the settlement side is simply empty. */
     const theirs = [
-      ...claimedIntervals(r.schema_definition?.fields, r.form_data, r.component_type),
-      ...claimedIntervals(r.settlement_schema?.fields, r.settlement_data, r.component_type),
+      ...claimedIntervals(r.claim_schema?.fields, r.form_data, r.component_type),
+      ...claimedIntervals(r.claim_settlement_schema?.fields, r.settlement_data, r.component_type),
     ];
     const overlaps = intersectIntervals(opts.intervals, theirs);
     if (overlaps.length === 0) continue;
@@ -110,6 +123,29 @@ export async function findDuplicateClaims(
     });
   }
   return out;
+}
+
+/**
+ * The days an application claims, judged by its form AS CONFIGURED NOW (see above) —
+ * for the record's own side: the detail-page notice and the pre-submit check. A form
+ * whose 重複チェック is off claims nothing, so it neither warns nor is warned about.
+ */
+export async function currentClaimIntervals(
+  client: pg.PoolClient | { query: pg.ClientBase['query'] },
+  templateId: string,
+  formData: Record<string, unknown> | null | undefined,
+  settlementData: Record<string, unknown> | null | undefined,
+): Promise<Interval[]> {
+  const t = (await client.query(
+    `SELECT component_type, schema_definition, settlement_schema FROM form_templates WHERE id = $1`,
+    [templateId],
+  )).rows[0] as { component_type: string | null; schema_definition: { fields?: ClaimField[] } | null;
+                  settlement_schema: { fields?: ClaimField[] } | null } | undefined;
+  if (!t) return [];
+  return [
+    ...claimedIntervals(t.schema_definition?.fields, formData, t.component_type),
+    ...claimedIntervals(t.settlement_schema?.fields, settlementData, t.component_type),
+  ];
 }
 
 /** The intervals a not-yet-saved submission would claim. Used by the pre-submit check,

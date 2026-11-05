@@ -53,12 +53,10 @@ router.get('/application/:id', kotLimiter, async (req: Request, res: Response): 
     const appRes = await query(
       `SELECT a.form_data, a.settlement_data, t.component_type,
               u.full_name AS applicant_name, u.kot_employee_code,
-              COALESCE(v.schema_definition, t.schema_definition) AS schema_definition,
-              COALESCE(v.settlement_schema, t.settlement_schema) AS settlement_schema
+              t.schema_definition, t.settlement_schema
          FROM applications a
          JOIN form_templates t ON t.id = a.template_id
          JOIN users u          ON u.id = a.applicant_id
-         LEFT JOIN form_template_versions v ON v.id = a.template_version_id
         WHERE a.id = $1`,
       [req.params.id],
     );
@@ -86,8 +84,10 @@ router.get('/application/:id', kotLimiter, async (req: Request, res: Response): 
       return;
     }
 
-    /* The version-locked schema, so an old application is read by the schema it was
-       submitted under — the same rule the duplicate check follows. */
+    /* The form's CURRENT schema decides which dates count, not the locked version —
+       the same rule the duplicate check follows (duplicateClaims.ts), so turning a
+       date off in the builder takes effect for old applications too. Values still
+       come from this application's own data. scripts/kot-dates.sql lists the marks. */
     const intervals = [
       ...claimedIntervals(app.schema_definition?.fields as never, app.form_data, app.component_type),
       ...claimedIntervals(app.settlement_schema?.fields as never, app.settlement_data, app.component_type),

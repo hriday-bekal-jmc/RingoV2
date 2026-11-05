@@ -16,6 +16,8 @@ import apiClient from '../../services/apiClient';
 import { useWorkLocations, type WorkLocation } from '../../hooks/useWorkLocations';
 import { ErrorPanel } from '../common/QueryState';
 import { numericInputMode } from '../../utils/numericInputMode';
+import { useLang } from '../../context/LanguageContext';
+import type { DictKey } from '../../i18n';
 
 interface Props {
   showToast: (m: string, t?: 'success' | 'error' | 'info') => void;
@@ -27,9 +29,9 @@ interface Props {
   versionId?: string | null;
 }
 
-const yen = (n: number) => `${Number(n).toLocaleString('ja-JP')}円`;
-
 export default function WorkLocationsPanel({ showToast, embedded, onClose, versionId }: Props) {
+  const { t } = useLang();
+  const yen = (n: number) => `${t('cmt_yen_prefix')}${Number(n).toLocaleString('ja-JP')}${t('cmt_yen_suffix')}`;
   const queryClient = useQueryClient();
   const { data: locations = [], isLoading, isError, error, refetch } = useWorkLocations(versionId);
 
@@ -42,10 +44,10 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ['admin', 'work-locations'] });
-  const fail = (verb: string) => (err: unknown) => {
+  const fail = (failKey: DictKey) => (err: unknown) => {
     const msg = (err as { response?: { data?: { error?: string } }; message?: string })
       ?.response?.data?.error ?? (err as { message?: string })?.message;
-    showToast(`${verb}に失敗しました: ${msg}`, 'error');
+    showToast(`${t(failKey)}: ${msg}`, 'error');
   };
 
   const createMutation = useMutation({
@@ -59,9 +61,9 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
     })).data,
     onSuccess: () => {
       invalidate(); setDraftNew({ name: '', office_address: '', cap_yen: '' });
-      setAdding(false); showToast('勤務地を追加しました');
+      setAdding(false); showToast(t('cmt_loc_toast_added'));
     },
-    onError: fail('追加'),
+    onError: fail('cmt_toast_add_fail'),
   });
 
   const newCapValid = draftNew.cap_yen.trim() === '' || Number.isFinite(Number(draftNew.cap_yen));
@@ -70,14 +72,14 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
     mutationFn: async ({ id, patch }: { id: string; patch: Record<string, unknown> }) =>
       (await apiClient.patch(
         `/admin/work-locations/${id}${versionId ? `?version=${encodeURIComponent(versionId)}` : ''}`, patch)).data,
-    onSuccess: () => { invalidate(); setEditingId(null); showToast('勤務地を更新しました'); },
-    onError: fail('更新'),
+    onSuccess: () => { invalidate(); setEditingId(null); showToast(t('cmt_loc_toast_updated')); },
+    onError: fail('cmt_toast_update_fail'),
   });
 
   const deleteMutation = useMutation({
     mutationFn: async (id: string) => (await apiClient.delete(`/admin/work-locations/${id}`)).data,
-    onSuccess: () => { invalidate(); setConfirmDeleteId(null); showToast('勤務地を削除しました'); },
-    onError: fail('削除'),
+    onSuccess: () => { invalidate(); setConfirmDeleteId(null); showToast(t('cmt_loc_toast_deleted')); },
+    onError: fail('cmt_toast_delete_fail'),
   });
 
   const startEdit = (l: WorkLocation) => {
@@ -93,8 +95,8 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
 
   const saveEdit = (id: string) => {
     const cap = Number(draft.cap_yen);
-    if (!draft.name.trim()) { showToast('勤務地名を入力してください', 'error'); return; }
-    if (!Number.isFinite(cap) || cap < 0) { showToast('支給上限額が不正です', 'error'); return; }
+    if (!draft.name.trim()) { showToast(t('cmt_loc_toast_name_required'), 'error'); return; }
+    if (!Number.isFinite(cap) || cap < 0) { showToast(t('cmt_loc_toast_cap_invalid'), 'error'); return; }
     updateMutation.mutate({
       id,
       patch: {
@@ -114,10 +116,10 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
           <table className="w-full text-sm">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-widest text-warmgray-400">
-                <th className="py-2 pr-3">勤務地</th>
-                <th className="py-2 pr-3">会社所在地</th>
-                <th className="py-2 pr-3 whitespace-nowrap">支給上限額</th>
-                <th className="py-2 pr-3 whitespace-nowrap">人数</th>
+                <th className="py-2 pr-3">{t('cmt_loc_col_name')}</th>
+                <th className="py-2 pr-3">{t('cmt_loc_col_address')}</th>
+                <th className="py-2 pr-3 whitespace-nowrap">{t('cmt_loc_col_cap')}</th>
+                <th className="py-2 pr-3 whitespace-nowrap">{t('cmt_loc_col_users')}</th>
                 <th className="py-2" />
               </tr>
             </thead>
@@ -133,7 +135,7 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
                       value={draftNew.name}
                       onChange={(e) => setDraftNew({ ...draftNew, name: e.target.value })}
                       onKeyDown={(e) => { if (e.key === 'Escape') { setAdding(false); } }}
-                      placeholder="勤務地名（例）福岡"
+                      placeholder={t('cmt_loc_ph_name')}
                     />
                   </td>
                   <td className="py-2 pr-3">
@@ -141,7 +143,7 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
                       type="text" className="input"
                       value={draftNew.office_address}
                       onChange={(e) => setDraftNew({ ...draftNew, office_address: e.target.value })}
-                      placeholder="会社所在地（例）福岡県福岡市○○1-2-3"
+                      placeholder={t('cmt_loc_ph_address')}
                     />
                   </td>
                   <td className="py-2 pr-3">
@@ -149,7 +151,7 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
                       type="text" inputMode={numericInputMode()} className="input tabular-nums"
                       value={draftNew.cap_yen}
                       onChange={(e) => setDraftNew({ ...draftNew, cap_yen: e.target.value })}
-                      placeholder="上限額"
+                      placeholder={t('cmt_loc_ph_cap')}
                     />
                   </td>
                   <td className="py-2 pr-3 text-warmgray-300 tabular-nums">0</td>
@@ -157,15 +159,15 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
                     <button type="button"
                       disabled={!draftNew.name.trim() || !newCapValid || createMutation.isPending}
                       onClick={() => createMutation.mutate()}
-                      className="text-xs font-bold text-ringo-600 hover:text-ringo-700 disabled:opacity-30">保存</button>
+                      className="text-xs font-bold text-ringo-600 hover:text-ringo-700 disabled:opacity-30">{t('cmt_save')}</button>
                     <button type="button" onClick={() => setAdding(false)}
-                      className="ml-3 text-xs text-warmgray-400 hover:text-warmgray-700">取消</button>
+                      className="ml-3 text-xs text-warmgray-400 hover:text-warmgray-700">{t('cmt_cancel')}</button>
                   </td>
                 </tr>
               )}
 
               {isLoading && (
-                <tr><td colSpan={5} className="py-4 text-center text-xs text-warmgray-400">読み込み中…</td></tr>
+                <tr><td colSpan={5} className="py-4 text-center text-xs text-warmgray-400">{t('cmt_loading')}</td></tr>
               )}
 
               {locations.map((l) => (
@@ -178,7 +180,7 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
                       </td>
                       <td className="py-2 pr-3">
                         <input className="input" value={draft.office_address}
-                          placeholder="例）高知県高知市○○1-2-3"
+                          placeholder={t('cmt_loc_ph_address_edit')}
                           onChange={(e) => setDraft({ ...draft, office_address: e.target.value })} />
                       </td>
                       <td className="py-2 pr-3">
@@ -188,16 +190,16 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
                       <td className="py-2 pr-3 text-warmgray-400 tabular-nums">{l.user_count}</td>
                       <td className="py-2 text-right whitespace-nowrap">
                         <button type="button" onClick={() => saveEdit(l.id)}
-                          className="text-xs font-bold text-ringo-600 hover:text-ringo-700">保存</button>
+                          className="text-xs font-bold text-ringo-600 hover:text-ringo-700">{t('cmt_save')}</button>
                         <button type="button" onClick={() => setEditingId(null)}
-                          className="ml-3 text-xs text-warmgray-400 hover:text-warmgray-700">取消</button>
+                          className="ml-3 text-xs text-warmgray-400 hover:text-warmgray-700">{t('cmt_cancel')}</button>
                       </td>
                     </>
                   ) : (
                     <>
                       <td className="py-2 pr-3 font-medium text-warmgray-800">{l.name}</td>
                       <td className="py-2 pr-3 text-warmgray-500 break-all">
-                        {l.office_address || <span className="text-warmgray-300">未設定</span>}
+                        {l.office_address || <span className="text-warmgray-300">{t('cmt_loc_unset')}</span>}
                       </td>
                       <td className="py-2 pr-3 tabular-nums text-warmgray-700">{yen(l.cap_yen)}</td>
                       <td className="py-2 pr-3 tabular-nums text-warmgray-400">{l.user_count}</td>
@@ -205,19 +207,19 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
                         {confirmDeleteId === l.id ? (
                           <>
                             <button type="button" onClick={() => deleteMutation.mutate(l.id)}
-                              className="text-xs font-bold text-red-600 hover:text-red-700">削除する</button>
+                              className="text-xs font-bold text-red-600 hover:text-red-700">{t('cmt_loc_confirm_delete')}</button>
                             <button type="button" onClick={() => setConfirmDeleteId(null)}
-                              className="ml-3 text-xs text-warmgray-400 hover:text-warmgray-700">取消</button>
+                              className="ml-3 text-xs text-warmgray-400 hover:text-warmgray-700">{t('cmt_cancel')}</button>
                           </>
                         ) : (
                           <>
                             <button type="button" onClick={() => startEdit(l)}
-                              className="text-xs font-semibold text-warmgray-500 hover:text-ringo-600">編集</button>
+                              className="text-xs font-semibold text-warmgray-500 hover:text-ringo-600">{t('cmt_edit')}</button>
                             {/* The server refuses while anyone works there and says how
                                 many; the button stays enabled so that message is how an
                                 admin finds out, rather than a silently dead control. */}
                             <button type="button" onClick={() => setConfirmDeleteId(l.id)}
-                              className="ml-3 text-xs font-semibold text-warmgray-400 hover:text-red-500">削除</button>
+                              className="ml-3 text-xs font-semibold text-warmgray-400 hover:text-red-500">{t('cmt_delete')}</button>
                           </>
                         )}
                       </td>
@@ -235,7 +237,7 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
               className="mt-3 w-full inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-ringo-200 bg-ringo-50/30 px-4 py-2.5 text-sm font-semibold text-ringo-600 hover:bg-ringo-50 transition-colors"
             >
               <span className="text-base leading-none">+</span>
-              勤務地を追加
+              {t('cmt_loc_add')}
             </button>
           )}
         </div>
@@ -250,7 +252,7 @@ export default function WorkLocationsPanel({ showToast, embedded, onClose, versi
       <div className="absolute inset-0 bg-warmgray-900/50 backdrop-blur-sm" onClick={onClose} />
       <div className="relative glass rounded-2xl shadow-2xl w-full max-w-3xl max-h-[85vh] overflow-y-auto p-5 animate-scale-in">
         <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-bold text-warmgray-800">勤務地の管理</h3>
+          <h3 className="text-lg font-bold text-warmgray-800">{t('cmt_loc_manage')}</h3>
           <button type="button" onClick={onClose}
             className="w-8 h-8 rounded-xl bg-surface-100/80 hover:bg-surface-200/80 text-warmgray-400 hover:text-warmgray-800">×</button>
         </div>

@@ -118,8 +118,8 @@ export default function KotAttendance({ applicationId }: { applicationId: string
       {result?.state === 'blackout' && (
         <p className="text-[11px] text-amber-700 leading-relaxed">
           {ja
-            ? 'KOT側のメンテナンス時間帯（8:30〜10:00 / 17:30〜18:30）のため取得できません。時間をおいて再度お試しください。'
-            : 'King of Time blocks reads 08:30–10:00 and 17:30–18:30 JST. Try again later.'}
+            ? '現在、KOTから勤怠情報を取得できない時間帯（8:30〜10:00／17:30〜18:30）です。時間帯を過ぎてから、再度お試しください。'
+            : 'Attendance cannot be fetched from KOT during this time (8:30–10:00 / 17:30–18:30). Please try again after this period.'}
         </p>
       )}
 

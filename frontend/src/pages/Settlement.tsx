@@ -202,6 +202,10 @@ function ExpectedAmountCard({ app, t }: { app: AppDetail; t: (k: any) => string 
 export default function Settlement() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  /* Every hook above the early returns below. useLocation used to sit after them, so
+     the loading render ran fewer hooks than the loaded one — React #310, every time
+     this page was opened cold (未精算 → 精算入力). */
+  const location = useLocation();
   const queryClient = useQueryClient();
   const { t, lang } = useLang();
   const { user: authUser } = useAuth();
@@ -322,11 +326,9 @@ export default function Settlement() {
     settlement_schema: app.settlement_schema,
   };
 
-  const settleLocation = useLocation();
-  const settleNavigate = useNavigate();
   const settleGoBack = () => {
-    if (settleLocation.key !== 'default') settleNavigate(-1);
-    else settleNavigate('/history');
+    if (location.key !== 'default') navigate(-1);
+    else navigate('/history');
   };
 
   return (

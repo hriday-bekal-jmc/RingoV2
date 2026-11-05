@@ -27,11 +27,11 @@ interface DbStringTemplate { template_id: string; code: string; items: DbStringI
 
 export default function DevI18n() {
   const { user } = useAuth();
+  /* Hooks before the guard (rules-of-hooks) — same bug class as Settlement's #310. */
+  const [tab, setTab] = useState<'dict' | 'db' | 'notify-vars'>('dict');
   if (!user || user.email?.toLowerCase() !== DEV_EMAIL) {
     return <Navigate to="/dashboard" replace />;
   }
-
-  const [tab, setTab] = useState<'dict' | 'db' | 'notify-vars'>('dict');
 
   return (
     <Layout title="DEV — i18n editor">

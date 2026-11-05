@@ -162,6 +162,8 @@ function AttachmentTable({ title, rows, en }: { title: string; rows: Attachment[
   if (rows.length === 0) return null;
   const size = (n: number | null) =>
     n == null ? '—' : n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
+  /* 領収書番号 column only when some file in the table is a numbered receipt. */
+  const hasReceiptNo = rows.some((a) => a.receipt_no);
   return (
     <div className="mt-2">
       {title && <p className="text-[9px] font-bold text-warmgray-500 mb-1">{title}</p>}
@@ -169,7 +171,8 @@ function AttachmentTable({ title, rows, en }: { title: string; rows: Attachment[
         <thead>
           <tr>
             <th className="w-[10mm]">No.</th>
-            <th className="w-[38%]">{en ? 'Field' : '項目'}</th>
+            {hasReceiptNo && <th className="w-[34mm]">{en ? 'Receipt No.' : '領収書番号'}</th>}
+            <th className="w-[30%]">{en ? 'Field' : '項目'}</th>
             <th>{en ? 'File name' : 'ファイル名'}</th>
             <th className="w-[18mm]">{en ? 'Size' : 'サイズ'}</th>
           </tr>
@@ -178,6 +181,7 @@ function AttachmentTable({ title, rows, en }: { title: string; rows: Attachment[
           {rows.map((a) => (
             <tr key={a.no}>
               <td className="tabular-nums text-center">{a.no}</td>
+              {hasReceiptNo && <td className="tabular-nums whitespace-nowrap">{a.receipt_no ?? '—'}</td>}
               <td>{a.field}</td>
               <td className="break-all">{a.name ?? (en ? '(name unavailable)' : '（ファイル名不明）')}</td>
               <td className="tabular-nums text-right">{size(a.size)}</td>

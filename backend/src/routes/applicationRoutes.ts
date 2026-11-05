@@ -15,9 +15,10 @@ import { getJsonCache, setJsonCache, invalidateCachePattern } from '../services/
 import { notifyApplicationEvent }   from '../services/notificationService';
 import { decodeCursor, encodeCursor, parsePageLimit } from '../services/pagination';
 import { extractRowPreview } from '../services/rowPreview';
-import { findDuplicateClaims, intervalsForSubmission } from '../services/duplicateClaims';
+import { findDuplicateClaims, currentClaimIntervals } from '../services/duplicateClaims';
 import { buildComputeContext } from '../services/computeContext';
 import { ensureApplicationNumber, nextApplicationNumber } from '../services/applicationNumber';
+import { stampReceiptNumbers, receiptNumbersForFiles } from '../services/receiptNumbers';
 import { validateBody } from '../middlewares/validate';
 
 const ROUTE_PREVIEW_HARD_TTL = 7200; // 2 h — routes almost never change
@@ -365,6 +366,9 @@ router.patch('/:id', validateBody(saveApplicationSchema), async (req: Request, r
       }
       const app = appRes.rows[0] as { id: string; status: string };
       await claimFilesForApplication(client, app.id, applicant_id, normalizedFormData);
+      /* 領収書番号 (migration 143) — a RETURNED edit already has its 申請番号; a draft
+         does not, and is numbered on its first 提出. */
+      await stampReceiptNumbers(client, app.id);
       const recipients = await computeApplicationRecipients(client, app.id);
       await insertOutboxEvent(client, {
         event_type:         'APPLICATION_CHANGED',
@@ -489,6 +493,7 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
 
       // Backward compat: assign number if not already set (older apps lacked one until approval)
       const assignedNumber = await ensureApplicationNumber(client, String(req.params.id));
+      await stampReceiptNumbers(client, String(req.params.id));   // 領収書番号 (143)
 
       let finalApp: { id: string; status: string; application_number: string | null } | null = null;
       if (resolvedSteps.length > 0) {
@@ -543,7 +548,10 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
 
 // POST /applications/:id/submit — convert DRAFT → PENDING_APPROVAL with approval steps
 router.post('/:id/submit', async (req: Request, res: Response): Promise<void> => {
-  const { pattern_id: chosen_pattern_id } = req.body as { pattern_id?: string };
+  const { pattern_id: chosen_pattern_id, duplicate_note } = req.body as { pattern_id?: string; duplicate_note?: unknown };
+  /* 重複の理由（任意）— the same optional note 新規申請 sends, now that submitting a 下書き
+     shows the duplicate warning too. Shown to the approver. */
+  const dupNote = typeof duplicate_note === 'string' ? duplicate_note.trim().slice(0, 500) || null : null;
   const applicant_id = req.user!.id;
   const department_id = req.user!.department_id;
 
@@ -593,12 +601,14 @@ router.post('/:id/submit', async (req: Request, res: Response): Promise<void> =>
         `UPDATE applications
          SET status = $3, approval_pattern_id = $2,
              submitted_at = CURRENT_TIMESTAMP,
-             settlement_submitted_at = CASE WHEN $4 THEN CURRENT_TIMESTAMP ELSE settlement_submitted_at END
+             settlement_submitted_at = CASE WHEN $4 THEN CURRENT_TIMESTAMP ELSE settlement_submitted_at END,
+             duplicate_note = COALESCE($5, duplicate_note)
          WHERE id = $1`,
-        [req.params.id, resolvedPatternId, initialStatus, isDirectSettlement],
+        [req.params.id, resolvedPatternId, initialStatus, isDirectSettlement, dupNote],
       );
 
       const assignedNumber = await ensureApplicationNumber(client, String(req.params.id));
+      await stampReceiptNumbers(client, String(req.params.id));   // 領収書番号 (143)
 
       let finalApp: { id: string; status: string; application_number: string | null } | null = null;
       if (resolvedSubmitSteps.length > 0) {
@@ -775,6 +785,9 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
            updated_at         = CURRENT_TIMESTAMP`,
         [req.params.id, expectedAmount, actualAmount, JSON.stringify(normalizedSettlementData), settleCtx._daily_rate],
       );
+      /* 領収書番号 (143) — after BOTH copies of the settlement data are written, so the
+         locked numbers land in each. */
+      await stampReceiptNumbers(client, String(req.params.id));
 
       // Clear any stale settlement steps (idempotent — safe to resubmit settlement)
       await client.query(
@@ -994,6 +1007,7 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
       }
 
       await claimFilesForApplication(client, String(req.params.id), applicant_id, normalizedSettlementData);
+      await stampReceiptNumbers(client, String(req.params.id));   // 領収書番号 (143)
 
       let finalApp: { id: string; status: string; application_number: string | null } | null = null;
       if (resolvedSteps.length > 0) {
@@ -1059,34 +1073,40 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
  * and the approver's notice can never disagree.
  */
 router.post('/duplicate-check', async (req: Request, res: Response): Promise<void> => {
-  const { template_id, form_data } = (req.body ?? {}) as {
-    template_id?: string; form_data?: Record<string, unknown>;
+  /* Two shapes:
+       { template_id, form_data } — 新規申請, not saved yet;
+       { application_id }         — a saved 下書き about to be submitted from 申請履歴 or
+                                    its detail page (those paths used to skip the warning).
+     Either way the form AS CONFIGURED NOW decides which dates count (duplicateClaims). */
+  const { template_id, form_data, application_id } = (req.body ?? {}) as {
+    template_id?: string; form_data?: Record<string, unknown>; application_id?: string;
   };
-  if (!template_id) { res.status(400).json({ error: 'template_id は必須です' }); return; }
+  if (!template_id && !application_id) {
+    res.status(400).json({ error: 'template_id または application_id は必須です' }); return;
+  }
 
   try {
-    const tplRes = await query(
-      `SELECT t.component_type,
-              COALESCE(v.schema_definition, t.schema_definition) AS schema_definition
-         FROM form_templates t
-         LEFT JOIN form_template_versions v ON v.template_id = t.id AND v.is_active = TRUE
-        WHERE t.id = $1`,
-      [template_id],
-    );
-    if (tplRes.rows.length === 0) { res.status(404).json({ error: 'フォームが見つかりません' }); return; }
-    const tpl = tplRes.rows[0] as {
-      component_type: string | null;
-      schema_definition: { fields?: unknown[] } | null;
-    };
+    let tplId = template_id;
+    let data: Record<string, unknown> = form_data ?? {};
+    let settle: Record<string, unknown> | null = null;
+    if (application_id) {
+      /* The caller's OWN application only — same scope as the rest of this endpoint. */
+      const a = await query(
+        `SELECT template_id, form_data, settlement_data FROM applications WHERE id = $1 AND applicant_id = $2`,
+        [application_id, req.user!.id],
+      );
+      if (a.rows.length === 0) { res.status(404).json({ error: '申請が見つかりません' }); return; }
+      tplId = a.rows[0].template_id as string;
+      data = (a.rows[0].form_data as Record<string, unknown>) ?? {};
+      settle = (a.rows[0].settlement_data as Record<string, unknown> | null) ?? null;
+    }
 
-    const intervals = intervalsForSubmission(
-      tpl.schema_definition as never, form_data ?? {}, tpl.component_type,
-    );
+    const intervals = await currentClaimIntervals({ query } as never, tplId!, data, settle);
     /* No marked date on this form, or none filled in: nothing to compare. */
     if (intervals.length === 0) { res.json({ duplicates: [] }); return; }
 
     const duplicates = await findDuplicateClaims(
-      { query } as never, { applicantId: req.user!.id, intervals },
+      { query } as never, { applicantId: req.user!.id, intervals, excludeId: application_id ?? null },
     );
     res.json({ duplicates });
   } catch (err) {
@@ -1184,6 +1204,7 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
       // Assign application_number immediately on submit
       const assignedNumber = await ensureApplicationNumber(client, app.id);
       app.application_number = assignedNumber;
+      await stampReceiptNumbers(client, app.id);   // 領収書番号 (143)
 
       if (resolvedSteps.length > 0) {
         await insertApprovalSteps(client, app.id, routeStage as ApprovalStage, resolvedSteps);
@@ -1606,21 +1627,21 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     const can_approve = ownTurn || override;
 
     /* 重複チェック — computed at READ time, never stored. It therefore self-corrects
-       when the other application is cancelled or rejected, and an application is always
-       judged against the schema it was submitted under (findDuplicateClaims reads the
-       version-locked schema of each candidate). */
+       when the other application is cancelled or rejected — and when an admin turns a
+       form's 重複チェック off: both sides are judged by the form AS CONFIGURED NOW
+       (services/duplicateClaims.ts), so a turned-off form neither warns nor is warned
+       about, old applications included. */
     const app = appRes.rows[0] as {
-      applicant_id?: string; component_type?: string | null;
+      applicant_id?: string; template_id?: string; component_type?: string | null;
       schema_definition?: { fields?: unknown[] } | null;
       settlement_schema?: { fields?: unknown[] } | null;
       form_data?: Record<string, unknown>; settlement_data?: Record<string, unknown> | null;
     };
     let duplicates: unknown[] = [];
     try {
-      const mine = [
-        ...intervalsForSubmission(app.schema_definition as never, app.form_data, app.component_type),
-        ...intervalsForSubmission(app.settlement_schema as never, app.settlement_data, app.component_type),
-      ];
+      const mine = app.template_id
+        ? await currentClaimIntervals({ query } as never, app.template_id, app.form_data, app.settlement_data)
+        : [];
       if (mine.length > 0 && app.applicant_id) {
         duplicates = await findDuplicateClaims(
           { query } as never,
@@ -1643,10 +1664,14 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
           .matchAll(/\/api\/files\/([0-9a-f-]{36})/gi)].map((m) => m[1].toLowerCase()),
       )];
       if (ids.length > 0) {
-        files = (await query(
+        const rows = (await query(
           `SELECT id, original_name, file_size FROM uploaded_files WHERE id = ANY($1::uuid[])`,
           [ids],
-        )).rows;
+        )).rows as { id: string }[];
+        /* 領収書番号 (migration 143) beside each receipt file — detail page + PDF. */
+        const nos = await receiptNumbersForFiles({ query } as never, String(req.params.id),
+          (appRes.rows[0] as { application_number?: string | null }).application_number ?? null);
+        files = rows.map((f) => ({ ...f, receipt_no: nos.get(String(f.id).toLowerCase()) ?? null }));
       }
     } catch (fileErr) {
       console.error('[applications] attachment names failed:', fileErr);

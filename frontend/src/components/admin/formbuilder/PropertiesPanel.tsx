@@ -238,6 +238,33 @@ export default function PropertiesPanel({
     ? FIELD_CATALOG.filter((c) => c.type !== 'field_group' && c.type !== 'repeat_group')
     : FIELD_CATALOG;
 
+  /* 自動採番 sub-options (migration 143, backend/src/services/receiptNumbers.ts):
+     変更不可 = the SERVER assigns the number on 提出 and overwrites anything typed;
+     申請番号を先頭に = 「申請番号-001」. A number, once given, is never reused. */
+  const autoNumberOptions = (
+    <div className="ml-4 pl-3 border-l-2 border-teal-100 space-y-1">
+      <Toggle checked={field.auto_number_locked ?? false} accent="teal"
+        onChange={(v) => onUpdate({ auto_number_locked: v || undefined })}
+        label={en ? 'Lock (cannot be changed)' : '変更不可（自動付与のみ）'}
+        hint={en ? 'Assigned by the server on submit; the applicant cannot edit it. Deleted rows leave a gap — numbers are never reused.'
+                 : '提出時にサーバーが付与し、申請者は変更できません。行を削除しても番号は詰めず、再利用しません。'} />
+      <Toggle checked={field.auto_number_prefix === 'application'} accent="teal"
+        onChange={(v) => onUpdate({ auto_number_prefix: v ? 'application' : undefined })}
+        label={en ? 'Prefix with the application number' : '申請番号を先頭に付ける'}
+        hint={en ? 'e.g. RC-2026-000041-001. Assigned once the application has its number (on first submit).'
+                 : '例）RC-2026-000041-001。申請番号が付く初回提出時に付与されます。'} />
+    </div>
+  );
+
+  /* 領収書番号 for a receipt upload (file / AI reader): each uploaded file gets 「申請番号-001」. */
+  const receiptNumberToggle = (
+    <Toggle checked={field.receipt_number ?? false} accent="teal"
+      onChange={(v) => onUpdate({ receipt_number: v || undefined })}
+      label={en ? 'Auto receipt number (application no.-001)' : '領収書番号を自動付与（申請番号-001）'}
+      hint={en ? 'Each uploaded file gets its own number on submit; it cannot be changed and is never reused.'
+               : '提出時、アップロードされたファイルごとに番号を付与します。変更不可・再利用なし。'} />
+  );
+
   // Dropdown of sibling fields — used wherever a field used to be typed by name.
   const FieldRef = ({ value, onChange, placeholder, only }: {
     value?: string; onChange: (v: string | undefined) => void; placeholder: string; only?: (f: FormField) => boolean;
@@ -400,9 +427,10 @@ export default function PropertiesPanel({
                              : '距離・時間・率などに。オフの場合は整数のみ（人数・日数など）。'} />
                 )}
                 <Toggle checked={field.auto_number ?? false} accent="teal"
-                  onChange={(v) => onUpdate({ auto_number: v || undefined })}
+                  onChange={(v) => onUpdate(v ? { auto_number: true } : { auto_number: undefined, auto_number_locked: undefined, auto_number_prefix: undefined })}
                   label={en ? 'Auto row number (1, 2, 3…)' : '連番を自動付与（1, 2, 3…）'}
-                  hint={en ? 'In a repeat group, prefills the row number; stays editable.' : '繰り返し行内で行番号を自動入力。編集も可能。'} />
+                  hint={en ? 'In a repeat group, prefills the row number.' : '繰り返し行内で行番号を自動入力します。'} />
+                {field.auto_number && autoNumberOptions}
                 {/* Formula token-stream builder */}
                 {(() => {
                   const numSiblings = siblingFields.filter((f) => f.type === 'number' || f.type === 'allowance_days');
@@ -562,6 +590,7 @@ export default function PropertiesPanel({
               <Box tone="slate" title={en ? 'File settings' : 'ファイル設定'}>
                 <Toggle checked={field.multiple ?? false} accent="slate" onChange={(v) => onUpdate({ multiple: v || undefined })}
                   label={en ? 'Allow multiple files' : '複数ファイルを許可'} />
+                {receiptNumberToggle}
                 <Field label={en ? 'Drive folder' : 'Driveフォルダ'}>
                   <FileCategorySelect value={field.file_category} onChange={(v) => onUpdate({ file_category: v })} en={en} />
                 </Field>
@@ -750,6 +779,7 @@ export default function PropertiesPanel({
             {/* ai_file_reader */}
             {field.type === 'ai_file_reader' && (
               <Box tone="violet" title={en ? 'AI reader settings' : 'AI読み取り設定'}>
+                {receiptNumberToggle}
                 <p className="text-[10px] text-violet-600">
                   {en ? 'After upload, "Read amount with AI" runs OCR and fills the target fields.' : 'アップロード後「AIで金額を読み込む」でOCRが対象項目を埋めます。'}
                 </p>
@@ -1117,9 +1147,10 @@ export default function PropertiesPanel({
                   <input type="number" value={field.validation?.maxlength ?? ''} onChange={(e) => setVal({ maxlength: e.target.value ? Number(e.target.value) : undefined })} className="input text-xs w-28" />
                 </Field>
                 <Toggle checked={field.auto_number ?? false} accent="teal"
-                  onChange={(v) => onUpdate({ auto_number: v || undefined })}
+                  onChange={(v) => onUpdate(v ? { auto_number: true } : { auto_number: undefined, auto_number_locked: undefined, auto_number_prefix: undefined })}
                   label={en ? 'Auto row number (001, 002…)' : '連番を自動付与（001, 002…）'}
-                  hint={en ? 'In a repeat group, prefills the row number; stays editable.' : '繰り返し行内で行番号を自動入力。編集も可能。'} />
+                  hint={en ? 'In a repeat group, prefills the row number.' : '繰り返し行内で行番号を自動入力します。'} />
+                {field.auto_number && autoNumberOptions}
               </Box>
             )}
 

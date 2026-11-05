@@ -23,6 +23,13 @@ export interface FormField {
   required?: boolean;
   computed?: boolean;
   hidden?: boolean;
+  /** 自動採番 column — and whether the SERVER owns it (receipt numbers, migration 143). */
+  auto_number?: boolean;
+  auto_number_locked?: boolean;
+  /** 'application' = prefix with the 申請番号 (RC-2026-000041-001). */
+  auto_number_prefix?: string;
+  /** file field: number each uploaded receipt 「申請番号-001」 (services/receiptNumbers.ts). */
+  receipt_number?: boolean;
   formula?: string;
   sum_target?: string;
   /** user_picker: sibling number field auto-set to the count of picked users (参加人数) */
@@ -450,7 +457,9 @@ function validateFieldList(
 
     const empty = isEmptyValue(value);
 
-    if (field.required && empty) {
+    /* A locked 自動採番 value is assigned by the server AFTER validation (receiptNumbers
+       stamps it once the 申請番号 exists), so an empty one is never the applicant's fault. */
+    if (field.required && empty && !field.auto_number_locked) {
       errors.push({ field: path, message: `${field.label ?? field.name} is required` });
       continue;
     }
