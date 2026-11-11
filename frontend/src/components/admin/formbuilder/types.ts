@@ -74,7 +74,7 @@ export interface FormField {
   date_diff_to?:   string;
   conditional_on?: {
     field:  string;
-    equals: string | number | boolean;
+    equals: string | number | boolean | Array<string | number | boolean>;  // list = any of them
   };
   /** Layout width override. undefined = auto (type-based default).
    *  quarter|third|half|twothirds|threequarters|full (legacy: half|full). */

@@ -1033,7 +1033,13 @@ export default function PropertiesPanel({
                 ? (condSrcField.options as Array<string | { value: string; label_ja?: string; label?: string }>).map((o) =>
                     typeof o === 'string' ? { value: o, label: o } : { value: o.value, label: o.label_ja || o.label || o.value })
                 : null;
-              const curEquals = String(field.conditional_on?.equals ?? '');
+              /* equals may be ONE value or a LIST (any of them shows the field — 出張's
+                 実費交通費明細 shows for 新幹線/電車/バス/…). The editor used to String() the list,
+                 so no option looked selected and one click replaced the whole list with a single
+                 value — silently narrowing the condition. Now a list is a set of toggles. */
+              const rawEquals = field.conditional_on?.equals;
+              const eqList: string[] = Array.isArray(rawEquals) ? rawEquals.map(String) : (rawEquals == null || rawEquals === '' ? [] : [String(rawEquals)]);
+              const curEquals = Array.isArray(rawEquals) ? '' : String(rawEquals ?? '');
               const condMode: 'filled' | 'empty' | 'value' =
                 curEquals === '__filled__' ? 'filled' : curEquals === '__empty__' ? 'empty' : 'value';
               const setCondField = (fName: string) => {
@@ -1047,11 +1053,14 @@ export default function PropertiesPanel({
                 else if (mode === 'empty') onUpdate({ conditional_on: { field: f, equals: '__empty__' } });
                 else onUpdate({ conditional_on: { field: f, equals: '' } });
               };
-              const setCondValue = (v: string) => {
+              const setCondValue = (v: string | string[]) => {
                 const f = field.conditional_on?.field;
                 if (!f) return;
-                onUpdate({ conditional_on: { field: f, equals: v } });
+                const list = Array.isArray(v) ? v.filter(Boolean) : null;
+                onUpdate({ conditional_on: { field: f, equals: list ? (list.length === 1 ? list[0] : list) : v } });
               };
+              const toggleCondValue = (v: string) =>
+                setCondValue(eqList.includes(v) ? eqList.filter((x) => x !== v) : [...eqList, v]);
               return (
                 <Box tone="amber" title={en ? 'Conditional display' : '表示条件'}>
                   {/* Sentence: もし [ field ▼ ] が … なら表示する */}
@@ -1091,9 +1100,9 @@ export default function PropertiesPanel({
                           condSrcOptions ? (
                             <div className="flex flex-wrap gap-1.5 pt-1">
                               {condSrcOptions.map((o) => {
-                                const isActive = curEquals === o.value;
+                                const isActive = eqList.includes(o.value);
                                 return (
-                                  <button key={o.value} type="button" onClick={() => setCondValue(o.value)}
+                                  <button key={o.value} type="button" onClick={() => toggleCondValue(o.value)}
                                     className={`text-xs px-2.5 py-1 rounded-lg border font-medium transition-colors ${
                                       isActive ? 'bg-amber-500 text-white border-amber-500' : 'bg-white/80 text-warmgray-700 border-warmgray-200 hover:bg-amber-50 hover:border-amber-300'
                                     }`}>
@@ -1103,13 +1112,18 @@ export default function PropertiesPanel({
                               })}
                             </div>
                           ) : (
-                            <input type="text" value={curEquals === '__filled__' || curEquals === '__empty__' ? '' : curEquals}
-                              onChange={(e) => setCondValue(e.target.value)}
-                              className="input text-xs w-full" placeholder={en ? 'Type the expected value' : '表示条件となる値を入力'} />
+                            <input type="text" value={curEquals === '__filled__' || curEquals === '__empty__' ? '' : eqList.join(',')}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                setCondValue(v.includes(',') ? v.split(',').map((x) => x.trim()) : v);
+                              }}
+                              className="input text-xs w-full" placeholder={en ? 'Value (comma-separate for several)' : '表示条件となる値（複数はカンマ区切り）'} />
                           )
                         )}
                         <p className="text-[10px] text-warmgray-400 pt-0.5">
-                          {en ? '→ then show this field.' : '→ このとき、この項目を表示する。'}
+                          {condMode === 'value' && condSrcOptions
+                            ? (en ? 'Pick one or more — any of them shows this field.' : '複数選択できます（いずれかに該当すれば表示）。')
+                            : (en ? '→ then show this field.' : '→ このとき、この項目を表示する。')}
                         </p>
                         <button type="button" onClick={() => onUpdate({ conditional_on: undefined })}
                           className="text-[10px] text-warmgray-400 hover:text-red-500 transition-colors">

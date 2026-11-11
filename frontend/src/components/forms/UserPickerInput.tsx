@@ -352,7 +352,7 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
                       if (e.key === 'Enter') { e.preventDefault(); commitEdit(); }
                       if (e.key === 'Escape') { setEditIdx(null); }
                     }}
-                    className="bg-transparent border-b border-violet-400 outline-none w-24 text-xs text-violet-900"
+                    className="bg-transparent border-b border-violet-400 outline-none w-40 max-w-full text-xs text-violet-900"
                   />
                 ) : external && !disabled ? (
                   // External guest → click name to rename in place
@@ -559,7 +559,7 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
                           {u.full_name}
                         </p>
                         {u.department_name && (
-                          <p className="text-[10px] text-warmgray-400 truncate">{u.department_name}</p>
+                          <p className="text-[10px] text-warmgray-400 break-words leading-tight">{u.department_name}</p>
                         )}
                       </div>
                     </button>

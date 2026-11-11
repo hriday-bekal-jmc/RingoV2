@@ -6,7 +6,7 @@ import { insertOutboxEvent } from '../services/eventOutbox';
 import { computeApplicationRecipients } from '../services/eventRecipients';
 import { skipStepsThroughApplicant, type ResolvedStep } from '../services/approvalStepService';
 import { resolveChainFromUserSlots } from '../services/approvalChainService';
-import { applyComputedFormData, validateFormData } from '../services/formValidation';
+import { applyComputedFormData, validateFormData, validationFailure } from '../services/formValidation';
 import { buildComputeContext } from '../services/computeContext';
 import { claimFilesForApplication } from '../services/fileCleanup';
 import { notifyApplicationEvent }                 from '../services/notificationService';
@@ -84,7 +84,7 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
       if (settlementSchema) {
         const errors = validateFormData(settlementSchema, normalizedSettlementData);
         if (errors.length > 0) {
-          throw Object.assign(new Error(errors.map(e => e.message).join(' / ')), { status: 400 });
+          throw validationFailure(errors);
         }
       }
       const normalizedActualAmount = Number(normalizedSettlementData.actual_amount ?? actual_amount) || 0;
@@ -153,7 +153,7 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
     res.status(201).json({ message: '精算申請を提出しました', settlement: result });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[settlements] create failed:', err);
     res.status(500).json({ error: '精算の作成に失敗しました' });
   }

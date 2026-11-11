@@ -1,5 +1,4 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { createPortal } from 'react-dom';
 import { useInfiniteQuery, useQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { Link, useSearchParams, useNavigate } from 'react-router-dom';
 import CustomSelect from '../components/forms/CustomSelect';
@@ -10,17 +9,17 @@ import Layout from '../components/common/Layout';
 import TopScrollbar from '../components/common/TopScrollbar';
 import ConfirmDialog from '../components/common/ConfirmDialog';
 import Toast, { useToast } from '../components/common/Toast';
+import ActionMenu, { type ActionMenuItem } from '../components/common/ActionMenu';
 import CancelApplicationDialog, { canCancel } from '../components/applications/CancelApplicationDialog';
+import SettlementEndDialog, { type SettlementEndMode } from '../components/applications/SettlementEndDialogs';
 import { useLang } from '../context/LanguageContext';
 import { templateLabel } from '../config/templateLabels';
 import RingoLoader from '../components/common/RingoLoader';
-import Icon from '../components/common/Icon';
 import AmountPreview, { amountLegend } from '../components/common/AmountPreview';
 import StepBar from '../components/common/StepBar';
 import { badgeClass, rowDotClass, rowToneClass, isVoided, statusLabelKey } from '../utils/statusStyles';
 import { Sk } from '../components/common/Skeleton';
-import DuplicateWarningDialog from '../components/common/DuplicateWarningDialog';
-import type { DuplicateHit } from '../components/common/DuplicateList';
+import { useSubmitPreview } from '../components/applications/SubmitPreview';
 
 interface RowTextPreview { label: string; label_en: string; value: string }
 interface RowNumberPreview {
@@ -52,6 +51,9 @@ interface Application {
   ringi_approved_at?: string | null;
   settlement_submitted_at?: string | null;
   settlement_approved_at?: string | null;
+  settlement_waived_at?: string | null;
+  /** Server-decided lifecycle actions (backend services/settlementLifecycle.ts). */
+  actions?: { cancel: boolean; withdraw_settlement: boolean; close_unsettled: boolean };
   transfer_date?: string | null;
   actual_amount?: number | null;
   expected_amount?: number | null;
@@ -73,68 +75,8 @@ function fmtShortDate(iso: string | null | undefined, dateLocale: string): strin
 // 精算入力 → 精算申請, 訂正 → 精算承認); copy/edit/delete live in a kebab menu.
 const GRID_COLS = 'grid-cols-[96px_150px_minmax(120px,1fr)_88px_64px_92px_80px_64px_92px_44px]';
 
-// Per-row overflow menu (copy / edit / delete). Portal-rendered at the button's
-// screen rect so it's never clipped by the table's overflow-x container, and
-// closes on outside click / scroll / resize. Renders nothing when empty.
-interface RowMenuItem { label: string; onClick: () => void; danger?: boolean }
-function RowActionsMenu({ items }: { items: RowMenuItem[] }) {
-  const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
-  const btnRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(false);
-    const onDoc = (e: MouseEvent) => { if (btnRef.current && !btnRef.current.contains(e.target as Node)) setOpen(false); };
-    window.addEventListener('scroll', close, true);
-    window.addEventListener('resize', close);
-    document.addEventListener('mousedown', onDoc);
-    return () => {
-      window.removeEventListener('scroll', close, true);
-      window.removeEventListener('resize', close);
-      document.removeEventListener('mousedown', onDoc);
-    };
-  }, [open]);
-
-  if (items.length === 0) return null;
-
-  const toggle = () => {
-    const r = btnRef.current?.getBoundingClientRect();
-    if (r) setPos({ top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) });
-    setOpen((o) => !o);
-  };
-
-  return (
-    <>
-      <button
-        ref={btnRef}
-        onClick={toggle}
-        title="操作"
-        className="p-1.5 rounded-lg text-warmgray-400 hover:text-warmgray-700 hover:bg-white/60 transition-colors"
-      >
-        <Icon name="dots" className="w-4 h-4" />
-      </button>
-      {open && pos && createPortal(
-        <div
-          className="fixed z-[60] min-w-[132px] bg-white rounded-xl shadow-[0_8px_28px_rgba(60,40,20,0.18)] border border-warmgray-100 py-1 animate-scale-in origin-top-right"
-          style={{ top: pos.top, right: pos.right }}
-          onMouseDown={(e) => e.stopPropagation()}
-        >
-          {items.map((it, i) => (
-            <button
-              key={i}
-              onClick={() => { it.onClick(); setOpen(false); }}
-              className={`w-full text-left px-3 py-2 text-xs font-medium hover:bg-warmgray-50 transition-colors ${it.danger ? 'text-red-500' : 'text-warmgray-700'}`}
-            >
-              {it.label}
-            </button>
-          ))}
-        </div>,
-        document.body,
-      )}
-    </>
-  );
-}
+// Per-row overflow menu — shared with the detail page (components/common/ActionMenu).
+type RowMenuItem = ActionMenuItem;
 
 
 
@@ -174,6 +116,7 @@ export default function History() {
   const { toast, show, dismiss } = useToast();
   const [confirmDelete, setConfirmDelete] = useState<Application | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<Application | null>(null);
+  const [settleEnd, setSettleEnd] = useState<{ id: string; mode: SettlementEndMode } | null>(null);
   const [confirmSubmit, setConfirmSubmit] = useState<Application | null>(null);
   // Archived apps are excluded by default (kept out of hot queries). Opt-in
   // toggle re-fetches with include_archived so users can still view old apps.
@@ -353,18 +296,16 @@ export default function History() {
     onError: (err: any) => showToast(`${t('toast_submit_error')}: ${err.message}`, 'error'),
   });
 
-  /* 重複チェック for a 下書き submitted from here — it used to go straight to /submit and
-     never warned (only 新規申請 did). Same dialog, same rule; a failed check never blocks
-     filing, it just submits. */
-  const [dupWarn, setDupWarn] = useState<{ id: string; hits: DuplicateHit[] } | null>(null);
-  const [dupNote, setDupNote] = useState('');
-  const submitWithDuplicateCheck = async (id: string) => {
-    try {
-      const { data } = await apiClient.post('/applications/duplicate-check', { application_id: id });
-      const hits = (data?.duplicates ?? []) as DuplicateHit[];
-      if (hits.length > 0) { setDupNote(''); setDupWarn({ id, hits }); return; }
-    } catch { /* fall through and submit */ }
-    submitDraft.mutate({ id });
+  /* プレビュー画面 for a 下書き submitted from this list: the server previews what is
+     stored (no form_data sent), with the 重複 warning inside (components/applications/SubmitPreview). */
+  const preview = useSubmitPreview((msg) => showToast(`${t('toast_submit_error')}: ${msg}`, 'error'));
+  const submitWithDuplicateCheck = (id: string) => {
+    const app = applications.find((a) => a.id === id);
+    void preview.open(
+      { phase: 'ringi', application_id: id },
+      { title: app ? (lang === 'en' ? (app.template_title_en || app.template_name) : app.template_name) : '' },
+      (note) => submitDraft.mutate({ id, note }),
+    );
   };
 
   const draftCount = applications.filter((a) => a.status === 'DRAFT').length;
@@ -387,6 +328,12 @@ export default function History() {
               onClose={() => setConfirmCancel(null)}
               showToast={showToast}
             />
+            <SettlementEndDialog
+              applicationId={settleEnd?.id ?? null}
+              mode={settleEnd?.mode ?? null}
+              onClose={() => setSettleEnd(null)}
+              showToast={showToast}
+            />
             <ConfirmDialog
               isOpen={!!confirmDelete}
               title={t('confirm_delete_title')}
@@ -405,13 +352,7 @@ export default function History() {
               onConfirm={() => { if (confirmSubmit) { void submitWithDuplicateCheck(confirmSubmit.id); setConfirmSubmit(null); } }}
               onCancel={() => setConfirmSubmit(null)}
             />
-            <DuplicateWarningDialog
-              hits={dupWarn?.hits ?? null}
-              note={dupNote}
-              onNoteChange={setDupNote}
-              onConfirm={() => { const d = dupWarn; setDupWarn(null); if (d) submitDraft.mutate({ id: d.id, note: dupNote }); }}
-              onCancel={() => setDupWarn(null)}
-            />
+            {preview.dialog}
           </>
         );
       })()}
@@ -623,7 +564,7 @@ export default function History() {
                   {sorted.map((app, idx) => {
                     const isSettlementReturned = !!app.settlement_returned;
                     const cls = badgeClass(app.status);
-                    const label = statusLabel(app.status);
+                    const label = t(statusLabelKey(app.status, app.settlement_waived_at) as never);
                     const isDraft = app.status === 'DRAFT';
                     const isReturned = app.status === 'RETURNED';
                     const isSettleable = app.status === 'APPROVED' && app.has_settlement;
@@ -758,28 +699,34 @@ export default function History() {
 
                         {/* 操作 — copy / edit / delete tucked into a compact kebab menu */}
                         <div className="flex justify-end" onClick={(e) => e.stopPropagation()}>
-                          <RowActionsMenu
+                          <ActionMenu
                             items={[
                               ...(isDraft ? [
-                                { label: t('history_edit'),   onClick: () => navigate(`/applications/${app.id}`) },
-                                { label: t('history_delete'), onClick: () => setConfirmDelete(app), danger: true },
+                                { icon: 'pencil' as const, label: t('history_edit'),   onClick: () => navigate(`/applications/${app.id}`) },
+                                { icon: 'trash' as const, divider: true, label: t('history_delete'), onClick: () => setConfirmDelete(app), danger: true },
                               ] : []),
                               ...(app.status === 'COMPLETED' && app.template_code ? [
-                                { label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
+                                { icon: 'copy' as const, label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
                               ] : []),
                               ...(app.status !== 'DRAFT' && app.status !== 'RETURNED' ? [
                                 /* Hands off to the detail page, which owns the printed
                                    document. DRAFT and RETURNED render an EDITOR there,
                                    not the read view — printing one would commit a
                                    half-filled form to paper and call it a record. */
-                                { label: lang === 'en' ? 'Save as PDF' : 'PDFで保存',
+                                { icon: 'download' as const, label: lang === 'en' ? 'Save as PDF' : 'PDFで保存',
                                   onClick: () => navigate(`/applications/${app.id}?print=1`) },
                               ] : []),
                               // Anything submitted and not finished can be withdrawn. COMPLETED is
                               // excluded because it is finished work — and on a settlement form,
                               // already paid.
-                              ...(canCancel(app.status) ? [
-                                { label: lang === 'en' ? 'Cancel application' : '申請を取り消す', onClick: () => setConfirmCancel(app), danger: true },
+                              ...(app.actions?.withdraw_settlement ? [
+                                { icon: 'arrow-back' as const, hint: lang === 'en' ? 'Back to unsettled — you can settle again' : '未精算に戻ります（再度精算できます）', divider: true, label: lang === 'en' ? 'Withdraw settlement' : '精算を取り消す', onClick: () => setSettleEnd({ id: app.id, mode: 'withdraw' }) },
+                              ] : []),
+                              ...(app.actions?.close_unsettled ? [
+                                { icon: 'ban' as const, hint: lang === 'en' ? 'It can never be settled afterwards' : '今後この申請は精算できません', divider: true, label: lang === 'en' ? 'Complete without settlement' : '精算せずに完了', onClick: () => setSettleEnd({ id: app.id, mode: 'close' }), danger: true },
+                              ] : []),
+                              ...(canCancel(app) ? [
+                                { icon: 'trash' as const, hint: lang === 'en' ? 'Withdraw a request that is not yet approved' : '承認前の申請を取り下げます', divider: true, label: lang === 'en' ? 'Cancel application' : '申請を取り消す', onClick: () => setConfirmCancel(app), danger: true },
                               ] : []),
                             ]}
                           />
@@ -798,7 +745,7 @@ export default function History() {
               {sorted.map((app, idx) => {
                 const isSettlementReturned = !!app.settlement_returned;
                 const cls = badgeClass(app.status);
-                const label = statusLabel(app.status);
+                const label = t(statusLabelKey(app.status, app.settlement_waived_at) as never);
                 const isDraft = app.status === 'DRAFT';
                 const isSettleable = app.status === 'APPROVED' && app.has_settlement;
                 const hasDiff = app.row_preview?.numbers.some((n) => n.is_different) ?? false;
@@ -806,11 +753,11 @@ export default function History() {
                 const amount = isTakekai ? (app.actual_amount ?? app.expected_amount) : (app.row_preview?.numbers?.[0]?.value ?? null);
                 const menuItems: RowMenuItem[] = [
                   ...(isDraft ? [
-                    { label: t('history_edit'),   onClick: () => navigate(`/applications/${app.id}`) },
-                    { label: t('history_delete'), onClick: () => setConfirmDelete(app), danger: true },
+                    { icon: 'pencil' as const, label: t('history_edit'),   onClick: () => navigate(`/applications/${app.id}`) },
+                    { icon: 'trash' as const, divider: true, label: t('history_delete'), onClick: () => setConfirmDelete(app), danger: true },
                   ] : []),
                   ...(app.status === 'COMPLETED' && app.template_code ? [
-                    { label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
+                    { icon: 'copy' as const, label: lang === 'en' ? 'Copy as new' : 'コピーして作成', onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`) },
                   ] : []),
                   ...(app.status !== 'DRAFT' && app.status !== 'RETURNED' ? [
                     /* The PDF is produced by printing the detail page, so this hands off
@@ -818,11 +765,17 @@ export default function History() {
                        are excluded because the detail route renders an EDITOR for those,
                        not the read view — printing one would put a half-filled form on
                        paper and call it a record. */
-                    { label: lang === 'en' ? 'Save as PDF' : 'PDFで保存',
+                    { icon: 'download' as const, label: lang === 'en' ? 'Save as PDF' : 'PDFで保存',
                       onClick: () => navigate(`/applications/${app.id}?print=1`) },
                   ] : []),
-                  ...(canCancel(app.status) ? [
-                    { label: lang === 'en' ? 'Cancel application' : '申請を取り消す', onClick: () => setConfirmCancel(app), danger: true },
+                  ...(app.actions?.withdraw_settlement ? [
+                    { icon: 'arrow-back' as const, hint: lang === 'en' ? 'Back to unsettled — you can settle again' : '未精算に戻ります（再度精算できます）', divider: true, label: lang === 'en' ? 'Withdraw settlement' : '精算を取り消す', onClick: () => setSettleEnd({ id: app.id, mode: 'withdraw' }) },
+                  ] : []),
+                  ...(app.actions?.close_unsettled ? [
+                    { icon: 'ban' as const, hint: lang === 'en' ? 'It can never be settled afterwards' : '今後この申請は精算できません', divider: true, label: lang === 'en' ? 'Complete without settlement' : '精算せずに完了', onClick: () => setSettleEnd({ id: app.id, mode: 'close' }), danger: true },
+                  ] : []),
+                  ...(canCancel(app) ? [
+                    { icon: 'trash' as const, hint: lang === 'en' ? 'Withdraw a request that is not yet approved' : '承認前の申請を取り下げます', divider: true, label: lang === 'en' ? 'Cancel application' : '申請を取り消す', onClick: () => setConfirmCancel(app), danger: true },
                   ] : []),
                 ];
 
@@ -840,7 +793,7 @@ export default function History() {
                         ? <span className="badge-returned text-[10px]">↩ {t('unsettled_returned_badge')}</span>
                         : <span className={`${cls} text-[10px]`}>{label}</span>}
                       <span className="text-[10px] text-warmgray-400 font-mono ml-auto truncate">{app.application_number ?? '—'}</span>
-                      <div onClick={(e) => e.stopPropagation()}><RowActionsMenu items={menuItems} /></div>
+                      <div onClick={(e) => e.stopPropagation()}><ActionMenu items={menuItems} /></div>
                     </div>
 
                     {/* Row 2: template + subject */}

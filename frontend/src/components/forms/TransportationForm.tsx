@@ -964,11 +964,13 @@ export default function TransportationForm({
           <input readOnly value={user?.full_name ?? ''} className="input bg-warmgray-50 cursor-default" />
         </div>
         <div className="flex flex-col gap-1.5">
-          <label className="label">{lang === 'ja' ? '役職・日当基準' : 'Role / Daily Allowance'}</label>
+          {/* The 日当 is per person (migration 103), not per role — so no role name here,
+              just the amount the applicant is paid per day. */}
+          <label className="label">{lang === 'ja' ? '一日あたりの日当' : 'Daily allowance (per day)'}</label>
           <input
             readOnly
-            value={rateFor(todayStr()) != null ? `${user?.role ?? ''} （日当：${yen(rateFor(todayStr()) ?? 0)}/日）` : user?.role ?? ''}
-            className="input bg-warmgray-50 cursor-default"
+            value={rateFor(todayStr()) != null ? `${(rateFor(todayStr()) ?? 0).toLocaleString('ja-JP')}円` : '—'}
+            className="input bg-warmgray-50 cursor-default tabular-nums"
           />
         </div>
       </div>
@@ -1074,8 +1076,8 @@ export default function TransportationForm({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       {displayDate && <span className="text-sm font-semibold text-warmgray-800 tabular-nums">{displayDate}</span>}
-                      {displayDest && <span className="text-sm text-warmgray-600 truncate">— {displayDest}</span>}
-                      {displayPurp && <span className="text-xs text-warmgray-400 truncate">({displayPurp})</span>}
+                      {displayDest && <span className="text-sm text-warmgray-600 break-words min-w-0">— {displayDest}</span>}
+                      {displayPurp && <span className="text-xs text-warmgray-400 break-words min-w-0">({displayPurp})</span>}
                     </div>
                     <div className="mt-1 flex items-center gap-3 text-xs text-warmgray-500 flex-wrap">
                       {fare > 0 && <span>交通費: {yen(fare)}</span>}

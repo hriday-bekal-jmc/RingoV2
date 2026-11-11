@@ -6,7 +6,7 @@ import { can } from '../services/capabilities';
 import { mutationLimiter } from '../middlewares/rateLimit';
 import { skipStepsThroughApplicant, type ResolvedStep } from '../services/approvalStepService';
 import { resolveChainFromUserSlots, previewChainForUser, type SlotType } from '../services/approvalChainService';
-import { applyComputedFormData, validateFormData } from '../services/formValidation';
+import { applyComputedFormData, validateFormData, validationFailure } from '../services/formValidation';
 import { insertOutboxEvent } from '../services/eventOutbox';
 import { deleteFilesForApplication, claimFilesForApplication } from '../services/fileCleanup';
 import { computeApplicationRecipients } from '../services/eventRecipients';
@@ -20,6 +20,9 @@ import { buildComputeContext, routeMapsFor } from '../services/computeContext';
 import { ensureApplicationNumber, nextApplicationNumber } from '../services/applicationNumber';
 import { stampReceiptNumbers, receiptNumbersForFiles } from '../services/receiptNumbers';
 import { validateBody } from '../middlewares/validate';
+import {
+  canCancelApplication, canWithdrawSettlement, canCloseUnsettled, lifecycleActions, SETTLEMENT_RETURNED_SQL,
+} from '../services/settlementLifecycle';
 
 const ROUTE_PREVIEW_HARD_TTL = 7200; // 2 h — routes almost never change
 
@@ -382,7 +385,7 @@ router.patch('/:id', validateBody(saveApplicationSchema), async (req: Request, r
     res.json({ message: '申請を更新しました', application: result });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[applications] update failed:', err);
     res.status(500).json({ error: '申請の更新に失敗しました' });
   }
@@ -391,6 +394,7 @@ router.patch('/:id', validateBody(saveApplicationSchema), async (req: Request, r
 // POST /applications/:id/resubmit — RETURNED → PENDING_APPROVAL (fresh approval steps)
 router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: Request, res: Response): Promise<void> => {
   const { form_data, pattern_id: chosen_pattern_id } = req.body as SubmitApplicationBody;
+  const dupNote = (req.body as SubmitApplicationBody).duplicate_note?.trim() || null;
   const applicant_id = req.user!.id;
   const department_id = req.user!.department_id;
 
@@ -433,7 +437,7 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
       if (normalizedFormData && schemaRes.rows[0]?.schema_definition) {
         const errors = validateFormData(schemaRes.rows[0].schema_definition, normalizedFormData);
         if (errors.length > 0) {
-          throw Object.assign(new Error(errors.map(e => e.message).join(' / ')), { status: 400 });
+          throw validationFailure(errors);
         }
       }
 
@@ -473,17 +477,18 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
           `UPDATE applications
            SET status = 'PENDING_APPROVAL', approval_pattern_id = $1,
                submitted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP,
-               form_data = $2::jsonb
+               form_data = $2::jsonb, duplicate_note = COALESCE($4, duplicate_note)
            WHERE id = $3`,
-          [resolvedPatternId, JSON.stringify(normalizedFormData), req.params.id],
+          [resolvedPatternId, JSON.stringify(normalizedFormData), req.params.id, dupNote],
         );
       } else {
         await client.query(
           `UPDATE applications
            SET status = 'PENDING_APPROVAL', approval_pattern_id = $1,
-               submitted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+               submitted_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP,
+               duplicate_note = COALESCE($3, duplicate_note)
            WHERE id = $2`,
-          [resolvedPatternId, req.params.id],
+          [resolvedPatternId, req.params.id, dupNote],
         );
       }
 
@@ -540,7 +545,7 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
     res.json({ message: '再提出しました', application: result });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[applications] resubmit failed:', err);
     res.status(500).json({ error: '再提出に失敗しました' });
   }
@@ -673,7 +678,7 @@ router.post('/:id/submit', async (req: Request, res: Response): Promise<void> =>
     res.json({ message: '申請を提出しました', application: result });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[applications] draft submit failed:', err);
     res.status(500).json({ error: '申請の提出に失敗しました' });
   }
@@ -739,7 +744,7 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
       if (settlementSchema) {
         const errors = validateFormData(settlementSchema, normalizedSettlementData);
         if (errors.length > 0) {
-          throw Object.assign(new Error(errors.map(e => e.message).join(' / ')), { status: 400 });
+          throw validationFailure(errors);
         }
       }
 
@@ -789,6 +794,17 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
          locked numbers land in each. */
       await stampReceiptNumbers(client, String(req.params.id));
 
+      /* A withdrawn 精算 (精算取り消し) can leave APPROVED settlement steps from that round.
+         Start the new chain in the next hundreds block — same rule as resubmit-settlement —
+         so step_order never collides and the timeline renders only the latest round. */
+      const priorSettle = await client.query(
+        `SELECT COALESCE(MAX(step_order), 0) AS max_ord FROM approval_steps
+          WHERE application_id = $1 AND stage = 'SETTLEMENT' AND status IN ('APPROVED', 'RETURNED', 'SKIPPED')`,
+        [req.params.id],
+      );
+      const priorMax = Number((priorSettle.rows[0] as { max_ord: number }).max_ord);
+      const startOffset = priorMax > 0 ? Math.ceil((priorMax + 1) / 100) * 100 : 0;
+
       // Clear any stale settlement steps (idempotent — safe to resubmit settlement)
       await client.query(
         `DELETE FROM approval_steps
@@ -798,7 +814,7 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
 
       let finalApp: { id: string; status: string; application_number: string | null } | null = null;
       if (resolvedSteps.length > 0) {
-        await insertApprovalSteps(client, String(req.params.id), 'SETTLEMENT', resolvedSteps);
+        await insertApprovalSteps(client, String(req.params.id), 'SETTLEMENT', resolvedSteps, startOffset);
       } else {
         finalApp = await finalizeStageWithoutApprovalSteps(client, String(req.params.id), 'SETTLEMENT');
       }
@@ -840,7 +856,7 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
     res.json({ message: '精算申請を提出しました', application: result });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[applications] start-settlement failed:', err);
     res.status(500).json({ error: '精算申請の提出に失敗しました' });
   }
@@ -930,7 +946,7 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
       if (settlementSchema && !skipValidation) {
         const errors = validateFormData(settlementSchema, normalizedSettlementData);
         if (errors.length > 0) {
-          throw Object.assign(new Error(errors.map(e => e.message).join(' / ')), { status: 400 });
+          throw validationFailure(errors);
         }
       }
 
@@ -1054,7 +1070,7 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
     res.json({ message: '精算を再提出しました', application: result });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[applications] resubmit-settlement failed:', err);
     res.status(500).json({ error: '精算の再提出に失敗しました' });
   }
@@ -1072,51 +1088,99 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
  * does this claim", shared with the detail endpoint below, so the applicant's warning
  * and the approver's notice can never disagree.
  */
-router.post('/duplicate-check', async (req: Request, res: Response): Promise<void> => {
-  /* Two shapes:
-       { template_id, form_data } — 新規申請, not saved yet;
-       { application_id }         — a saved 下書き about to be submitted from 申請履歴 or
-                                    its detail page (those paths used to skip the warning).
-     Either way the form AS CONFIGURED NOW decides which dates count (duplicateClaims). */
-  const { template_id, form_data, application_id } = (req.body ?? {}) as {
-    template_id?: string; form_data?: Record<string, unknown>; application_id?: string;
-  };
-  if (!template_id && !application_id) {
-    res.status(400).json({ error: 'template_id または application_id は必須です' }); return;
-  }
+/* POST /applications/preview — プレビュー画面. Runs exactly what submit runs — the server
+   calculation (applyComputedFormData) and validation (validateFormData) on the schema the
+   submit would use — and SAVES NOTHING. So the preview shows the amounts the server will
+   store (client values are untrusted), a server rule fails HERE with the field marked red
+   (validationFailure → 400 + errors) instead of after 提出, and 重複チェック rides along so
+   the warning sits inside the preview.
 
+   Body: { phase: 'ringi' | 'settlement', template_id?, application_id?, form_data? }
+     template_id    — 新規申請 (not saved yet): the active version's schema.
+     application_id — the caller's own saved 申請 (下書き / 差し戻し / 精算): its LOCKED
+                      version, falling back to active — same as the submit paths. Without
+                      form_data the stored data is previewed (申請履歴's 下書き「提出」).
+   Duplicates: 稟議 phase — 新規 / 下書き提出 / 差し戻し再提出, all of which store duplicate_note. */
+router.post('/preview', async (req: Request, res: Response): Promise<void> => {
+  const { phase, template_id, application_id, form_data } = (req.body ?? {}) as {
+    phase?: string; template_id?: string; application_id?: string; form_data?: Record<string, unknown>;
+  };
+  if (phase !== 'ringi' && phase !== 'settlement') { res.status(400).json({ error: 'phase は ringi / settlement です' }); return; }
+  if (!template_id && !application_id) { res.status(400).json({ error: 'template_id または application_id は必須です' }); return; }
+
+  const client = await pool.connect();
   try {
-    let tplId = template_id;
-    let data: Record<string, unknown> = form_data ?? {};
-    let settle: Record<string, unknown> | null = null;
-    if (application_id) {
-      /* The caller's OWN application only — same scope as the rest of this endpoint. */
-      const a = await query(
-        `SELECT template_id, form_data, settlement_data FROM applications WHERE id = $1 AND applicant_id = $2`,
-        [application_id, req.user!.id],
-      );
-      if (a.rows.length === 0) { res.status(404).json({ error: '申請が見つかりません' }); return; }
-      tplId = a.rows[0].template_id as string;
-      data = (a.rows[0].form_data as Record<string, unknown>) ?? {};
-      settle = (a.rows[0].settlement_data as Record<string, unknown> | null) ?? null;
+    const r = await client.query(
+      application_id
+        ? `SELECT a.template_id, a.form_data, a.settlement_data, t.pattern_id, t.component_type,
+                  COALESCE(v.schema_definition, av.schema_definition, t.schema_definition)  AS schema_definition,
+                  COALESCE(v.settlement_schema, av.settlement_schema, t.settlement_schema) AS settlement_schema
+             FROM applications a
+             JOIN form_templates t ON t.id = a.template_id
+             LEFT JOIN form_template_versions v ON v.id = a.template_version_id
+             LEFT JOIN LATERAL (SELECT schema_definition, settlement_schema FROM form_template_versions
+                                 WHERE template_id = a.template_id AND is_active = TRUE LIMIT 1) av ON TRUE
+            WHERE a.id = $1 AND a.applicant_id = $2`
+        : `SELECT t.id AS template_id, NULL::jsonb AS form_data, NULL::jsonb AS settlement_data,
+                  t.pattern_id, t.component_type,
+                  COALESCE(av.schema_definition, t.schema_definition)  AS schema_definition,
+                  COALESCE(av.settlement_schema, t.settlement_schema) AS settlement_schema
+             FROM form_templates t
+             LEFT JOIN LATERAL (SELECT schema_definition, settlement_schema FROM form_template_versions
+                                 WHERE template_id = t.id AND is_active = TRUE LIMIT 1) av ON TRUE
+            WHERE t.id = $1`,
+      application_id ? [application_id, req.user!.id] : [template_id],
+    );
+    const row = r.rows[0] as {
+      template_id: string; form_data: Record<string, unknown> | null; settlement_data: Record<string, unknown> | null;
+      pattern_id: number | null; component_type: string | null;
+      schema_definition: { fields: unknown[] } | null; settlement_schema: { fields: unknown[] } | null;
+    } | undefined;
+    if (!row) { res.status(404).json({ error: '申請が見つかりません' }); return; }
+
+    /* Which schema the submit uses: 精算 of a 精算-only form (pattern 2) lives in the main
+       schema; otherwise the phase picks it. */
+    const settlementPhase = phase === 'settlement';
+    const useSettlementSchema = settlementPhase && row.pattern_id !== 2;
+    const schema = useSettlementSchema ? row.settlement_schema : row.schema_definition;
+    const data = form_data ?? (useSettlementSchema ? row.settlement_data : row.form_data) ?? {};
+
+    /* Custom-renderer forms (交通費精算) are not validated on submit either — their data
+       does not fit the field schema. Preview them as entered. */
+    let normalized: Record<string, unknown> = data;
+    if (schema && !row.component_type) {
+      const ctx = await buildComputeContext(client, req.user!.id, data);
+      normalized = applyComputedFormData(schema as never, data, ctx);
+      const errors = validateFormData(schema as never, normalized);
+      if (errors.length > 0) throw validationFailure(errors);
     }
 
-    const intervals = await currentClaimIntervals({ query } as never, tplId!, data, settle);
-    /* No marked date on this form, or none filled in: nothing to compare. */
-    if (intervals.length === 0) { res.json({ duplicates: [] }); return; }
+    let duplicates: unknown[] = [];
+    if (!settlementPhase) {
+      try {
+        const intervals = await currentClaimIntervals(client, row.template_id, normalized, null);
+        if (intervals.length > 0) {
+          duplicates = await findDuplicateClaims(client, { applicantId: req.user!.id, intervals, excludeId: application_id ?? null });
+        }
+      } catch (e) {
+        /* Same rule as /duplicate-check: a failed check never stops someone filing. */
+        console.warn('[applications] preview duplicate check failed:', (e as Error).message);
+      }
+    }
 
-    const duplicates = await findDuplicateClaims(
-      { query } as never, { applicantId: req.user!.id, intervals, excludeId: application_id ?? null },
-    );
-    res.json({ duplicates });
-  } catch (err) {
-    console.error('[applications] duplicate-check failed:', err);
-    /* A failed check must never stop someone filing. The client treats an error as
-       "no duplicates" and submits — a missed warning is recoverable, a form that
-       cannot be submitted is not. */
-    res.status(500).json({ error: '重複チェックに失敗しました' });
+    res.json({ form_data: normalized, schema, component_type: row.component_type, duplicates });
+  } catch (err: unknown) {
+    const e = err as { status?: number; message?: string; errors?: unknown };
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: e.errors }); return; }
+    console.error('[applications] preview failed:', err);
+    res.status(500).json({ error: 'プレビューの作成に失敗しました' });
+  } finally {
+    client.release();
   }
 });
+
+/* POST /duplicate-check was folded into POST /preview — the 重複 warning now lives in the
+   プレビュー画面 on every submit path. */
 
 router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Response): Promise<void> => {
   const { template_id, stage, form_data, pattern_id: chosen_pattern_id,
@@ -1175,7 +1239,7 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
       if (versionSchema && !skipValidation) {
         const errors = validateFormData(versionSchema, normalizedFormData);
         if (errors.length > 0) {
-          throw Object.assign(new Error(errors.map(e => e.message).join(' / ')), { status: 400 });
+          throw validationFailure(errors);
         }
       }
 
@@ -1259,7 +1323,7 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
     res.status(201).json({ message: '申請が完了しました！', application: result });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[applications] submit failed:', err);
     res.status(500).json({ error: '申請の保存に失敗しました' });
   }
@@ -1291,7 +1355,7 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
     const result = await query(
       `SELECT
          a.id, a.application_number, a.status, a.created_at, a.submitted_at,
-         a.settlement_submitted_at, a.archived_at,
+         a.settlement_submitted_at, a.archived_at, a.settlement_waived_at,
          a.form_data, a.settlement_data, a.template_id, a.template_version_id,
          t.title_ja AS template_name, t.title AS template_title_en, t.code AS template_code,
          t.settlement_schema IS NOT NULL AS has_settlement,
@@ -1449,7 +1513,7 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
         r.settlement_data,
       );
       const { form_data: _fd, settlement_data: _sd, template_id: _tid, template_version_id: _tvid, ...rest } = r;
-      return { ...rest, row_preview };
+      return { ...rest, row_preview, actions: lifecycleActions(r) };
     });
 
     res.json({
@@ -1478,6 +1542,9 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     const appRes = await query(
       `SELECT a.id, a.application_number, a.status, a.form_data, a.version, a.applicant_id,
               a.settlement_data, a.settlement_submitted_at, a.duplicate_note,
+              a.settlement_waived_at, a.settlement_waive_reason,
+              (SELECT full_name FROM users WHERE id = a.settlement_waived_by) AS settlement_waived_by_name,
+              ${SETTLEMENT_RETURNED_SQL('a')} AS settlement_returned,
               a.template_id, a.template_version_id,
               a.created_at, a.submitted_at, a.completed_at,
               t.title_ja AS template_name, t.title AS template_title_en, t.code AS template_code,
@@ -1691,10 +1758,21 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       console.error('[applications] attachment names failed:', fileErr);
     }
 
-    res.json({ ...appRes.rows[0], steps: stepsRes.rows, can_approve, duplicates, files });
+    /* Lifecycle buttons for THIS viewer — the same checks the endpoints make, so the UI
+       never offers an action the server would refuse. */
+    const base = lifecycleActions(appRes.rows[0]);
+    const viewerIsOwner = appRes.rows[0].applicant_id === req.user!.id;
+    const viewerIsAdmin = isMasterAdmin(req.user);
+    const actions = {
+      cancel:              base.cancel && (viewerIsOwner || viewerIsAdmin),
+      withdraw_settlement: base.withdraw_settlement && (viewerIsOwner || viewerIsAdmin),
+      close_unsettled:     base.close_unsettled
+        && (viewerIsOwner || viewerIsAdmin || await can(req.user!, 'can_settle')),
+    };
+    res.json({ ...appRes.rows[0], actions, steps: stepsRes.rows, can_approve, duplicates, files });
   } catch (err) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[applications] detail failed:', err);
     res.status(500).json({ error: '申請詳細の取得に失敗しました' });
   }
@@ -1743,7 +1821,7 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
     res.json({ message: '下書きを削除しました' });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[applications] draft delete failed:', err);
     res.status(500).json({ error: '下書きの削除に失敗しました' });
   }
@@ -1786,14 +1864,17 @@ router.post('/:id/cancel', async (req: Request, res: Response): Promise<void> =>
   try {
     const result = await withTransaction(async (client: pg.PoolClient) => {
       const locked = await client.query(
-        `SELECT id, applicant_id, status, application_number
-           FROM applications
-          WHERE id = $1
-          FOR UPDATE`,
+        `SELECT a.id, a.applicant_id, a.status, a.application_number, t.pattern_id,
+                ${SETTLEMENT_RETURNED_SQL('a')} AS settlement_returned
+           FROM applications a
+           JOIN form_templates t ON t.id = a.template_id
+          WHERE a.id = $1
+          FOR UPDATE OF a`,
         [req.params.id],
       );
       const app = locked.rows[0] as
-        { id: string; applicant_id: string; status: string; application_number: string | null } | undefined;
+        { id: string; applicant_id: string; status: string; application_number: string | null;
+          pattern_id: number | null; settlement_returned: boolean } | undefined;
       if (!app) throw Object.assign(new Error('申請が見つかりません'), { status: 404 });
 
       // The applicant owns this action. The master admin may also cancel (管理者代行) —
@@ -1813,6 +1894,11 @@ router.post('/:id/cancel', async (req: Request, res: Response): Promise<void> =>
       if (app.status === 'DRAFT') {
         // A draft was never submitted, so there is nothing to withdraw and no number to keep.
         throw Object.assign(new Error('下書きは取り消しではなく削除してください'), { status: 409 });
+      }
+      /* An approved 稟議 is a record and is never deleted (services/settlementLifecycle.ts):
+         past approval the ways out are 精算取り消し and 未精算のまま完了. */
+      if (!canCancelApplication(app)) {
+        throw Object.assign(new Error('承認済みの申請は取り消せません。「精算を取り消す」または「精算せずに完了」を使ってください'), { status: 409 });
       }
 
       // Recipients BEFORE the update — after cancelling, the route lookup should still
@@ -1878,9 +1964,169 @@ router.post('/:id/cancel', async (req: Request, res: Response): Promise<void> =>
     res.json({ message: '申請を取り消しました' });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message, errors: (e as { errors?: unknown }).errors }); return; }
     console.error('[applications] cancel failed:', err);
     res.status(500).json({ error: '申請の取り消しに失敗しました' });
+  }
+});
+
+/* ── 精算取り消し / 未精算のまま完了 ─────────────────────────────────────────────
+   Rules live in services/settlementLifecycle.ts. Both lock the row, close whatever
+   settlement steps are still owed (so they leave every 承認待ち), audit with actor_id,
+   and push SSE. The settlements row is KEPT (it is a record); 精算管理一覧 only shows
+   SETTLEMENT_APPROVED / COMPLETED-and-not-waived, so it drops out by itself. */
+
+const LIFECYCLE_SELECT = `
+  SELECT a.id, a.applicant_id, a.status, a.application_number, t.pattern_id,
+         ${SETTLEMENT_RETURNED_SQL('a')} AS settlement_returned
+    FROM applications a
+    JOIN form_templates t ON t.id = a.template_id
+   WHERE a.id = $1
+   FOR UPDATE OF a`;
+
+type LifecycleRow = { id: string; applicant_id: string; status: string; application_number: string | null;
+  pattern_id: number | null; settlement_returned: boolean };
+
+async function closeOpenSettlementSteps(client: pg.PoolClient, appId: string): Promise<number> {
+  const r = await client.query(
+    `UPDATE approval_steps SET status = 'CANCELLED'
+      WHERE application_id = $1 AND stage = 'SETTLEMENT' AND status IN ('PENDING', 'WAITING')`,
+    [appId],
+  );
+  return r.rowCount ?? 0;
+}
+
+function sendLifecycleError(res: Response, err: unknown, label: string, fallback: string): void {
+  const e = err as { status?: number; message?: string };
+  if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+  console.error(`[applications] ${label} failed:`, err);
+  res.status(500).json({ error: fallback });
+}
+
+// POST /applications/:id/withdraw-settlement — 精算取り消し: the 精算 comes back, the 申請 stays
+// 未精算 (APPROVED). Applicant (or master admin), any time until 完了.
+router.post('/:id/withdraw-settlement', async (req: Request, res: Response): Promise<void> => {
+  const reason = String((req.body ?? {}).reason ?? '').trim().slice(0, 500) || null;
+  try {
+    const result = await withTransaction(async (client: pg.PoolClient) => {
+      const app = (await client.query(LIFECYCLE_SELECT, [req.params.id])).rows[0] as LifecycleRow | undefined;
+      if (!app) throw Object.assign(new Error('申請が見つかりません'), { status: 404 });
+      const isOwner = app.applicant_id === req.user!.id;
+      const isAdmin = isMasterAdmin(req.user);
+      if (!isOwner && !isAdmin) throw Object.assign(new Error('この精算を取り消す権限がありません'), { status: 403 });
+      if (!canWithdrawSettlement(app)) {
+        throw Object.assign(new Error('この申請の精算は取り消せません（精算中・精算承認済のみ）'), { status: 409 });
+      }
+
+      const recipients = await computeApplicationRecipients(client, app.id, { includeAccounting: true });
+      const closedSteps = await closeOpenSettlementSteps(client, app.id);
+      await client.query(
+        /* settlement_data cleared on the APPLICATION so the page is plain 未精算 again (精算する
+           shows, no stale 精算 tab). The settlements row keeps its copy — that is the record. */
+        `UPDATE applications
+            SET status = 'APPROVED', settlement_data = NULL, settlement_submitted_at = NULL,
+                updated_at = CURRENT_TIMESTAMP
+          WHERE id = $1`,
+        [app.id],
+      );
+      /* Accounting may already have entered a 振込日 on a 精算承認済 settlement. That date
+         belonged to the withdrawn 精算; the next one gets its own. Kept in the audit row. */
+      const st = await client.query(
+        `UPDATE settlements s SET transfer_date = NULL, updated_at = CURRENT_TIMESTAMP
+           FROM (SELECT id, transfer_date FROM settlements WHERE application_id = $1 FOR UPDATE) old
+          WHERE s.id = old.id AND s.status = 'PENDING_VERIFICATION'
+          RETURNING old.transfer_date`,
+        [app.id],
+      );
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'SETTLEMENT_WITHDRAWN', 'application', $2, $3::jsonb)`,
+        [req.user!.id, app.id, JSON.stringify({
+          application_number: app.application_number,
+          previous_status:    app.status,
+          reason,
+          closed_steps:       closedSteps,
+          cleared_transfer_date: st.rows[0]?.transfer_date ?? null,
+          by_admin:           !isOwner && isAdmin,
+        })],
+      );
+      await insertOutboxEvent(client, {
+        event_type:         'APPLICATION_CHANGED',
+        entity_type:        'application',
+        entity_id:          app.id,
+        recipient_user_ids: [...new Set([...recipients, app.applicant_id, req.user!.id])],
+        payload:            { type: 'settlement_withdrawn', applicationId: app.id },
+      });
+      return { recipients };
+    });
+    invalidateDashboardCache(result.recipients);
+    res.json({ message: '精算を取り消しました。申請は未精算に戻りました' });
+  } catch (err) {
+    sendLifecycleError(res, err, 'withdraw-settlement', '精算の取り消しに失敗しました');
+  }
+});
+
+// POST /applications/:id/close-unsettled — 未精算のまま完了: approved but never happened.
+// COMPLETED + settlement_waived_*; can never be settled again. Reason required.
+// Applicant, master admin, or 精算管理 (can_settle — closing settlements is their work;
+// scope still applies: they must be able to read the application).
+router.post('/:id/close-unsettled', async (req: Request, res: Response): Promise<void> => {
+  const reason = String((req.body ?? {}).reason ?? '').trim();
+  if (!reason) { res.status(400).json({ error: '理由を入力してください' }); return; }
+  if (reason.length > 500) { res.status(400).json({ error: '理由は500文字以内で入力してください' }); return; }
+
+  try {
+    const actor = req.user!;
+    const isAdmin = isMasterAdmin(actor);
+    const isAccounting = !isAdmin && await can(actor, 'can_settle');
+
+    const result = await withTransaction(async (client: pg.PoolClient) => {
+      const app = (await client.query(LIFECYCLE_SELECT, [req.params.id])).rows[0] as LifecycleRow | undefined;
+      if (!app) throw Object.assign(new Error('申請が見つかりません'), { status: 404 });
+      const isOwner = app.applicant_id === actor.id;
+      if (!isOwner && !isAdmin) {
+        if (!isAccounting) throw Object.assign(new Error('この申請を完了にする権限がありません'), { status: 403 });
+        await assertCanReadApp(actor, app.id);
+      }
+      if (!canCloseUnsettled(app)) {
+        throw Object.assign(new Error('この申請は「精算せずに完了」にできません'), { status: 409 });
+      }
+
+      const recipients = await computeApplicationRecipients(client, app.id, { includeAccounting: true });
+      const closedSteps = await closeOpenSettlementSteps(client, app.id);
+      await client.query(
+        `UPDATE applications
+            SET status = 'COMPLETED', completed_at = CURRENT_TIMESTAMP,
+                settlement_waived_at = CURRENT_TIMESTAMP, settlement_waived_by = $2,
+                settlement_waive_reason = $3, updated_at = CURRENT_TIMESTAMP
+          WHERE id = $1 AND status = $4`,
+        [app.id, actor.id, reason, app.status],
+      );
+      const actedAs = isOwner ? 'APPLICANT' : isAdmin ? 'ADMIN' : 'ACCOUNTING';
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'SETTLEMENT_WAIVED', 'application', $2, $3::jsonb)`,
+        [actor.id, app.id, JSON.stringify({
+          application_number: app.application_number,
+          previous_status:    app.status,
+          reason,
+          closed_steps:       closedSteps,
+          acted_as:           actedAs,
+        })],
+      );
+      await insertOutboxEvent(client, {
+        event_type:         'APPLICATION_CHANGED',
+        entity_type:        'application',
+        entity_id:          app.id,
+        recipient_user_ids: [...new Set([...recipients, app.applicant_id, actor.id])],
+        payload:            { type: 'settlement_waived', applicationId: app.id },
+      });
+      return { recipients };
+    });
+    invalidateDashboardCache(result.recipients);
+    res.json({ message: '精算せずに完了しました' });
+  } catch (err) {
+    sendLifecycleError(res, err, 'close-unsettled', '完了処理に失敗しました');
   }
 });
 

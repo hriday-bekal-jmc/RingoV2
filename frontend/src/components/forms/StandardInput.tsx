@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useMemo, useContext } from 'react';
 import {
   UseFormRegister,
   RegisterOptions,
@@ -49,6 +49,8 @@ import { useLang } from '../../context/LanguageContext';
 import { numericInputMode } from '../../utils/numericInputMode';
 import NumberInput from './NumberInput';
 import { seedFrom } from './seedFrom';
+import { isAiReadable, ATTACH_HINT } from '../../utils/fileTypes';
+import { CellErrorContext, cellPath } from '../../utils/fieldErrors';
 
 // File URLs are same-origin (vite proxy /api in dev, reverse proxy in prod)
 
@@ -137,6 +139,7 @@ interface UploadedFile {
   id: string;
   url: string;
   original_name: string;
+  mime?: string;  // server's byte-sniffed type, present on fresh uploads only
 }
 
 interface StandardInputProps {
@@ -796,7 +799,7 @@ export default function StandardInput({
                 </svg>
                 <div className="text-center">
                   <span className="text-sm font-medium text-warmgray-600">クリックしてファイルを追加</span>
-                  <p className="text-[11px] text-warmgray-400 mt-0.5">PDF・画像・Excel / 最大 20MB</p>
+                  <p className="text-[11px] text-warmgray-400 mt-0.5">{ATTACH_HINT.ja}</p>
                 </div>
               </>
             )}
@@ -821,7 +824,7 @@ export default function StandardInput({
                     href={f.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex-1 text-xs text-ringo-600 hover:text-ringo-700 truncate font-medium"
+                    className="flex-1 min-w-0 text-xs text-ringo-600 hover:text-ringo-700 break-all line-clamp-2 font-medium"
                   >
                     {f.original_name}
                   </a>
@@ -1565,6 +1568,9 @@ function RepeatGroupInput({
     setRows((prev) => duplicateRowAt(prev, rowIndex, field.duplicate_clears ?? [], maxRows));
   };
 
+  /* Server errors for individual 明細 cells (DynamicForm provides; absent elsewhere). */
+  const cellErrors = useContext(CellErrorContext);
+
   const validateRows = () => {
     if (minRows > 0 && storedRows.length < minRows) {
       return lang === 'en' ? `Add at least ${minRows} row(s).` : `${minRows}行以上追加してください。`;
@@ -1646,7 +1652,8 @@ function RepeatGroupInput({
                     rowIndex={rowIndex}
                     field={child}
                     value={row[child.name]}
-                    onChange={(value) => updateCell(rowIndex, child.name, value)}
+                    error={cellErrors?.get(cellPath(field.name, rowIndex, child.name))}
+                    onChange={(value) => { cellErrors?.clear(cellPath(field.name, rowIndex, child.name)); updateCell(rowIndex, child.name, value); }}
                     onFillSibling={(name, value) => updateCell(rowIndex, name, value)}
                   />
                 </div>
@@ -1753,6 +1760,7 @@ function RepeatCell({
   value,
   onChange,
   onFillSibling,
+  error,
 }: {
   groupName: string;
   rowIndex: number;
@@ -1760,13 +1768,17 @@ function RepeatCell({
   value: unknown;
   onChange: (value: unknown) => void;
   onFillSibling?: (name: string, value: unknown) => void;
+  error?: string;
 }) {
   const { lang } = useLang();
   const label = localizedLabel(field, lang);
   const requiredMark = field.required ? <span className="text-ringo-500 ml-0.5">*</span> : null;
 
   return (
-    <div className="flex flex-col gap-1.5 min-w-0">
+    <div
+      data-field-error={error ? 'true' : undefined}
+      className={`flex flex-col gap-1.5 min-w-0 scroll-mt-24 ${error ? 'ring-1 ring-red-300 rounded-lg p-1.5 -m-1.5 bg-red-50/30' : ''}`}
+    >
       <label className="text-xs font-bold text-warmgray-500 break-words [overflow-wrap:anywhere]">
         {label}{requiredMark}
       </label>
@@ -1957,6 +1969,7 @@ function RepeatCell({
           onChange={onChange}
         />
       )}
+      {error && <p className="text-xs text-ringo-500 flex items-start gap-1"><span>⚠</span><span>{error}</span></p>}
     </div>
   );
 }
@@ -2054,7 +2067,7 @@ function RepeatFileInput({
           {files.map((file) => (
             <li key={file.id} className="flex items-center gap-2 rounded-lg border border-white/80 bg-white/70 px-3 py-2 min-w-0">
               <FileThumb url={file.url} name={file.original_name} />
-              <a href={file.url} target="_blank" rel="noopener noreferrer" className="flex-1 min-w-0 truncate text-xs font-semibold text-ringo-600 hover:text-ringo-700">
+              <a href={file.url} target="_blank" rel="noopener noreferrer" title={file.original_name} className="flex-1 min-w-0 break-all line-clamp-2 text-xs font-semibold text-ringo-600 hover:text-ringo-700">
                 {file.original_name}
               </a>
               <button type="button" onClick={() => removeFile(file.id)} className="text-warmgray-400 hover:text-red-500 text-sm">×</button>
@@ -2123,7 +2136,9 @@ function RepeatAiFileInput({
       uploaded.forEach((f) => newUploadIds.current.add(f.id));
       const next = field.multiple ? [...files, ...uploaded] : uploaded.slice(-1);
       syncFiles(next);
-      if (uploaded.length > 0) { setOcrFileId(uploaded[0].id); setOcrPreview(null); }
+      // AI reads the first image/PDF of this upload; other types are attached only.
+      setOcrFileId(uploaded.find((f) => isAiReadable(f.mime))?.id ?? null);
+      setOcrPreview(null);
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
       setUploadErr(msg ?? (lang === 'en' ? 'Upload failed' : 'アップロードに失敗しました'));
@@ -2208,7 +2223,6 @@ function RepeatAiFileInput({
         ref={fileInputRef}
         type="file"
         multiple={field.multiple}
-        accept="image/jpeg,image/png,image/webp,image/gif"
         className="hidden"
         onChange={handleFileChange}
         disabled={uploading}
@@ -2220,7 +2234,7 @@ function RepeatAiFileInput({
           {files.map((f) => (
             <li key={f.id} className="flex items-center gap-2 bg-white/70 border border-white/80 rounded-lg px-3 py-2">
               <FileThumb url={f.url} name={f.original_name} />
-              <a href={f.url} target="_blank" rel="noopener noreferrer" className="flex-1 min-w-0 truncate text-xs font-semibold text-violet-700 hover:text-violet-900">
+              <a href={f.url} target="_blank" rel="noopener noreferrer" title={f.original_name} className="flex-1 min-w-0 break-all line-clamp-2 text-xs font-semibold text-violet-700 hover:text-violet-900">
                 {f.original_name}
               </a>
               <button type="button" onClick={() => removeFile(f.id)} className="text-warmgray-400 hover:text-red-500 text-sm leading-none">×</button>
@@ -2274,7 +2288,7 @@ function RepeatAiFileInput({
           {ocrPreview.map((item) => (
             <div key={item.key} className={`flex items-center gap-1.5 rounded-lg px-2 py-1 ${item.enabled ? 'bg-white/80 border border-violet-100' : 'opacity-40'}`}>
               <input type="checkbox" checked={item.enabled} onChange={(e) => setOcrPreview((p) => p?.map((x) => x.key === item.key ? { ...x, enabled: e.target.checked } : x) ?? null)} className="w-3 h-3 accent-violet-500 shrink-0" />
-              <span className="text-[10px] text-warmgray-500 shrink-0 w-16 truncate">{item.label}</span>
+              <span className="text-[10px] text-warmgray-500 shrink-0 max-w-[40%] break-words leading-tight">{item.label}</span>
               <input
                 type={item.type === 'date' ? 'date' : 'text'}
                 value={item.value}

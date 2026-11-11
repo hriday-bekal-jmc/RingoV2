@@ -148,7 +148,7 @@ export default function CalendarPicker({
     <div ref={containerRef} className={`relative ${open ? 'dropdown-open' : ''}`}>
       {/* Trigger — typeable input + calendar dropdown (editable combobox) */}
       <div
-        className={`input flex items-center gap-2 transition-all duration-150 ${
+        className={`input flex items-center gap-1.5 transition-all duration-150 ${
           open ? 'ring-2 ring-ringo-400/40 border-ringo-300 bg-white shadow-[0_0_0_3px_rgba(154,46,34,0.12)]' : 'hover:border-warmgray-300 hover:bg-white/90'
         } ${disabled ? 'opacity-40 cursor-not-allowed' : ''}`}
       >
@@ -174,23 +174,12 @@ export default function CalendarPicker({
             else if (v.trim() === '') onChange('');
           }}
           onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLInputElement).blur(); setOpen(false); } }}
-          className="flex-1 min-w-0 bg-transparent outline-none text-sm text-warmgray-800 placeholder:text-warmgray-400 disabled:cursor-not-allowed"
+          className="flex-1 min-w-0 bg-transparent outline-none text-sm tabular-nums text-warmgray-800 placeholder:text-warmgray-400 disabled:cursor-not-allowed"
         />
 
-        {/* Clear */}
-        {value && !disabled && (
-          <button
-            type="button"
-            tabIndex={-1}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => { onChange(''); setText(''); }}
-            className="p-0.5 rounded-full text-warmgray-400 hover:text-warmgray-700 hover:bg-surface-200/60 transition-colors"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-            </svg>
-          </button>
-        )}
+        {/* No ✕ in the box: in a 3-column row it pushed the value out of sight
+            (「2026/08/0」). StandardInput's label-row 「クリア」 clears it, and the box is a
+            typeable field, so deleting the text clears it everywhere else (明細 cells). */}
 
         {/* Chevron — toggles the calendar */}
         <button type="button" tabIndex={-1} disabled={disabled}

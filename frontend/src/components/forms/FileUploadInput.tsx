@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import apiClient from '../../services/apiClient';
 import { useLang } from '../../context/LanguageContext';
 import FileThumb from '../common/FileThumb';
+import { ATTACH_HINT } from '../../utils/fileTypes';
 
 // Controlled, framework-agnostic file upload — value is a comma-joined list of
 // uploaded file URLs (the same wire format the schema-driven StandardInput file
@@ -85,7 +86,7 @@ export default function FileUploadInput({
             <svg className="w-5 h-5 text-warmgray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}><path strokeLinecap="round" strokeLinejoin="round" d="M12 16.5V9.75m0 0 3 3m-3-3-3 3M6.75 19.5a4.5 4.5 0 01-1.41-8.775 5.25 5.25 0 0110.233-2.33 3 3 0 013.758 3.848A3.752 3.752 0 0118 19.5H6.75z" /></svg>
             <div className="text-center">
               <span className="text-sm font-medium text-warmgray-600">{lang === 'ja' ? 'クリックしてファイルを追加' : 'Click to add a file'}</span>
-              <p className="text-[11px] text-warmgray-400 mt-0.5">PDF・画像・Excel / 最大 20MB</p>
+              <p className="text-[11px] text-warmgray-400 mt-0.5">{lang === 'en' ? ATTACH_HINT.en : ATTACH_HINT.ja}</p>
             </div>
           </>
         )}
@@ -98,7 +99,7 @@ export default function FileUploadInput({
           {files.map((f) => (
             <li key={f.url} className="flex items-center gap-2 bg-white/60 border border-white/80 rounded-lg px-3 py-2">
               <FileThumb url={f.url} name={f.name} />
-              <a href={f.url} target="_blank" rel="noopener noreferrer" className="flex-1 text-xs text-ringo-600 hover:text-ringo-700 truncate font-medium">{f.name}</a>
+              <a href={f.url} target="_blank" rel="noopener noreferrer" title={f.name} className="flex-1 min-w-0 text-xs text-ringo-600 hover:text-ringo-700 break-all line-clamp-2 font-medium">{f.name}</a>
               <button type="button" onClick={() => remove(f.url)} title={lang === 'ja' ? '削除' : 'Remove'} className="text-warmgray-400 hover:text-red-500 transition-colors" disabled={disabled}>
                 <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
               </button>

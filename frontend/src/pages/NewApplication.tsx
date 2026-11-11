@@ -12,8 +12,7 @@ import RouteTimeline from '../components/common/RouteTimeline';
 import Toast, { useToast } from '../components/common/Toast';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 import { sanitizeCopiedFormData, sanitizeCopiedTransportData } from '../utils/copyApplication';
-import type { DuplicateHit } from '../components/common/DuplicateList';
-import DuplicateWarningDialog from '../components/common/DuplicateWarningDialog';
+import { useSubmitPreview } from '../components/applications/SubmitPreview';
 
 interface RouteStep {
   step_order: number;
@@ -62,10 +61,6 @@ export default function NewApplication() {
   const { toast, show: showToast, dismiss } = useToast();
   const [selectedPatternId, setSelectedPatternId] = useState<string>('');
   const [routeExpanded, setRouteExpanded] = useState(true);
-  /* 重複チェック — the pending submission, held while the applicant reads the warning.
-     Null means "nothing to ask about"; the dialog is open exactly when this is set. */
-  const [dupWarn, setDupWarn] = useState<{ payload: any; hits: DuplicateHit[] } | null>(null);
-  const [dupNote, setDupNote] = useState('');
 
   const { data: template, isLoading: templateLoading, isError: templateError } = useQuery({
     queryKey: ['template', templateCode],
@@ -165,25 +160,19 @@ export default function NewApplication() {
     }
   };
 
+  /* プレビュー画面 → 提出. The preview runs the server calculation + validation and the
+     重複チェック (components/applications/SubmitPreview); 提出する posts with the note. */
+  const preview = useSubmitPreview((msg) => showToast(`${t('toast_submit_error')}: ${msg}`, 'error'));
   const handleFormSubmit = async (payload: any) => {
-    /* Ask first whether this clashes with something they already filed. A failure here
-       must never stop someone filing — an unanswered check falls through to the normal
-       submit, because a missed warning is recoverable and a form that cannot be
-       submitted is not. */
-    try {
-      const { data } = await apiClient.post('/applications/duplicate-check', {
-        template_id: payload.template_id,
-        form_data:   payload.form_data,
-      });
-      const hits = (data?.duplicates ?? []) as DuplicateHit[];
-      if (hits.length > 0) {
-        setDupNote('');
-        setDupWarn({ payload, hits });
-        return;
-      }
-    } catch { /* ignore — fall through and submit */ }
-
-    await postApplication(payload);
+    await preview.open(
+      { phase: 'ringi', template_id: payload.template_id, form_data: payload.form_data },
+      {
+        title: lang === 'en' ? (template?.title ?? template?.title_ja ?? '') : (template?.title_ja ?? ''),
+        fallback: { schema: template?.schema_definition, component_type: template?.component_type },
+        routeSteps: selectedRoute?.steps,
+      },
+      (note) => postApplication(payload, note),
+    );
   };
 
   const handleDraft = async (payload: any) => {
@@ -201,14 +190,7 @@ export default function NewApplication() {
     <Layout title={t('title_new_app')}>
       {toast && <Toast message={toast.message} type={toast.type} onDismiss={dismiss} />}
 
-      {/* 重複チェック — a warning, never a block (shared with the 下書き submit paths). */}
-      <DuplicateWarningDialog
-        hits={dupWarn?.hits ?? null}
-        note={dupNote}
-        onNoteChange={setDupNote}
-        onConfirm={() => { const d = dupWarn; setDupWarn(null); if (d) void postApplication(d.payload, dupNote); }}
-        onCancel={() => setDupWarn(null)}
-      />
+      {preview.dialog}
       {/* 入力フォームを画面の最上部に、承認ルートは右側（PC）・最下部（スマホ）へ.
           PC: the page fills <main> (lg:h-full — Layout gives main a definite height) and the
           two columns scroll INDEPENDENTLY, so the route never scrolls off-screen while the

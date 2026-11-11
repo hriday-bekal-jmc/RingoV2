@@ -88,6 +88,8 @@ export async function findDuplicateClaims(
        LEFT JOIN form_template_versions v ON v.id = a.template_version_id
       WHERE a.applicant_id = $1
         AND a.status NOT IN ('DRAFT', 'CANCELLED', 'REJECTED')
+        /* 未精算のまま完了 (144): approved but it never happened — claims no dates. */
+        AND a.settlement_waived_at IS NULL
         AND ($2::uuid IS NULL OR a.id <> $2)
         /* Cheap pre-filter on the form AS CONFIGURED NOW: a form with no assigned 利用日
            never matches — including every application filed while it still had one. */

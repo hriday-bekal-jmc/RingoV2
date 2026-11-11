@@ -1,13 +1,15 @@
-// Gemini Vision OCR service.
-// Sends a receipt / bill image to Gemini and extracts date + total amount.
+// Gemini document reader (AI読み取り).
+// Sends a receipt / bill — image (incl. iPhone HEIC) or PDF — to Gemini and extracts
+// date + total amount, plus optional custom fields.
 //
 // Required env:
 //   GEMINI_API_KEY — Google AI Studio or Vertex API key
-//   GEMINI_MODEL   — defaults to 'gemini-2.0-flash'
+//   GEMINI_MODEL   — defaults to 'gemini-2.0-flash'; set a current Flash model in prod
 //
 // The extracted fields map to standard form field names via the ai_file_reader
 // field config (target_date_field, target_amount_field). The caller is responsible
-// for routing the result to the right form fields.
+// for routing the result to the right form fields, and for only passing types
+// fileSafety.isAiReadable accepts.
 
 import { GoogleGenerativeAI, Part } from '@google/generative-ai';
 import { env } from '../config/env';
@@ -33,9 +35,48 @@ function getClient(): GoogleGenerativeAI {
   return _client;
 }
 
+const TIMEOUT_MS = 30_000;
+const PDF_NOTE = `If the document has several pages (e.g. a PDF), use the transaction date and the final grand total of the receipt/invoice, not subtotals or individual lines.`;
+
+/**
+ * One Gemini call returning parsed JSON. JSON mode (responseMimeType) instead of
+ * stripping markdown fences; 30 s timeout; one retry on 429/503 (Gemini sheds load with
+ * those, and a retry a second later usually succeeds). Anything else throws.
+ */
+async function generateJson(prompt: string, buffer: Buffer, mimeType: string): Promise<{ parsed: Record<string, unknown> | null; raw: string }> {
+  const model = getClient().getGenerativeModel(
+    { model: env.GEMINI_MODEL, generationConfig: { responseMimeType: 'application/json', temperature: 0 } },
+    { timeout: TIMEOUT_MS },
+  );
+  const part: Part = { inlineData: { data: buffer.toString('base64'), mimeType } };
+
+  let raw = '';
+  for (let attempt = 0; ; attempt++) {
+    try {
+      raw = (await model.generateContent([prompt, part])).response.text().trim();
+      break;
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (attempt === 0 && (status === 429 || status === 503)) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      throw err;
+    }
+  }
+  try {
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim(); // older models ignore JSON mode
+    const v = JSON.parse(cleaned) as unknown;
+    return { parsed: v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null, raw };
+  } catch {
+    console.warn('[gemini] JSON parse failed. Raw response:', raw.slice(0, 500));
+    return { parsed: null, raw };
+  }
+}
+
 const SYSTEM_PROMPT = `
 You are a receipt/bill OCR assistant.
-Extract two pieces of information from the image:
+Extract two pieces of information from the document:
 1. The date on the receipt (the transaction/issue date, not a due date)
 2. The total amount paid (the final grand total including tax)
 
@@ -49,26 +90,24 @@ Rules:
 - "date" must be ISO 8601 format (YYYY-MM-DD). Use null if no date found.
 - "amount" must be a plain integer (yen, no symbols, no decimals). Use null if not found.
 - If the receipt shows amounts in other currencies, convert to the displayed number as-is (do not convert currencies).
-- Do not include any explanation, markdown, or extra text — only the JSON object.
+- ${PDF_NOTE}
 `.trim();
 
 // Semantic extraction for custom (non-date, non-amount) fields.
-// Uses Gemini vision to find text matching each field's hint description.
+// Best-effort: a failure yields nulls so the date/amount half still reaches the user.
 export async function extractCustomFields(
-  imageBuffer: Buffer,
+  buffer: Buffer,
   mimeType: string,
   fields: CustomFieldSpec[],
 ): Promise<Record<string, string | null>> {
+  const nulls = () => Object.fromEntries(fields.map((f) => [f.name, null]));
   if (fields.length === 0) return {};
-  if (!env.GEMINI_API_KEY) return Object.fromEntries(fields.map((f) => [f.name, null]));
-
-  const supportedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-  const effectiveMime = supportedImageTypes.includes(mimeType) ? mimeType : 'image/jpeg';
+  if (!env.GEMINI_API_KEY) return nulls();
 
   const fieldList = fields.map((f) => `- "${f.name}": ${f.hint}`).join('\n');
   const returnShape = `{\n${fields.map((f) => `  "${f.name}": "extracted text or null"`).join(',\n')}\n}`;
 
-  const prompt = `You are reading a document image (receipt, invoice, or business document).
+  const prompt = `You are reading a document (receipt, invoice, or business document — an image or a PDF).
 Extract the following pieces of information. For each field, find text in the document that best matches the description.
 
 Fields to extract:
@@ -80,72 +119,40 @@ ${returnShape}
 Rules:
 - Return null (not a string "null") for any field you cannot confidently find.
 - Extract text exactly as it appears in the document.
-- Do not add explanation, markdown fences, or any text outside the JSON.`.trim();
-
-  const client = getClient();
-  const model   = client.getGenerativeModel({ model: env.GEMINI_MODEL });
-  const imagePart: Part = {
-    inlineData: { data: imageBuffer.toString('base64'), mimeType: effectiveMime },
-  };
+- ${PDF_NOTE}`.trim();
 
   try {
-    const result  = await model.generateContent([prompt, imagePart]);
-    const raw     = result.response.text().trim();
-    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-    const parsed  = JSON.parse(cleaned) as Record<string, unknown>;
+    const { parsed } = await generateJson(prompt, buffer, mimeType);
+    if (!parsed) return nulls();
     return Object.fromEntries(
       fields.map((f) => [f.name, typeof parsed[f.name] === 'string' ? (parsed[f.name] as string) : null]),
     );
-  } catch {
-    return Object.fromEntries(fields.map((f) => [f.name, null]));
+  } catch (err) {
+    console.warn('[gemini] custom extraction failed:', (err as Error).message);
+    return nulls();
   }
 }
 
 export async function extractReceiptData(
-  imageBuffer: Buffer,
+  buffer: Buffer,
   mimeType: string,
 ): Promise<OcrResult> {
   if (!env.GEMINI_API_KEY) {
     throw new Error('Gemini not configured — set GEMINI_API_KEY');
   }
 
-  // Only image types supported (not PDF for now — Gemini Flash handles common formats)
-  const supportedImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-  const effectiveMime = supportedImageTypes.includes(mimeType) ? mimeType : 'image/jpeg';
+  const { parsed, raw } = await generateJson(SYSTEM_PROMPT, buffer, mimeType);
+  if (!parsed) return { date: null, amount: null, raw };
 
-  const client = getClient();
-  const model  = client.getGenerativeModel({ model: env.GEMINI_MODEL });
+  const date = typeof parsed.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date)
+    ? parsed.date
+    : null;
 
-  const imagePart: Part = {
-    inlineData: {
-      data:     imageBuffer.toString('base64'),
-      mimeType: effectiveMime,
-    },
-  };
-
-  const result = await model.generateContent([SYSTEM_PROMPT, imagePart]);
-  const raw    = result.response.text().trim();
-
-  // Strip markdown code fences if model wraps the JSON
-  const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
-
-  try {
-    const parsed = JSON.parse(cleaned) as { date?: unknown; amount?: unknown };
-
-    const date = typeof parsed.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date)
-      ? parsed.date
+  const amount = typeof parsed.amount === 'number' && Number.isFinite(parsed.amount)
+    ? Math.round(parsed.amount)
+    : typeof parsed.amount === 'string' && /^\d+$/.test(parsed.amount)
+      ? parseInt(parsed.amount, 10)
       : null;
 
-    const amount = typeof parsed.amount === 'number' && Number.isFinite(parsed.amount)
-      ? Math.round(parsed.amount)
-      : typeof parsed.amount === 'string' && /^\d+$/.test(parsed.amount)
-        ? parseInt(parsed.amount, 10)
-        : null;
-
-    return { date, amount, raw };
-  } catch {
-    // JSON parse failed — return nulls, surface raw for debugging
-    console.warn('[gemini] OCR JSON parse failed. Raw response:', raw);
-    return { date: null, amount: null, raw };
-  }
+  return { date, amount, raw };
 }

@@ -59,7 +59,7 @@ interface FormField {
   date_diff_to?:   string;
   conditional_on?: {
     field:  string;
-    equals: string | number | boolean;
+    equals: string | number | boolean | Array<string | number | boolean>;
   };
   /** Layout width override. undefined = auto (type-based default). */
   col_span?: string;

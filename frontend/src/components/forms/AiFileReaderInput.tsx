@@ -25,11 +25,13 @@ import { useLang } from '../../context/LanguageContext';
 import apiClient from '../../services/apiClient';
 import FileThumb from '../common/FileThumb';
 import type { UseFormSetValue } from 'react-hook-form';
+import { isAiReadable, AI_ATTACH_HINT } from '../../utils/fileTypes';
 
 interface UploadedFile {
   id:            string;
   url:           string;
   original_name: string;
+  mime?:         string;  // server's byte-sniffed type (absent for files loaded from a saved value)
 }
 
 export interface ExtractField {
@@ -82,6 +84,7 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
   const [ocring, setOcring]         = useState(false);
   const [ocrErr, setOcrErr]         = useState<string | null>(null);
   const [preview, setPreview]       = useState<PreviewItem[] | null>(null);
+  const [notReadable, setNotReadable] = useState(false);
   const newUploadIds                = useRef<Set<string>>(new Set());
 
   const syncValue = (files: UploadedFile[]) => {
@@ -108,7 +111,9 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
       const updated = [...uploadedFiles, ...newFiles];
       setUploadedFiles(updated);
       syncValue(updated);
-      if (newFiles.length > 0) setOcrFileId(newFiles[0].id);
+      // AI reads the first image/PDF of this upload; other types are attached only.
+      setOcrFileId(newFiles.find((f) => isAiReadable(f.mime))?.id ?? null);
+      setNotReadable(newFiles.length > 0 && !newFiles.some((f) => isAiReadable(f.mime)));
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
       setUploadErr(msg ?? (lang === 'en' ? 'Upload failed' : 'アップロードに失敗しました'));
@@ -127,6 +132,7 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
     setUploadedFiles(updated);
     syncValue(updated);
     if (ocrFileId === id) { setOcrFileId(null); setPreview(null); }
+    setNotReadable(false);
   };
 
   const runOcr = async () => {
@@ -223,10 +229,10 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
         <p className="text-xs font-semibold text-violet-700">
           {uploading
             ? (lang === 'en' ? 'Uploading…' : 'アップロード中…')
-            : (lang === 'en' ? 'Click to upload receipt / bill' : '領収書・請求書をアップロード')}
+            : (lang === 'en' ? 'Click to upload receipt / bill (image or PDF)' : '領収書・請求書をアップロード（画像・PDF）')}
         </p>
         <p className="text-[10px] text-violet-500">
-          {lang === 'en' ? 'JPEG, PNG, WebP — max 20 MB' : 'JPEG・PNG・WebP — 最大20MB'}
+          {lang === 'en' ? AI_ATTACH_HINT.en : AI_ATTACH_HINT.ja}
         </p>
       </div>
 
@@ -237,13 +243,18 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
         ref={fileInputRef}
         type="file"
         multiple={field.multiple}
-        accept="image/jpeg,image/png,image/webp,image/gif"
         className="hidden"
         onChange={handleFileChange}
         disabled={disabled || uploading}
       />
 
       {uploadErr && <p className="text-xs text-red-500">⚠ {uploadErr}</p>}
+      {notReadable && hasTargets && (
+        <p className="text-[11px] text-warmgray-500">
+          {lang === 'en' ? 'Attached. AI reading works for images and PDF only — enter the values by hand.'
+                         : '添付しました。AI読み取りは画像・PDFのみ対応のため、値は手入力してください。'}
+        </p>
+      )}
 
       {/* File list */}
       {uploadedFiles.length > 0 && (
@@ -252,7 +263,7 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
             <li key={f.id} className="flex items-center gap-2 bg-white/70 border border-white/80 rounded-lg px-3 py-2">
               <FileThumb url={f.url} name={f.original_name} />
               <a href={f.url} target="_blank" rel="noopener noreferrer"
-                className="flex-1 min-w-0 truncate text-xs font-semibold text-violet-700 hover:text-violet-900">
+                title={f.original_name} className="flex-1 min-w-0 break-all line-clamp-2 text-xs font-semibold text-violet-700 hover:text-violet-900">
                 {f.original_name}
               </a>
               <button type="button" onClick={() => removeFile(f.id)} disabled={disabled}
@@ -318,7 +329,7 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
 
           {!anyFound && (
             <p className="text-xs text-warmgray-500 italic">
-              {lang === 'en' ? 'No data could be extracted from this image.' : 'この画像からデータを取得できませんでした。'}
+              {lang === 'en' ? 'No data could be extracted from this file.' : 'このファイルからデータを取得できませんでした。'}
             </p>
           )}
 
@@ -327,14 +338,14 @@ export default function AiFileReaderInput({ field, setValue, currentValue, error
               <div key={item.key} className={`flex items-center gap-2 rounded-lg px-2.5 py-1.5 transition-colors ${
                 item.enabled ? 'bg-white/80 border border-violet-100' : 'bg-white/30 border border-warmgray-100 opacity-50'
               }`}>
-                <label className="flex items-center gap-1.5 cursor-pointer shrink-0">
+                <label className="flex items-center gap-1.5 cursor-pointer shrink-0 max-w-[40%]">
                   <input
                     type="checkbox"
                     checked={item.enabled}
                     onChange={(e) => updatePreviewItem(item.key, { enabled: e.target.checked })}
                     className="w-3.5 h-3.5 accent-violet-500"
                   />
-                  <span className="text-[10px] font-semibold text-warmgray-500 max-w-[80px] truncate" title={item.label}>
+                  <span className="text-[10px] font-semibold text-warmgray-500 min-w-0 break-words leading-tight" title={item.label}>
                     {item.label}
                   </span>
                 </label>

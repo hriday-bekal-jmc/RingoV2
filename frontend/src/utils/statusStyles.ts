@@ -114,6 +114,9 @@ export function isVoided(status: string): boolean {
  * i18n key naming the status. Call as `t(statusLabelKey(s))` so every page shows the
  * same words — two pages used to carry their own hardcoded ja/en objects.
  */
-export function statusLabelKey(status: string): string {
+export function statusLabelKey(status: string, settlementWaived?: unknown): string {
+  /* 未精算のまま完了 (migration 144) is COMPLETED with a marker, not its own status —
+     but it must never read as an ordinary 完了, which implies money was settled. */
+  if (status === 'COMPLETED' && settlementWaived) return 'status_completed_unsettled';
   return isKnown(status) ? LABEL_KEY[status] : 'status_draft';
 }

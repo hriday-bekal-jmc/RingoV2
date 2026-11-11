@@ -10,6 +10,7 @@ const status = {
     status_pending_settle:  '精算承認待ち',
     status_settle_approved: '精算承認済',
     status_completed:       '完了',
+    status_completed_unsettled: '完了（精算なし）',
     status_cancelled:       'キャンセル',
   },
   en: {
@@ -21,6 +22,7 @@ const status = {
     status_pending_settle:  'Settlement Pending',
     status_settle_approved: 'Settlement Approved',
     status_completed:       'Completed',
+    status_completed_unsettled: 'Completed (no settlement)',
     status_cancelled:       'Cancelled',
   },
 } as const;

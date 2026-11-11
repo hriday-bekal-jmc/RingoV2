@@ -95,7 +95,12 @@ export default function CustomSelect({
         {selected?.tone && (
           <span className={`w-2 h-2 rounded-full shrink-0 ${TONE_DOT[selected.tone]}`} />
         )}
-        <span className={`flex-1 text-sm truncate ${value ? 'text-warmgray-800 font-medium' : 'text-warmgray-400'}`}>
+        {/* Wraps instead of truncating: a long option (経路・部署名) cut to 「…」 hid exactly the
+            part that tells options apart. Full text on hover as well. */}
+        <span
+          title={selectedLabel ?? undefined}
+          className={`flex-1 min-w-0 text-sm leading-snug break-words line-clamp-2 ${value ? 'text-warmgray-800 font-medium' : 'text-warmgray-400'}`}
+        >
           {selectedLabel ?? effectivePlaceholder}
         </span>
 
@@ -155,7 +160,7 @@ export default function CustomSelect({
                     {opt.tone && (
                       <span className={`w-2 h-2 rounded-full shrink-0 ${TONE_DOT[opt.tone]}`} />
                     )}
-                    <span className="flex-1 whitespace-nowrap">{opt.label}</span>
+                    <span className="flex-1 min-w-0 break-words leading-snug">{opt.label}</span>
                   </button>
                 </div>
               );

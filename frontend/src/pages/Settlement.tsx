@@ -10,6 +10,7 @@ import { useLang } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import CustomSelect from '../components/forms/CustomSelect';
 import RouteTimeline from '../components/common/RouteTimeline';
+import { useSubmitPreview } from '../components/applications/SubmitPreview';
 import RepeatGroupDisplay from '../components/forms/RepeatGroupDisplay';
 import { FieldValueContent, type DisplayField } from '../components/forms/FieldValueDisplay';
 import { fieldColSpanClass, flattenFieldGroups } from '../components/forms/fieldLayout';
@@ -287,6 +288,9 @@ export default function Settlement() {
     },
   });
 
+  /* プレビュー画面 → 提出 (components/applications/SubmitPreview). */
+  const preview = useSubmitPreview((msg) => showToast(msg, 'error'));
+
   if (isLoading) {
     return (
       <Layout title={t('title_settlement')}>
@@ -334,6 +338,7 @@ export default function Settlement() {
   return (
     <Layout title={t('title_settlement')}>
       {settleToast && <Toast {...settleToast} onDismiss={dismissToast} />}
+      {preview.dialog}
       {/* Same layout as 新規申請: form left, 承認ルート right (PC), each column scrolling on
           its own so the route stays in view; phone = one column, route last. */}
       <div className="max-w-6xl mx-auto space-y-5 lg:space-y-0 lg:h-full lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[minmax(0,1fr)] lg:gap-6">
@@ -404,7 +409,17 @@ export default function Settlement() {
               onAmountChange={setRouteAmount}
               onSubmit={async (data) => {
                 const settlementData = (data?.form_data ?? data) as Record<string, unknown>;
-                await mutation.mutateAsync(settlementData);
+                await preview.open(
+                  { phase: 'settlement', application_id: app.id, form_data: settlementData },
+                  {
+                    title: app.template_name,
+                    submitLabel: lang === 'en' ? 'Submit settlement' : '精算を提出する',
+                    fallback: { schema: app.settlement_schema },
+                    routeSteps: selectedRoute?.steps,
+                  },
+                  /* onError on the mutation already shows the toast. */
+                  () => mutation.mutateAsync(settlementData).then(() => undefined, () => undefined),
+                );
               }}
               disabled={mutation.isPending || routePreview?.department_has_route === false}
             />

@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { MulterError } from 'multer';
 
 export class HttpError extends Error {
   status: number;
@@ -23,6 +24,14 @@ export const errorHandler = (
       error: err.message,
       ...(err.details ? { details: err.details } : {}),
     });
+    return;
+  }
+  // Upload limits — the user must see WHY, not "Internal server error".
+  if (err instanceof MulterError) {
+    const msg = err.code === 'LIMIT_FILE_SIZE' ? 'ファイルサイズは20MBまでです'
+      : err.code === 'LIMIT_UNEXPECTED_FILE' || err.code === 'LIMIT_FILE_COUNT' ? '一度に添付できるのは10ファイルまでです'
+      : 'アップロードに失敗しました';
+    res.status(err.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: msg });
     return;
   }
   console.error('[error]', err);

@@ -55,3 +55,13 @@ export const kotLimiter = rateLimit({
   legacyHeaders:   false,
   message: { error: '勤怠の取得が多すぎます。1分後に再度お試しください。' },
 });
+
+// AI読み取り（Gemini）— billed per call (two model calls per read). A user reads one
+// receipt at a time; 20/min allows re-reads without letting a loop run up a bill.
+export const ocrLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit:    20,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: 'AI読み取りが多すぎます。1分後に再度お試しください。' },
+});

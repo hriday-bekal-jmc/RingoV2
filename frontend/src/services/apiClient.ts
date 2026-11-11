@@ -1,3 +1,5 @@
+import { FIELD_ERRORS_EVENT, errorText, type ServerFieldError } from '../utils/fieldErrors';
+
 const BASE_URL = import.meta.env.VITE_API_BASE_URL || '/api';
 
 interface RequestOptions extends Omit<RequestInit, 'body'> {
@@ -41,6 +43,14 @@ async function fetchClient(endpoint: string, options: RequestOptions = {}) {
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
+      /* Field validation errors: pick the user's language here, once, and let the form
+         highlight the fields (utils/fieldErrors.ts). */
+      if (Array.isArray(errorData.errors) && errorData.errors.length > 0) {
+        let lang = 'ja';
+        try { lang = localStorage.getItem('ringo_lang') === 'en' ? 'en' : 'ja'; } catch { /* default ja */ }
+        errorData.error = (errorData.errors as ServerFieldError[]).map((e) => errorText(e, lang)).join(' / ');
+        window.dispatchEvent(new CustomEvent(FIELD_ERRORS_EVENT, { detail: errorData.errors }));
+      }
       const err = new Error(errorData.error || `HTTP Error: ${response.status}`) as any;
       err.status = response.status;
       err.data = errorData;

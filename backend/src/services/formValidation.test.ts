@@ -53,7 +53,11 @@ describe('validateFormData repeat_group', () => {
     });
 
     expect(errors).toEqual([
-      { field: 'transport_lines[2].vehicle', message: 'Vehicle is required' },
+      {
+        field: 'transport_lines[2].vehicle',
+        message: 'Transport lines 2行目のVehicleは必須です',
+        message_en: 'Vehicle (row 2 of Transport lines) is required',
+      },
     ]);
   });
 
@@ -68,7 +72,7 @@ describe('validateFormData repeat_group', () => {
     });
 
     expect(errors).toEqual([
-      { field: 'transport_lines', message: 'Transport lines allows up to 3 row(s)' },
+      { field: 'transport_lines', message: 'Transport linesは3行までです', message_en: 'Transport lines allows up to 3 row(s)' },
     ]);
   });
 
@@ -124,7 +128,7 @@ describe('休暇申請 conditional rules', () => {
     const errors = check({
       leave_type: 'doron', start_date: '2026-07-01', end_date: '2026-07-02',
     });
-    expect(errors).toEqual([{ field: 'doron_days_check', message: DORON_MSG }]);
+    expect(errors).toEqual([{ field: 'doron_days_check', message: DORON_MSG, message_en: DORON_MSG }]);
   });
 
   it('accepts ドロン休暇 of exactly 1 day', () => {
@@ -158,5 +162,73 @@ describe('休暇申請 conditional rules', () => {
     expect(check({
       leave_type: 'paid', start_date: '2026-07-01', end_date: '2026-07-01',
     })).toEqual([]);
+  });
+});
+
+/**
+ * 「日付は2026-09-15以降の日付を入力してください」 named neither the 明細 row nor the field
+ * that set the limit. Messages must say which field to fix, in both languages.
+ */
+describe('cross-field messages name both fields', () => {
+  const trip: FormSchema = {
+    fields: [
+      { name: 'departure_date', label: '出発日', label_en: 'Departure', type: 'date', required: true },
+      { name: 'return_date', label: '帰着日', label_en: 'Return', type: 'date', validation: { date_after_or_equal: 'departure_date' } },
+      {
+        name: 'transport', label: '交通費明細', label_en: 'Transport', type: 'repeat_group',
+        fields: [
+          { name: 'travel_date', label: '日付', label_en: 'Date', type: 'date',
+            validation: { date_after_or_equal: 'departure_date', date_before_or_equal: 'return_date' } },
+        ],
+      },
+    ],
+  };
+
+  it('top-level: names the referenced field', () => {
+    expect(validateFormData(trip, { departure_date: '2026-09-15', return_date: '2026-09-14' })).toEqual([{
+      field: 'return_date',
+      message: '帰着日は「出発日」（2026-09-15）以降の日付を入力してください',
+      message_en: 'Return must be on or after Departure (2026-09-15)',
+    }]);
+  });
+
+  it('明細 row: says group + row + field', () => {
+    const errors = validateFormData(trip, {
+      departure_date: '2026-09-15', return_date: '2026-09-17',
+      transport: [{ travel_date: '2026-09-16' }, { travel_date: '2026-09-14' }],
+    });
+    expect(errors).toEqual([{
+      field: 'transport[2].travel_date',
+      message: '交通費明細 2行目の日付は「出発日」（2026-09-15）以降の日付を入力してください',
+      message_en: 'Date (row 2 of Transport) must be on or after Departure (2026-09-15)',
+    }]);
+  });
+});
+
+/**
+ * 「入力されている／いない場合」 conditions (__filled__ / __empty__). The builder offers them and
+ * the client honours them; the server used to compare against the literal sentinel, treat the
+ * field as hidden, skip its required check and leave it out of sums.
+ */
+describe('__filled__ / __empty__ conditions', () => {
+  const s: FormSchema = {
+    fields: [
+      { name: 'vendor', label: '業者', type: 'text' },
+      { name: 'fee', label: '手数料', type: 'number', required: true, sum_target: 'total',
+        conditional_on: { field: 'vendor', equals: '__filled__' } },
+      { name: 'why_none', label: '理由', type: 'text', required: true,
+        conditional_on: { field: 'vendor', equals: '__empty__' } },
+      { name: 'total', label: '合計', type: 'number', computed: true },
+    ],
+  };
+
+  it('filled → the dependent field is required and counted in the sum', () => {
+    expect(validateFormData(s, { vendor: 'A社' }).map((e) => e.field)).toEqual(['fee']);
+    expect(applyComputedFormData(s, { vendor: 'A社', fee: 500 }).total).toBe(500);
+  });
+
+  it('empty → the other branch applies instead', () => {
+    expect(validateFormData(s, {}).map((e) => e.field)).toEqual(['why_none']);
+    expect(applyComputedFormData(s, { fee: 500 }).total ?? 0).toBe(0);
   });
 });

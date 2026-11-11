@@ -55,7 +55,7 @@ export const FIELD_CATALOG: CatalogEntry[] = [
   { type: 'route_entry',    icon: '🚃', label_ja: '交通経路', label_en: 'Transit route',
     desc_ja: '乗車駅→降車駅・運賃', desc_en: 'From / to / fare', category: 'smart' },
   { type: 'ai_file_reader', icon: '🤖', label_ja: 'AI読み取り', label_en: 'AI receipt',
-    desc_ja: '領収書を撮って自動入力', desc_en: 'Scan receipt, auto-fill', category: 'smart' },
+    desc_ja: '領収書（画像・PDF）から自動入力', desc_en: 'Read receipt (image/PDF), auto-fill', category: 'smart' },
   { type: 'user_picker',    icon: '👥', label_ja: '参加者選択', label_en: 'People picker',
     desc_ja: '社員を選択・人数自動', desc_en: 'Pick staff, auto-count', category: 'smart' },
   { type: 'evidence',       icon: '🧾', label_ja: '証拠添付',   label_en: 'Evidence',

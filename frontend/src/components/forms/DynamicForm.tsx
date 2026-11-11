@@ -9,6 +9,8 @@ import { evalFormula, formulaDeps } from '../../utils/formulaEval';
 import { payPeriodLabel } from '../../utils/payPeriod';
 import { fieldColSpanClass, flattenFieldGroups } from './fieldLayout';
 import { seedFrom } from './seedFrom';
+import { conditionMet } from './fieldVisibility';
+import { CellErrorContext, FIELD_ERRORS_EVENT, errorText, topField, type ServerFieldError } from '../../utils/fieldErrors';
 
 interface FormField {
   name: string;
@@ -69,6 +71,8 @@ interface SumSource {
   targetName: string;
   kind: 'field' | 'repeat_group';
   childName?: string;
+  /** The child's row condition — a hidden cell must not count (server: applyComputedFormData). */
+  childCond?: FormField['conditional_on'];
 }
 
 interface SumWatcherProps {
@@ -104,6 +108,7 @@ function SumWatcher({ control, setValue, sources }: SumWatcherProps): null {
         if (rows.length > 0) contributed.add(source.targetName);
         subtotal = rows.reduce((sum, row) => {
           if (!row || typeof row !== 'object' || Array.isArray(row) || !source.childName) return sum;
+          if (source.childCond && !conditionMet(source.childCond, row as Record<string, unknown>)) return sum;
           return sum + (Number((row as Record<string, unknown>)[source.childName]) || 0);
         }, 0);
       } else {
@@ -196,6 +201,7 @@ export default function DynamicForm({
 
   const {
     register, unregister, handleSubmit, getValues, setValue, watch, control, reset,
+    setError, clearErrors, getFieldState,
     formState: { errors, isSubmitting },
   } = useForm<Record<string, unknown>>({
     defaultValues: resolvedDefaults,
@@ -420,27 +426,9 @@ export default function DynamicForm({
     conditionalSources.forEach((name, i) => {
       sourceMap[name] = (watchedConds as unknown[])[i];
     });
-    return allLeaves.filter((f) => {
-      if (!f.conditional_on) return true;
-      const got = sourceMap[f.conditional_on.field];
-      const eq = String(f.conditional_on.equals ?? '');
-      // sentinel: __filled__ / __empty__
-      if (eq === '__filled__') {
-        if (got == null || got === '' || got === false) return false;
-        if (Array.isArray(got)) return (got as unknown[]).length > 0;
-        return true;
-      }
-      if (eq === '__empty__') {
-        if (got == null || got === '' || got === false) return true;
-        if (Array.isArray(got)) return (got as unknown[]).length === 0;
-        return false;
-      }
-      if (got == null) return false;
-      const raw = f.conditional_on.equals;
-      const eqArr = Array.isArray(raw) ? (raw as Array<string | number | boolean>).map(String) : [eq];
-      const gotArr = Array.isArray(got) ? (got as unknown[]).map(String) : [String(got)];
-      return gotArr.some((v) => eqArr.includes(v));
-    });
+    /* Same rule as every read view and the server (fieldVisibility.conditionMet) — a second
+       copy here is how the read views drifted out of step with the form. */
+    return allLeaves.filter((f) => !f.conditional_on || conditionMet(f.conditional_on, sourceMap));
   }, [allLeaves, watchedConds, conditionalSources]);
 
   // Names of currently-visible leaf fields — drives both conditional rendering
@@ -508,6 +496,7 @@ export default function DynamicForm({
               targetName: child.sum_target,
               kind: 'repeat_group',
               childName: child.name,
+              childCond: child.conditional_on,
             });
           }
         });
@@ -531,10 +520,70 @@ export default function DynamicForm({
     return sources;
   }, [activeFields]);
 
+  /* ── Server validation errors → red fields ─────────────────────────────────
+     apiClient broadcasts a 400's per-field list (utils/fieldErrors.ts). Each error
+     marks its top-level field (react-hook-form, same red ring as client errors) and,
+     for 明細, the exact cell. The banner lists every message, because some targets
+     are hidden computed fields with no box of their own. An edit clears that field's
+     mark; the next submit clears the rest. */
+  const [serverCells, setServerCells] = useState<Record<string, string>>({});
+  const leafNames = useMemo(() => new Set(allLeaves.map((f) => f.name)), [allLeaves]);
+
+  const scrollToFirstError = () => requestAnimationFrame(() => {
+    const el = document.querySelector<HTMLElement>('[data-field-error="true"]');
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.querySelector<HTMLElement>('input, textarea, select')?.focus({ preventScroll: true });
+  });
+
+  useEffect(() => {
+    const onErrors = (e: Event) => {
+      const list = ((e as CustomEvent).detail ?? []) as ServerFieldError[];
+      const mine = list.filter((x) => leafNames.has(topField(x.field)));
+      if (mine.length === 0) return;                    // another form's errors
+      const byTop = new Map<string, string[]>();
+      const cells: Record<string, string> = {};
+      for (const x of mine) {
+        const msg = errorText(x, lang);
+        const top = topField(x.field);
+        byTop.set(top, [...(byTop.get(top) ?? []), msg]);
+        if (x.field !== top) cells[x.field] = msg;
+      }
+      byTop.forEach((msgs, top) => setError(top, { type: 'server', message: msgs.join(' / ') }));
+      setServerCells(cells);
+      setValidationMsg([
+        lang === 'en' ? 'Please fix the highlighted fields:' : '次の項目を修正してください：',
+        ...mine.map((x) => `・${errorText(x, lang)}`),
+      ].join('\n'));
+      scrollToFirstError();
+    };
+    window.addEventListener(FIELD_ERRORS_EVENT, onErrors);
+    return () => window.removeEventListener(FIELD_ERRORS_EVENT, onErrors);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leafNames, lang, setError]);
+
+  useEffect(() => {
+    const sub = watch((_v, { name }) => {
+      if (!name) return;
+      const top = topField(name);
+      if (getFieldState(top).error?.type === 'server') clearErrors(top);
+    });
+    return () => sub.unsubscribe();
+  }, [watch, getFieldState, clearErrors]);
+
+  const cellErrorApi = useMemo(() => ({
+    get: (path: string) => serverCells[path],
+    clear: (path: string) => setServerCells((prev) => {
+      if (!(path in prev)) return prev;
+      const next = { ...prev }; delete next[path]; return next;
+    }),
+  }), [serverCells]);
+
   const handleFormSubmit = async (data: Record<string, unknown>) => {
     if (submittingRef.current) return;
     submittingRef.current = true;
     setValidationMsg(null);
+    setServerCells({});
     try {
       await onSubmit({
         template_id: template.id,
@@ -553,12 +602,7 @@ export default function DynamicForm({
     );
     // Wait for the error state to paint (data-field-error attrs appear), then
     // scroll to the first errored field in document order and focus its input.
-    requestAnimationFrame(() => {
-      const el = document.querySelector<HTMLElement>('[data-field-error="true"]');
-      if (!el) return;
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      el.querySelector<HTMLElement>('input, textarea, select')?.focus({ preventScroll: true });
-    });
+    scrollToFirstError();
   };
 
   const handleDraftClick = async () => {
@@ -619,6 +663,7 @@ export default function DynamicForm({
   );
 
   return (
+    <CellErrorContext.Provider value={cellErrorApi}>
     <form
       onSubmit={handleSubmit(handleFormSubmit, handleInvalid)}
       /* IMPLICIT SUBMISSION. A browser submits a form when Enter is pressed in any
@@ -655,7 +700,7 @@ export default function DynamicForm({
       {validationMsg && (
         <div className="flex items-start gap-2.5 px-4 py-3 rounded-xl bg-red-50/80 border border-red-200/70 text-red-700 text-sm animate-fade-up">
           <svg className="w-4 h-4 mt-0.5 shrink-0 text-red-500" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}><path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"/></svg>
-          <span>{validationMsg}</span>
+          <span className="whitespace-pre-line">{validationMsg}</span>
           <button type="button" onClick={() => setValidationMsg(null)} className="ml-auto text-red-400 hover:text-red-600 shrink-0">✕</button>
         </div>
       )}
@@ -744,5 +789,6 @@ export default function DynamicForm({
         </div>
       </div>
     </form>
+    </CellErrorContext.Provider>
   );
 }

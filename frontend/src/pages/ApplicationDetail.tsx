@@ -15,6 +15,9 @@ import TransportationDetail from '../components/forms/TransportationDetail';
 import type { TransportFormData } from '../components/forms/TransportationForm';
 import Toast, { useToast } from '../components/common/Toast';
 import CancelApplicationDialog, { canCancel } from '../components/applications/CancelApplicationDialog';
+import SettlementEndDialog, { type SettlementEndMode } from '../components/applications/SettlementEndDialogs';
+import ActionMenu, { type ActionMenuItem } from '../components/common/ActionMenu';
+import Icon from '../components/common/Icon';
 import { useLang } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import PatternBadge from '../components/common/PatternBadge';
@@ -28,7 +31,7 @@ import ViewModeToggle, { useDetailViewMode } from '../components/forms/ViewModeT
 import type { DetailViewMode } from '../components/forms/detailView';
 import CollapsibleComment from '../components/common/CollapsibleComment';
 import DuplicateList, { type DuplicateHit } from '../components/common/DuplicateList';
-import DuplicateWarningDialog from '../components/common/DuplicateWarningDialog';
+import { useSubmitPreview } from '../components/applications/SubmitPreview';
 import KotAttendance from '../components/common/KotAttendance';
 import { visibleRoundHeaders, roundOf, ordinalOf, rewindTargetOrder } from '../utils/timelineRounds';
 import { settlementDiff, diffCounts } from '../utils/settlementDiff';
@@ -76,6 +79,12 @@ interface ApplicationDetail {
   template_code?: string;
   template_name: string;
   applicant_id?: string;   // present since the cancel feature — drives the owner-only view
+  /** 未精算のまま完了 (migration 144) */
+  settlement_waived_at?: string | null;
+  settlement_waive_reason?: string | null;
+  settlement_waived_by_name?: string | null;
+  /** Server-decided lifecycle actions (backend services/settlementLifecycle.ts). */
+  actions?: { cancel: boolean; withdraw_settlement: boolean; close_unsettled: boolean };
   applicant_name: string;
   applicant_avatar?: string | null;
   applicant_department?: string | null;
@@ -401,17 +410,30 @@ function SettlementReturnEditor({ app, onSuccess }: { app: ApplicationDetail; on
       apiClient.post(`/applications/${app.id}/resubmit-settlement`, { settlement_data, route_id }),
   });
 
+  /* プレビュー画面 → 再提出 (components/applications/SubmitPreview). */
+  const settlePreview = useSubmitPreview((msg) => show(msg, 'error'));
   const handleSubmit = async (payload: any) => {
-    try {
-      const settlementData = (payload?.form_data ?? payload) as Record<string, unknown>;
-      // Pass route_id in mutation args (not closure) — prevents stale-closure bug when user changes route
-      await resubmitSettlement.mutateAsync({ settlement_data: settlementData, route_id: selectedRouteId || undefined });
-      queryClient.invalidateQueries({ queryKey: ['application', app.id] });
-      queryClient.invalidateQueries({ queryKey: ['myApplications'] });
-      onSuccess();
-    } catch (err: any) {
-      show(err?.data?.error ?? err?.message ?? t('error_load'), 'error');
-    }
+    const settlementData = (payload?.form_data ?? payload) as Record<string, unknown>;
+    await settlePreview.open(
+      { phase: 'settlement', application_id: app.id, form_data: settlementData },
+      {
+        title: app.template_name,
+        submitLabel: t('btn_correct_resend'),
+        routeSteps: (routePreview?.routes?.find((r: any) => r.id === selectedRouteId) ?? routePreview?.routes?.[0])?.steps,
+        fallback: { schema: app.pattern_id === 2 ? app.schema_definition : app.settlement_schema, component_type: app.component_type },
+      },
+      async () => {
+        try {
+          // Pass route_id in mutation args (not closure) — prevents stale-closure bug when user changes route
+          await resubmitSettlement.mutateAsync({ settlement_data: settlementData, route_id: selectedRouteId || undefined });
+          queryClient.invalidateQueries({ queryKey: ['application', app.id] });
+          queryClient.invalidateQueries({ queryKey: ['myApplications'] });
+          onSuccess();
+        } catch (err: any) {
+          show(err?.data?.error ?? err?.message ?? t('error_load'), 'error');
+        }
+      },
+    );
   };
 
   const isTransport       = app.component_type === 'transportation';
@@ -444,6 +466,7 @@ function SettlementReturnEditor({ app, onSuccess }: { app: ApplicationDetail; on
   return (
     <div className="space-y-5 animate-fade-up">
       {toast && <Toast {...toast} onDismiss={dismiss} />}
+      {settlePreview.dialog}
 
       {/* Route preview (settlement route) */}
       {routePreview?.routes?.length > 0 && (
@@ -522,15 +545,9 @@ function DraftEditor({
     }),
   });
 
-  /* 重複チェック for this 下書き — submitting from here used to skip the warning (only
-     新規申請 had it). Checked AFTER the draft is saved, so the server reads exactly what
-     is about to be submitted; a failed check never blocks filing. */
-  const [dupWarn, setDupWarn] = useState<DuplicateHit[] | null>(null);
-  const [dupNote, setDupNote] = useState('');
-
   const resubmitApp = useMutation({
-    mutationFn: async ({ form_data, route_id }: { form_data: Record<string, unknown>; route_id?: string }) =>
-      apiClient.post(`/applications/${app.id}/resubmit`, { form_data, route_id }),
+    mutationFn: async ({ form_data, route_id, duplicate_note }: { form_data: Record<string, unknown>; route_id?: string; duplicate_note?: string }) =>
+      apiClient.post(`/applications/${app.id}/resubmit`, { form_data, route_id, ...(duplicate_note ? { duplicate_note } : {}) }),
   });
 
   const invalidate = () => {
@@ -538,38 +555,38 @@ function DraftEditor({
     queryClient.invalidateQueries({ queryKey: ['myApplications'] });
   };
 
+  /* プレビュー画面 → 提出 / 再提出. A 下書き is saved first so the server previews (and
+     later submits) exactly what is on screen; the 重複 warning is inside the preview. */
+  const preview = useSubmitPreview((msg) => show(msg, 'error'));
   const handleFormSubmit = async (payload: any) => {
-    try {
-      if (mode === 'resubmit') {
-        // Pass route_id in args — avoids stale closure when user changes route selector
-        await resubmitApp.mutateAsync({ form_data: payload.form_data ?? payload, route_id: selectedRouteId || undefined });
-      } else {
-        await updateDraft.mutateAsync(payload);
+    const formData = (payload?.form_data ?? payload) as Record<string, unknown>;
+    if (mode !== 'resubmit') {
+      try { await updateDraft.mutateAsync(payload); invalidate(); }
+      catch (err: any) { show(err?.data?.error ?? err?.message ?? t('error_load'), 'error'); return; }
+    }
+    await preview.open(
+      { phase: 'ringi', application_id: app.id, form_data: formData },
+      {
+        title: app.template_name,
+        submitLabel: mode === 'resubmit' ? t('btn_resubmit') : undefined,
+        routeSteps: (routePreview?.routes?.find((r: any) => r.id === selectedRouteId) ?? routePreview?.routes?.[0])?.steps,
+        fallback: { schema: app.schema_definition, component_type: app.component_type },
+      },
+      async (note) => {
         try {
-          const { data } = await apiClient.post('/applications/duplicate-check', { application_id: app.id });
-          const hits = (data?.duplicates ?? []) as DuplicateHit[];
-          if (hits.length > 0) { invalidate(); setDupNote(''); setDupWarn(hits); return; }
-        } catch { /* fall through and submit */ }
-        await submitApp.mutateAsync(undefined);
-      }
-      invalidate();
-      onSuccess();
-    } catch (err: any) {
-      const msg = err?.data?.error ?? err?.message ?? t('error_load');
-      show(msg, 'error');
-    }
-  };
-
-  /* 「このまま提出する」 from the duplicate warning. */
-  const submitDespiteDuplicate = async () => {
-    setDupWarn(null);
-    try {
-      await submitApp.mutateAsync(dupNote);
-      invalidate();
-      onSuccess();
-    } catch (err: any) {
-      show(err?.data?.error ?? err?.message ?? t('error_load'), 'error');
-    }
+          if (mode === 'resubmit') {
+            // Pass route_id in args — avoids stale closure when user changes route selector
+            await resubmitApp.mutateAsync({ form_data: formData, route_id: selectedRouteId || undefined, duplicate_note: note });
+          } else {
+            await submitApp.mutateAsync(note);
+          }
+          invalidate();
+          onSuccess();
+        } catch (err: any) {
+          show(err?.data?.error ?? err?.message ?? t('error_load'), 'error');
+        }
+      },
+    );
   };
 
   const handleDraftSave = async (payload: any) => {
@@ -595,13 +612,7 @@ function DraftEditor({
   return (
     <div className="space-y-5 animate-fade-up">
       {toast && <Toast {...toast} onDismiss={dismiss} />}
-      <DuplicateWarningDialog
-        hits={dupWarn}
-        note={dupNote}
-        onNoteChange={setDupNote}
-        onConfirm={() => { void submitDespiteDuplicate(); }}
-        onCancel={() => setDupWarn(null)}
-      />
+      {preview.dialog}
 
       <RoutePreviewCard
         selectedRouteId={selectedRouteId}
@@ -759,6 +770,7 @@ export default function ApplicationDetail() {
   // Declared with the other hooks: the CANCELLED-redaction guard below returns early, and a
   // hook after it would run in a different order between renders.
   const [confirmCancel, setConfirmCancel] = useState(false);
+  const [settleEnd, setSettleEnd] = useState<SettlementEndMode | null>(null);
   /* 表示形式 — admin enables it per form, the reader flips it here, the choice sticks per form.
      Resolved once and passed to both viewers so 申請内容 and 精算内容 never disagree.
      Keyed on template_name, not template_code, because the approvals endpoint returns only the
@@ -1400,12 +1412,45 @@ export default function ApplicationDetail() {
     );
   }
 
+  /* 操作 menu items, in reading order: everyday → 精算 → destructive (red, last). */
+  const en = lang === 'en';
+  const headerActions: ActionMenuItem[] = [
+    ...(app.status !== 'COMPLETED' && app.template_code ? [{
+      icon: 'copy' as const, label: en ? 'Copy as new' : 'コピーして作成',
+      hint: en ? 'Start a new application with this content' : 'この内容で新しい申請を作成します',
+      onClick: () => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`),
+    }] : []),
+    /* No gating: this page is already behind assertCanReadApp and a print shows nothing the
+       reader cannot see. window.print() — the browser holds the session and Japanese fonts. */
+    {
+      icon: 'download' as const, label: en ? 'Save as PDF' : 'PDFで保存',
+      hint: en ? 'Print or save this application' : '印刷・PDFで保存します',
+      onClick: () => window.print(),
+    },
+    ...(app.actions?.withdraw_settlement ? [{
+      icon: 'arrow-back' as const, label: en ? 'Withdraw settlement' : '精算を取り消す', divider: true,
+      hint: en ? 'Back to unsettled — you can settle again' : '未精算に戻ります（再度精算できます）',
+      onClick: () => setSettleEnd('withdraw'),
+    }] : []),
+    ...(app.actions?.close_unsettled ? [{
+      icon: 'ban' as const, label: en ? 'Complete without settlement' : '精算せずに完了', danger: true, divider: true,
+      hint: en ? 'It can never be settled afterwards' : '今後この申請は精算できません',
+      onClick: () => setSettleEnd('close'),
+    }] : []),
+    ...(isOwner && canCancel(app) ? [{
+      icon: 'trash' as const, label: en ? 'Cancel application' : '申請を取り消す', danger: true,
+      divider: !app.actions?.close_unsettled,
+      hint: en ? 'Withdraw a request that is not yet approved' : '承認前の申請を取り下げます',
+      onClick: () => setConfirmCancel(true),
+    }] : []),
+  ];
+
   return (
     <Layout title={t('title_history')}>
       <ReceiptNumberContext.Provider value={receiptNos}>
       {/* PDFで保存 — paper gets its own document (components/print/ApplicationPrint);
           the whole screen UI below is hidden in print, so the two layouts never fight. */}
-      <ApplicationPrint app={app} statusLabel={t(statusLabelKey(app.status))} printedAt={printedAt} lang={lang} />
+      <ApplicationPrint app={app} statusLabel={t(statusLabelKey(app.status, app.settlement_waived_at) as never)} printedAt={printedAt} lang={lang} />
       <div className="print:hidden">
       {approvalToast && <Toast {...approvalToast} onDismiss={dismissApprovalToast} />}
       {/* Stays on this page after confirming: the record is still readable by its applicant,
@@ -1414,6 +1459,12 @@ export default function ApplicationDetail() {
         applicationId={app.id}
         isOpen={confirmCancel}
         onClose={() => setConfirmCancel(false)}
+        showToast={showToast}
+      />
+      <SettlementEndDialog
+        applicationId={app.id}
+        mode={settleEnd}
+        onClose={() => setSettleEnd(null)}
         showToast={showToast}
       />
       <button
@@ -1490,47 +1541,25 @@ export default function ApplicationDetail() {
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-x-3 gap-y-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className={badgeClass(app.status)}>
-                    {t(statusLabelKey(app.status))}
+                    {t(statusLabelKey(app.status, app.settlement_waived_at) as never)}
                   </span>
                   <PatternBadge patternId={app.pattern_id} size="sm" />
-                  {/* Copy as new — COMPLETED apps use the History row action instead */}
-                  {app.status !== 'COMPLETED' && app.template_code && (
-                    <button
-                      onClick={() => navigate(`/applications/new/${app.template_code}?copyFrom=${app.id}`)}
-                      className="no-print flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/60 border border-white/80 text-warmgray-600 hover:bg-white/90 hover:text-ringo-600 transition-colors text-xs font-semibold"
-                    >
-                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 17.25v3.375c0 .621-.504 1.125-1.125 1.125h-9.75a1.125 1.125 0 01-1.125-1.125V7.875c0-.621.504-1.125 1.125-1.125H6.75a9.06 9.06 0 011.5.124m7.5 10.376h3.375c.621 0 1.125-.504 1.125-1.125V11.25c0-4.46-3.243-8.161-7.5-8.876a9.06 9.06 0 00-1.5-.124H9.375c-.621 0-1.125.504-1.125 1.125v3.5m7.5 10.375H9.375a1.125 1.125 0 01-1.125-1.125v-9.25m12 6.625v-1.875a3.375 3.375 0 00-3.375-3.375h-1.5a1.125 1.125 0 01-1.125-1.125v-1.5a3.375 3.375 0 00-3.375-3.375H9.75" />
-                      </svg>
-                      {lang === 'en' ? 'Copy as new' : 'コピーして作成'}
-                    </button>
-                  )}
-                  {/* PDFでダウンロード. No gating: this page is already behind
-                      assertCanReadApp, and a print shows nothing the reader cannot
-                      already see — so applicant, approvers, 精算管理, 全社閲覧 and admin
-                      all get it, with no second authority rule to keep in sync.
-                      window.print() rather than a generated file: the browser already
-                      holds the session and the user's Japanese fonts, and the printed
-                      output is driven by the @media print block in index.css. */}
-                  <button
-                    onClick={() => window.print()}
-                    title={lang === 'en' ? 'Save this application as a PDF' : 'この申請をPDFとして保存'}
-                    className="no-print flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/60 border border-white/80 text-warmgray-600 hover:bg-white/90 hover:text-ringo-600 transition-colors text-xs font-semibold"
-                  >
-                    <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
-                    </svg>
-                    {lang === 'en' ? 'PDF' : 'PDFで保存'}
-                  </button>
-                  {/* Start settlement — only when ringi is approved and settlement not yet begun */}
+                  {/* ── Header actions: ONE primary button (the viewer's next step) + 操作 menu.
+                      Every other action — everyday and destructive alike — lives in the menu,
+                      each with an icon and a line saying what it does, destructive ones last
+                      and red (components/common/ActionMenu). A future action is one more
+                      `headerActions` entry, never another button in this row. Visibility comes
+                      from the server's app.actions (backend services/settlementLifecycle.ts). */}
                   {app.status === 'APPROVED' && app.settlement_schema && !hasSettlementData && (
                     <button
                       onClick={() => navigate(`/applications/${app.id}/settlement`)}
                       className="no-print flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 text-white hover:bg-teal-700 transition-colors text-xs font-semibold shadow-sm"
                     >
-                      💴 {t('detail_create_settle')}
+                      <Icon name="wallet" className="w-3.5 h-3.5" />
+                      {t('detail_create_settle')}
                     </button>
                   )}
+                  <ActionMenu label={lang === 'en' ? 'Actions' : '操作'} title={lang === 'en' ? 'More actions' : 'その他の操作'} items={headerActions} />
                 </div>
                 <div className="flex items-center gap-2.5 min-w-0">
                   <UserAvatar name={app.applicant_name} avatarUrl={app.applicant_avatar} size={9} />
@@ -1544,31 +1573,28 @@ export default function ApplicationDetail() {
                   >
                     {app.template_name}
                   </span>
-                  {/* 申請取り消し — the applicant's own withdraw, offered HERE as well as in the
-                      History row menu so it can be decided after reading the request rather than
-                      from a table row. Owner only (the server enforces it too), and only while the
-                      request is still in flight: a COMPLETED one is finished work, and for a
-                      settlement form it has already been paid.
-
-                      Icon only, and last: it is a rare, irreversible action, so it should not sit
-                      in the run of everyday buttons competing with コピーして作成 for attention.
-                      The label lives in the tooltip and in aria-label, so the meaning survives for
-                      a screen reader and on hover. The confirmation dialog carries the full
-                      explanation, which is where it actually needs to be read. */}
-                  {isOwner && canCancel(app.status) && (
-                    <button
-                      onClick={() => setConfirmCancel(true)}
-                      title={lang === 'en' ? 'Cancel this application' : 'この申請を取り消す'}
-                      aria-label={lang === 'en' ? 'Cancel this application' : 'この申請を取り消す'}
-                      className="no-print shrink-0 p-1.5 rounded-lg text-warmgray-400 hover:bg-red-50 hover:text-red-600 transition-colors"
-                    >
-                      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                      </svg>
-                    </button>
-                  )}
                 </div>
               </div>
+
+              {/* 未精算のまま完了 (migration 144) — say it plainly to everyone who opens it,
+                  approvers and 精算管理 included: no money moved, and it cannot be settled. */}
+              {app.settlement_waived_at && (
+                <div className="rounded-xl border border-warmgray-200 bg-warmgray-50/80 px-4 py-3 text-sm text-warmgray-700">
+                  <p className="font-bold">
+                    {lang === 'en' ? 'Completed without settlement' : '精算せずに完了しました'}
+                  </p>
+                  <p className="text-xs text-warmgray-500 mt-0.5">
+                    {new Date(app.settlement_waived_at).toLocaleDateString(dateLocale)}
+                    {app.settlement_waived_by_name ? ` · ${app.settlement_waived_by_name}` : ''}
+                    {lang === 'en' ? ' — this application can no longer be settled.' : ' — この申請は今後精算できません。'}
+                  </p>
+                  {app.settlement_waive_reason && (
+                    <p className="text-xs mt-1">
+                      {lang === 'en' ? 'Reason: ' : '理由：'}{app.settlement_waive_reason}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {/* 件名 (subject) — the hero of the header */}
               <div className="rounded-xl border border-amber-200/60 bg-amber-50/60 px-4 py-3">

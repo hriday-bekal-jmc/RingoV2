@@ -8,6 +8,8 @@ import { requireAuth } from '../middlewares/authMiddleware';
 import { uploadLimiter } from '../middlewares/rateLimit';
 import { isDriveEnabled, uploadToDrive, type DriveFolder } from '../services/driveService';
 import { decodeUploadFilename, safeDiskName } from '../services/filenames';
+import { isBlockedFilename, resolveMime } from '../services/fileSafety';
+import { HttpError } from '../middlewares/errorHandler';
 
 // Valid folder categories accepted from callers
 const VALID_FOLDERS: DriveFolder[] = ['receipts', 'invoices', 'transportation', 'contracts', 'other'];
@@ -29,25 +31,31 @@ const upload = multer({
     filename:    (_req, file, cb) => cb(null, safeDiskName(file.originalname)),
   }),
   limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB per file
+  // Every type except programs/scripts (services/fileSafety.ts). The stored Content-Type is
+  // decided from the bytes after the write, never from what the browser claims.
   fileFilter: (_req, file, cb) => {
-    const allowed = [
-      'image/jpeg', 'image/png', 'image/webp', 'image/gif',
-      'application/pdf',
-      'application/vnd.ms-excel',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'application/msword',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    ];
-    if (allowed.includes(file.mimetype)) {
-      cb(null, true);
+    if (isBlockedFilename(decodeUploadFilename(file.originalname))) {
+      cb(new HttpError(415, '実行ファイル・スクリプトは添付できません'));
     } else {
-      cb(new Error(`ファイル形式が対応していません: ${file.mimetype}`));
+      cb(null, true);
     }
   },
 });
 
 const UPLOADS_DIR = path.join(__dirname, '../../uploads');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+
+/** First bytes of the temp file — enough for every magic number fileSafety knows. */
+async function readHead(p: string): Promise<Buffer> {
+  const fh = await fsPromises.open(p, 'r');
+  try {
+    const buf = Buffer.alloc(32);
+    const { bytesRead } = await fh.read(buf, 0, 32, 0);
+    return buf.subarray(0, bytesRead);
+  } finally {
+    await fh.close();
+  }
+}
 
 /* safeName / filename decoding live in services/filenames.ts — shared with fileRoutes so the
    download header and the stored name can never disagree about the encoding. */
@@ -94,9 +102,10 @@ router.post('/', upload.array('files', 10), async (req: Request, res: Response):
         let drive_url:     string | null = null;
 
         try {
+          const mime = resolveMime(f.mimetype, await readHead(tempPath));
           if (useDrive) {
             const stream = fs.createReadStream(tempPath);
-            const result = await uploadToDrive(originalName, f.mimetype, stream, folderCategory);
+            const result = await uploadToDrive(originalName, mime, stream, folderCategory);
             drive_file_id = result.fileId;
             drive_url     = result.webViewLink;
             stored_path   = `drive:${result.fileId}`;
@@ -118,7 +127,7 @@ router.post('/', upload.array('files', 10), async (req: Request, res: Response):
             originalName,
             stored_path,
             f.size,
-            f.mimetype,
+            mime,
             drive_url,
             drive_file_id,
             folderCategory ?? null,
@@ -131,7 +140,7 @@ router.post('/', upload.array('files', 10), async (req: Request, res: Response):
             original_name: originalName,
             field_name:    field_name ?? null,
             size:          f.size,
-            mime:          f.mimetype,
+            mime,
           };
         } finally {
           // Always delete temp file — runs on success AND error.

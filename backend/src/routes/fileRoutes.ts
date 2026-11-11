@@ -14,6 +14,17 @@ import { deleteSingleFile, type FileRow } from '../services/fileCleanup';
 import { extractReceiptData, extractCustomFields, CustomFieldSpec } from '../services/geminiService';
 import { env } from '../config/env';
 import { contentDisposition } from '../services/filenames';
+import { servingHeaders, isInlineSafe, isAiReadable, AI_MAX_BYTES } from '../services/fileSafety';
+import { ocrLimiter } from '../middlewares/rateLimit';
+
+/** Images/PDF render in-page; everything else downloads (fileSafety.servingHeaders). */
+function setFileHeaders(res: Response, mime: string, name: string): void {
+  const h = servingHeaders(mime);
+  res.setHeader('Content-Type', h.type);
+  res.setHeader('Content-Disposition', contentDisposition(name, h.disposition));
+  if (h.sandbox) res.setHeader('Content-Security-Policy', 'sandbox');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+}
 
 const UPLOADS_DIR = path.join(__dirname, '../../uploads');
 
@@ -53,9 +64,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     // keeps the Drive fully private — app authz above is the only gate.
     if (f.drive_file_id && isDriveEnabled()) {
       const stream = await getDriveDownloadStream(f.drive_file_id);
-      res.setHeader('Content-Type', f.mime_type || 'application/octet-stream');
-      res.setHeader('Content-Disposition', contentDisposition(f.original_name));
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      setFileHeaders(res, f.mime_type, f.original_name);
       stream.pipe(res);
       return;
     }
@@ -74,9 +83,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    res.setHeader('Content-Type', f.mime_type || 'application/octet-stream');
-    res.setHeader('Content-Disposition', contentDisposition(f.original_name));
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    setFileHeaders(res, f.mime_type, f.original_name);
     fs.createReadStream(abs).pipe(res);
   } catch (err) {
     const e = err as { status?: number; message?: string };
@@ -125,8 +132,9 @@ router.get('/:id/thumbnail', async (req: Request, res: Response): Promise<void> 
       return;
     }
 
-    // Local fallback — only images can preview (no server-side resize lib).
-    if (f.mime_type?.startsWith('image/')) {
+    // Local fallback — only raster images can preview (no server-side resize lib).
+    // NOT any image/*: image/svg+xml can carry script.
+    if (isInlineSafe(f.mime_type) && f.mime_type !== 'application/pdf') {
       const abs = path.join(UPLOADS_DIR, f.stored_path);
       if (!fs.existsSync(abs)) { res.status(404).end(); return; }
       res.setHeader('Content-Type', f.mime_type);
@@ -195,9 +203,10 @@ router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
   }
 });
 
-// POST /api/files/:id/ocr — run Gemini OCR on a stored file, return { date, amount }
-// The file must be an image. Caller must have read access to the associated application.
-router.post('/:id/ocr', async (req: Request, res: Response): Promise<void> => {
+// POST /api/files/:id/ocr — run Gemini on a stored file, return { date, amount, custom }
+// Images (incl. HEIC) and PDF, up to AI_MAX_BYTES. Caller must have read access to the
+// associated application. Rate-limited: every call is billed by Google.
+router.post('/:id/ocr', ocrLimiter, async (req: Request, res: Response): Promise<void> => {
   if (!env.GEMINI_API_KEY) {
     res.status(503).json({ error: 'AI OCR not configured on this server' });
     return;
@@ -206,7 +215,7 @@ router.post('/:id/ocr', async (req: Request, res: Response): Promise<void> => {
   try {
     const r = await query(
       `SELECT id, application_id, uploader_id, original_name,
-              stored_path, mime_type, drive_file_id
+              stored_path, mime_type, drive_file_id, file_size
        FROM uploaded_files WHERE id = $1`,
       [req.params.id],
     );
@@ -215,7 +224,7 @@ router.post('/:id/ocr', async (req: Request, res: Response): Promise<void> => {
     const f = r.rows[0] as {
       id: string; application_id: string | null; uploader_id: string;
       original_name: string; stored_path: string; mime_type: string;
-      drive_file_id: string | null;
+      drive_file_id: string | null; file_size: number | string | null;
     };
 
     // Auth: same as GET
@@ -227,9 +236,12 @@ router.post('/:id/ocr', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    // Only images supported for OCR
-    if (!f.mime_type.startsWith('image/')) {
-      res.status(422).json({ error: 'OCRは画像ファイルのみ対応しています' });
+    if (!isAiReadable(f.mime_type)) {
+      res.status(422).json({ error: 'AI読み取りは画像・PDFのみ対応しています' });
+      return;
+    }
+    if (Number(f.file_size ?? 0) > AI_MAX_BYTES) {
+      res.status(413).json({ error: 'AI読み取りは15MBまでのファイルに対応しています' });
       return;
     }
 

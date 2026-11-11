@@ -98,6 +98,10 @@ function keysForApplicationChanged(d: ChangePayload): KeyList {
     ['admin', 'applications'],
     ['auditLogs'], ['auditActions'],    // 監査ログ + its action filter list
     ['search'],                         // global search rows carry a status
+    /* 取り消し / 精算取り消し / 未精算のまま完了 close open steps and can move a record in or
+       out of 精算管理 and 未精算 — those lists must drop it without a reload. */
+    ['pendingApprovals'], ['pendingApprovalsFull'],
+    ['accountingSettlements'], ['unsettledApps'],
   ];
   if (d.applicationId) {
     keys.push(['application', d.applicationId]);

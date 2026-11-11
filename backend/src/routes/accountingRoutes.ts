@@ -102,7 +102,7 @@ router.get('/settlements', async (req: Request, res: Response): Promise<void> =>
          WHERE (($1 = 'ALL'     AND a.status IN ('SETTLEMENT_APPROVED', 'COMPLETED'))
             OR ($1 = 'PENDING' AND a.status = 'SETTLEMENT_APPROVED')
             OR ($1 = 'DONE'    AND a.status = 'COMPLETED'))
-           AND a.archived_at IS NULL${countDateClause}`,
+           AND a.archived_at IS NULL AND a.settlement_waived_at IS NULL${countDateClause}`,
         countParams,
       );
       total = countResult.rows[0].total as number;
@@ -170,7 +170,9 @@ router.get('/settlements', async (req: Request, res: Response): Promise<void> =>
        WHERE (($1 = 'ALL'     AND a.status IN ('SETTLEMENT_APPROVED', 'COMPLETED'))
           OR ($1 = 'PENDING' AND a.status = 'SETTLEMENT_APPROVED')
           OR ($1 = 'DONE'    AND a.status = 'COMPLETED'))
-         AND a.archived_at IS NULL${dateClause}
+         AND a.archived_at IS NULL
+         /* 未精算のまま完了 (144): no money moved — not accounting's 完了. */
+         AND a.settlement_waived_at IS NULL${dateClause}
          AND (
            ${cursorCreatedP}::timestamptz IS NULL
            OR (s.created_at, s.id) < (${cursorCreatedP}::timestamptz, ${cursorIdP}::uuid)

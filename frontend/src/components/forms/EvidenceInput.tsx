@@ -23,14 +23,14 @@ import {
  * comma-joined like the plain file field.
  */
 
-/* Mirrors the server's mime whitelist (backend/src/routes/uploadRoutes.ts). Split in
-   two so 画像 opens straight into photos while ファイル offers documents.
+/* 画像 opens straight into photos; ファイル offers everything (the server accepts any type
+   except programs — backend/src/services/fileSafety.ts). `''` = no filter.
    NOTE: deliberately no `capture` attribute on the input. Omitting it is what makes a
    phone offer camera / photo library / files; `capture="environment"` would jump
    straight into the camera, which is wrong when the receipt is already a screenshot. */
 const ACCEPT: Record<'image' | 'file', string> = {
   image: 'image/jpeg,image/png,image/webp,image/gif',
-  file:  '.pdf,.xls,.xlsx,.doc,.docx',
+  file:  '',
 };
 
 export default function EvidenceInput({
@@ -146,7 +146,7 @@ export default function EvidenceInput({
                 </span>
               )}
               <a href={it.value} target="_blank" rel="noopener noreferrer"
-                 className="flex-1 text-xs text-ringo-600 hover:text-ringo-700 truncate font-medium"
+                 className="flex-1 min-w-0 text-xs text-ringo-600 hover:text-ringo-700 break-all line-clamp-2 font-medium"
                  title={it.value}>
                 {it.label}
               </a>

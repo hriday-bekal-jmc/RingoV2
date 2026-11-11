@@ -19,7 +19,11 @@ import { useLang } from '../../context/LanguageContext';
 export const CANCELLABLE = new Set([
   'PENDING_APPROVAL', 'RETURNED', 'APPROVED', 'PENDING_SETTLEMENT', 'SETTLEMENT_APPROVED',
 ]);
-export const canCancel = (status: string): boolean => CANCELLABLE.has(status);
+/** The server decides (`actions.cancel`, backend services/settlementLifecycle.ts): an
+    approved 稟議 is a record and is never cancelled. The status set is only a fallback
+    for a response without `actions`. */
+export const canCancel = (app: { status: string; actions?: { cancel: boolean } }): boolean =>
+  app.actions ? app.actions.cancel : CANCELLABLE.has(app.status);
 
 export default function CancelApplicationDialog({
   applicationId, isOpen, onClose, onDone, showToast,

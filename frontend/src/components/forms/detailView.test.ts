@@ -164,3 +164,15 @@ assert.ok(viewPrefKey('OFFICE_OVERTIME') !== viewPrefKey('EXPENSE_CLAIM'));
 }
 
 console.log('detailView: all checks passed');
+
+// 出張精算: 実費交通費明細 is shown when 実際の交通手段 (a multi-select checkbox) is ANY of the
+// listed modes. Two ticked modes hid the 明細 on every read view — only the 合計 was left.
+{
+  const cond = { field: 'transport_mode', equals: ['shinkansen', 'train', 'bus', 'car'] };
+  assert.equal(conditionMet(cond, { transport_mode: ['car', 'bus', 'train'] }), true, 'multi-select: any allowed value shows it');
+  assert.equal(conditionMet(cond, { transport_mode: ['shinkansen'] }), true, 'single ticked value');
+  assert.equal(conditionMet(cond, { transport_mode: ['walk'] }), false, 'no allowed value → hidden');
+  assert.equal(conditionMet(cond, { transport_mode: [] }), false, 'nothing ticked → hidden');
+  assert.equal(conditionMet({ field: 'kind', equals: 'yes' }, { kind: ['no', 'yes'] }), true, 'scalar rule vs multi answer');
+  console.log('conditionMet multi-select: ok');
+}

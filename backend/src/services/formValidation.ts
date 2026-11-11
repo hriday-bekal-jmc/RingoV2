@@ -19,6 +19,7 @@ import { transportTotals, type RateRow } from './dailyRates';
 export interface FormField {
   name: string;
   label?: string;
+  label_en?: string;
   type: string;
   required?: boolean;
   computed?: boolean;
@@ -101,10 +102,48 @@ export interface FormSchema {
   fields: FormField[];
 }
 
+/**
+ * One failed rule. `field` is the path the client highlights (`name`, or
+ * `group[2].child` with a 1-based row). `message` (Japanese) and `message_en` both
+ * say WHICH field — including the 明細 row — and, for cross-field rules, name the
+ * other field instead of only printing its value: 「日付は2026-09-15以降…」 did not
+ * say which of a form's many dates set that limit.
+ */
 export interface ValidationError {
   field: string;
   message: string;
+  message_en: string;
 }
+
+interface Label { ja: string; en: string }
+
+/** Where a field sits — its label, prefixed by group + row inside a 明細. */
+interface Ctx {
+  labels: Map<string, Label>;
+  scope?: Label;               // e.g. { ja: '交通費明細 2行目', en: 'row 2 of Transport' }
+}
+
+const ownLabel = (f: FormField): Label => ({
+  ja: f.label || f.name,
+  en: f.label_en || f.label || f.name,
+});
+
+function collectLabels(fields: FormField[], out = new Map<string, Label>()): Map<string, Label> {
+  for (const f of fields) {
+    if (!out.has(f.name)) out.set(f.name, ownLabel(f));
+    if (Array.isArray(f.fields)) collectLabels(f.fields, out);
+  }
+  return out;
+}
+
+function where(f: FormField, ctx: Ctx): Label {
+  const l = ownLabel(f);
+  return ctx.scope
+    ? { ja: `${ctx.scope.ja}の${l.ja}`, en: `${l.en} (${ctx.scope.en})` }
+    : l;
+}
+
+const refLabel = (name: string, ctx: Ctx): Label => ctx.labels.get(name) ?? { ja: name, en: name };
 
 const DEFAULT_REPEAT_MAX_ROWS = 50;
 
@@ -155,8 +194,14 @@ function conditionMatches(
 ): boolean {
   if (!field.conditional_on) return true;
   const got = localData[field.conditional_on.field] ?? rootData[field.conditional_on.field];
-  if (got == null) return false;
   const eq = field.conditional_on.equals;
+  /* 「入力されている／いない場合」 — the builder offers these and the client honours them
+     (frontend fieldVisibility.conditionMet). Without this branch the server compared the
+     value to the literal '__filled__', treated every such field as HIDDEN, and so skipped its
+     required check and left it out of every sum: client and server totals disagreed. */
+  if (eq === '__filled__') return !isEmptyValue(got) && got !== false;
+  if (eq === '__empty__')  return isEmptyValue(got) || got === false;
+  if (got == null) return false;
   const eqArr = Array.isArray(eq) ? eq.map(String) : [String(eq)];
   const gotArr = Array.isArray(got) ? got.map(String) : [String(got)];
   return gotArr.some((v) => eqArr.includes(v));
@@ -170,7 +215,7 @@ export function validateFormData(schema: FormSchema, data: Record<string, unknow
   const errors: ValidationError[] = [];
   if (!schema?.fields) return errors;
 
-  validateFieldList(flattenGroups(schema.fields), data, data, errors);
+  validateFieldList(flattenGroups(schema.fields), data, data, errors, '', { labels: collectLabels(schema.fields) });
   return errors;
 }
 
@@ -441,7 +486,8 @@ function validateFieldList(
   localData: Record<string, unknown>,
   rootData: Record<string, unknown>,
   errors: ValidationError[],
-  prefix = '',
+  prefix: string,
+  ctx: Ctx,
 ): void {
   for (const field of fields) {
     if (field.type === 'header') continue;
@@ -449,9 +495,11 @@ function validateFieldList(
 
     const path = prefix ? `${prefix}.${field.name}` : field.name;
     const value = localData[field.name];
+    const w = where(field, ctx);
+    const push = (ja: string, en: string, at = path) => errors.push({ field: at, message: ja, message_en: en });
 
     if (field.type === 'repeat_group') {
-      validateRepeatGroup(field, value, rootData, errors, path);
+      validateRepeatGroup(field, value, rootData, errors, path, ctx);
       continue;
     }
 
@@ -460,7 +508,7 @@ function validateFieldList(
     /* A locked 自動採番 value is assigned by the server AFTER validation (receiptNumbers
        stamps it once the 申請番号 exists), so an empty one is never the applicant's fault. */
     if (field.required && empty && !field.auto_number_locked) {
-      errors.push({ field: path, message: `${field.label ?? field.name} is required` });
+      push(`${w.ja}は必須です`, `${w.en} is required`);
       continue;
     }
 
@@ -480,12 +528,8 @@ function validateFieldList(
         if (Array.isArray(arr)) picked = arr.length;
       } catch { picked = 0; }
       if (picked > field.max_users) {
-        errors.push({
-          field: path,
-          message: field.max_users === 1
-            ? `${field.label ?? field.name} は1名のみ選択できます`
-            : `${field.label ?? field.name} は${field.max_users}名まで選択できます`,
-        });
+        if (field.max_users === 1) push(`${w.ja}は1名のみ選択できます`, `${w.en}: select only one person`);
+        else push(`${w.ja}は${field.max_users}名まで選択できます`, `${w.en}: select up to ${field.max_users} people`);
       }
     }
 
@@ -493,11 +537,13 @@ function validateFieldList(
     if (!validation) continue;
 
     const stringValue = String(value);
+    /* A form-supplied sentence wins in both languages — the designer wrote it for applicants. */
+    const custom = validation.message;
 
     if (validation.regex) {
       try {
         if (!new RE2(validation.regex).test(stringValue)) {
-          errors.push({ field: path, message: `${field.label ?? field.name} の形式が正しくありません` });
+          push(custom ?? `${w.ja}の形式が正しくありません`, custom ?? `${w.en} has an invalid format`);
         }
       } catch {
         console.warn(`[formValidation] invalid regex on field ${path}: ${validation.regex}`);
@@ -505,23 +551,24 @@ function validateFieldList(
     }
 
     if (validation.maxlength != null && stringValue.length > validation.maxlength) {
-      errors.push({ field: path, message: `${field.label ?? field.name} must be ${validation.maxlength} characters or less` });
+      push(`${w.ja}は${validation.maxlength}文字以内で入力してください`, `${w.en} must be ${validation.maxlength} characters or less`);
     }
 
     if (field.type === 'number') {
       const num = Number(value);
       if (Number.isFinite(num)) {
         if (validation.min != null && num < validation.min) {
-          errors.push({ field: path, message: validation.message ?? `${field.label ?? field.name} must be at least ${validation.min}` });
+          push(custom ?? `${w.ja}は${validation.min}以上で入力してください`, custom ?? `${w.en} must be at least ${validation.min}`);
         }
         if (validation.max != null && num > validation.max) {
-          errors.push({ field: path, message: validation.message ?? `${field.label ?? field.name} must be at most ${validation.max}` });
+          push(custom ?? `${w.ja}は${validation.max}以下で入力してください`, custom ?? `${w.en} must be at most ${validation.max}`);
         }
         // max_from_field: value must be ≤ another field's value (e.g. days_total ≤ trip_duration)
         if (validation.max_from_field) {
           const cap = Number(rootData[validation.max_from_field] ?? localData[validation.max_from_field]);
           if (Number.isFinite(cap) && cap > 0 && num > cap) {
-            errors.push({ field: path, message: `${field.label ?? field.name} (${num}) が出張日数 (${cap}日) を超えています` });
+            const r = refLabel(validation.max_from_field, ctx);
+            push(`${w.ja}（${num}）が「${r.ja}」（${cap}）を超えています`, `${w.en} (${num}) exceeds ${r.en} (${cap})`);
           }
         }
       }
@@ -530,14 +577,16 @@ function validateFieldList(
     if (field.type === 'date' && validation.date_after_or_equal) {
       const ref = String(rootData[validation.date_after_or_equal] ?? localData[validation.date_after_or_equal] ?? '');
       if (ref && String(value) < ref) {
-        errors.push({ field: path, message: `${field.label ?? field.name} は ${ref} 以降の日付を入力してください` });
+        const r = refLabel(validation.date_after_or_equal, ctx);
+        push(`${w.ja}は「${r.ja}」（${ref}）以降の日付を入力してください`, `${w.en} must be on or after ${r.en} (${ref})`);
       }
     }
 
     if (field.type === 'date' && validation.date_before_or_equal) {
       const ref = String(rootData[validation.date_before_or_equal] ?? localData[validation.date_before_or_equal] ?? '');
       if (ref && String(value) > ref) {
-        errors.push({ field: path, message: `${field.label ?? field.name} は ${ref} 以前の日付を入力してください` });
+        const r = refLabel(validation.date_before_or_equal, ctx);
+        push(`${w.ja}は「${r.ja}」（${ref}）以前の日付を入力してください`, `${w.en} must be on or before ${r.en} (${ref})`);
       }
     }
 
@@ -549,7 +598,9 @@ function validateFieldList(
         const expected = Math.round((Date.parse(cout) - Date.parse(cin)) / 86400000);
         const actual   = Number(value);
         if (Number.isFinite(actual) && actual !== expected) {
-          errors.push({ field: path, message: `${field.label ?? field.name} はチェックイン・アウト日付の差（${expected}泊）と一致しません` });
+          const a = refLabel(check_in, ctx), b = refLabel(check_out, ctx);
+          push(`${w.ja}が「${a.ja}」〜「${b.ja}」の日数（${expected}泊）と一致しません`,
+               `${w.en} does not match the nights between ${a.en} and ${b.en} (${expected})`);
         }
       }
     }
@@ -559,14 +610,18 @@ function validateFieldList(
       const rows = Array.isArray(value) ? (value as Record<string, unknown>[]) : [];
       const depDate = String(rootData['departure_date'] ?? localData['departure_date'] ?? '');
       const retDate = String(rootData['return_date']    ?? localData['return_date']    ?? '');
+      const dep = refLabel('departure_date', ctx), ret = refLabel('return_date', ctx);
       rows.forEach((row, i) => {
         const td = String(row['travel_date'] ?? '');
         if (!td) return;
+        const at = `${path}[${i + 1}].travel_date`;
         if (depDate && td < depDate) {
-          errors.push({ field: `${path}[${i + 1}].travel_date`, message: `交通費明細の日付（${td}）は出発日（${depDate}）以降にしてください` });
+          push(`${w.ja} ${i + 1}行目の日付（${td}）は「${dep.ja}」（${depDate}）以降にしてください`,
+               `Date (${td}) in row ${i + 1} of ${w.en} must be on or after ${dep.en} (${depDate})`, at);
         }
         if (retDate && td > retDate) {
-          errors.push({ field: `${path}[${i + 1}].travel_date`, message: `交通費明細の日付（${td}）は帰着日（${retDate}）以前にしてください` });
+          push(`${w.ja} ${i + 1}行目の日付（${td}）は「${ret.ja}」（${retDate}）以前にしてください`,
+               `Date (${td}) in row ${i + 1} of ${w.en} must be on or before ${ret.en} (${retDate})`, at);
         }
       });
     }
@@ -574,19 +629,20 @@ function validateFieldList(
     if (field.type === 'time') {
       // HH:mm format — browsers always emit this format, but validate defensively
       if (!/^\d{2}:\d{2}$/.test(stringValue)) {
-        errors.push({ field: path, message: `${field.label ?? field.name} must be a valid time (HH:mm)` });
+        push(`${w.ja}は時刻（HH:mm）で入力してください`, `${w.en} must be a valid time (HH:mm)`);
       } else {
         // String comparison works correctly for zero-padded HH:mm in 24h format
         if (validation.min_time && stringValue < validation.min_time) {
-          errors.push({ field: path, message: `${field.label ?? field.name} must be ${validation.min_time} or later` });
+          push(`${w.ja}は${validation.min_time}以降の時刻を入力してください`, `${w.en} must be ${validation.min_time} or later`);
         }
         if (validation.max_time && stringValue > validation.max_time) {
-          errors.push({ field: path, message: `${field.label ?? field.name} must be ${validation.max_time} or earlier` });
+          push(`${w.ja}は${validation.max_time}以前の時刻を入力してください`, `${w.en} must be ${validation.max_time} or earlier`);
         }
         if (validation.min_time_field) {
           const ref = String(rootData[validation.min_time_field] ?? localData[validation.min_time_field] ?? '');
           if (ref && stringValue < ref) {
-            errors.push({ field: path, message: `${field.label ?? field.name} は ${ref} 以降の時刻を入力してください` });
+            const r = refLabel(validation.min_time_field, ctx);
+            push(`${w.ja}は「${r.ja}」（${ref}）以降の時刻を入力してください`, `${w.en} must be at or after ${r.en} (${ref})`);
           }
         }
       }
@@ -600,27 +656,29 @@ function validateRepeatGroup(
   rootData: Record<string, unknown>,
   errors: ValidationError[],
   path: string,
+  ctx: Ctx,
 ): void {
   const childFields = field.fields ?? [];
   const maxRows = boundedInt(field.max_rows, DEFAULT_REPEAT_MAX_ROWS, 1, DEFAULT_REPEAT_MAX_ROWS);
   // required:true with explicit min_rows:0 — force at least 1 row so required is meaningful
   const rawMin = boundedInt(field.min_rows, field.required ? 1 : 0, 0, maxRows);
   const minRows = field.required && rawMin === 0 ? 1 : rawMin;
+  const w = where(field, ctx);
+  const push = (ja: string, en: string, at = path) => errors.push({ field: at, message: ja, message_en: en });
+  const tooFew = () => push(`${w.ja}は${minRows}行以上入力してください`, `${w.en} needs at least ${minRows} row(s)`);
 
   if (value == null || value === '') {
-    if (minRows > 0) {
-      errors.push({ field: path, message: `${field.label ?? field.name} requires at least ${minRows} row(s)` });
-    }
+    if (minRows > 0) tooFew();
     return;
   }
 
   if (!Array.isArray(value)) {
-    errors.push({ field: path, message: `${field.label ?? field.name} must be a repeatable row list` });
+    push(`${w.ja}の形式が正しくありません`, `${w.en} must be a list of rows`);
     return;
   }
 
   if (value.length > maxRows) {
-    errors.push({ field: path, message: `${field.label ?? field.name} allows up to ${maxRows} row(s)` });
+    push(`${w.ja}は${maxRows}行までです`, `${w.en} allows up to ${maxRows} row(s)`);
     return;
   }
 
@@ -628,14 +686,14 @@ function validateRepeatGroup(
     (row): row is Record<string, unknown> => typeof row === 'object' && row !== null && !Array.isArray(row),
   );
   if (objectRows.length !== value.length) {
-    errors.push({ field: path, message: `${field.label ?? field.name} contains an invalid row` });
+    push(`${w.ja}に不正な行があります`, `${w.en} contains an invalid row`);
     return;
   }
 
   const rows = objectRows.filter((row) => rowHasValue(row, childFields));
 
   if (minRows > 0 && rows.length < minRows) {
-    errors.push({ field: path, message: `${field.label ?? field.name} requires at least ${minRows} row(s)` });
+    tooFew();
     return;
   }
 
@@ -643,12 +701,15 @@ function validateRepeatGroup(
   if (field.unique_rows_by) {
     const seen = new Map<string, number>();
     const uKey = field.unique_rows_by;
+    const u = refLabel(uKey, ctx);
     objectRows.forEach((row, i) => {
       const v = row[uKey];
       if (v == null || v === '') return;
       const k = String(v);
       if (seen.has(k)) {
-        errors.push({ field: `${path}[${i + 1}].${uKey}`, message: `${field.label ?? field.name} に重複した値があります（${k}）— 同じ日付は1回のみ入力できます` });
+        push(`${w.ja} ${i + 1}行目の${u.ja}（${k}）が${(seen.get(k) ?? 0) + 1}行目と重複しています — 同じ値は1回のみ入力できます`,
+             `${u.en} (${k}) in row ${i + 1} of ${w.en} duplicates row ${(seen.get(k) ?? 0) + 1} — each value may appear only once`,
+             `${path}[${i + 1}].${uKey}`);
       } else {
         seen.set(k, i);
       }
@@ -657,6 +718,18 @@ function validateRepeatGroup(
 
   objectRows.forEach((row, rowIndex) => {
     if (!rowHasValue(row, childFields)) return;
-    validateFieldList(childFields, row, rootData, errors, `${path}[${rowIndex + 1}]`);
+    validateFieldList(childFields, row, rootData, errors, `${path}[${rowIndex + 1}]`, {
+      labels: ctx.labels,
+      scope: { ja: `${w.ja} ${rowIndex + 1}行目`, en: `row ${rowIndex + 1} of ${w.en}` },
+    });
   });
+}
+
+/**
+ * The 400 a route throws when validation fails. `message` keeps the joined Japanese
+ * text (old clients, logs); `errors` carries the per-field list so the client can show
+ * the user's language and mark each field red. Routes' catch blocks pass `errors` on.
+ */
+export function validationFailure(errors: ValidationError[]): Error & { status: number; errors: ValidationError[] } {
+  return Object.assign(new Error(errors.map((e) => e.message).join(' / ')), { status: 400, errors });
 }

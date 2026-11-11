@@ -15,16 +15,27 @@ export function isEmptyDetailValue(v: unknown): boolean {
   return false;
 }
 
-// Is a field's conditional_on satisfied by the record's data? Mirrors the form's
-// own logic (value / __filled__ / __empty__ / array-of-allowed).
+// Is a field's conditional_on satisfied by the record's data? THE one rule — the input
+// form (DynamicForm), the 明細 rows and every read view use it, and it matches the
+// server's conditionMatches (backend services/formValidation.ts): value / __filled__ /
+// __empty__ / list of allowed values, and a MULTI-SELECT answer (checkbox → array)
+// matches when ANY chosen value is allowed.
+//
+// The multi-select half was missing here while the form and the server had it, so
+// 出張精算's 実費交通費明細 (shown when 実際の交通手段 is any of 新幹線/電車/…) appeared
+// while typing but vanished from detail / approval / preview / PDF as soon as two
+// modes were ticked (["car","bus"] never equals one allowed value) — only the 合計 was
+// left to approve.
 export function conditionMet(cond: any, data: Record<string, any>): boolean {
   if (!cond?.field) return true;
   const got = data[cond.field];
   const eq = cond.equals;
   if (eq === '__filled__') return !isEmptyDetailValue(got) && got !== false;
   if (eq === '__empty__')  return isEmptyDetailValue(got) || got === false;
-  if (Array.isArray(eq))   return eq.map(String).includes(String(got));
-  return String(got ?? '') === String(eq ?? '');
+  if (got == null) return String(eq ?? '') === '';
+  const allowed = (Array.isArray(eq) ? eq : [eq]).map(String);
+  const chosen  = (Array.isArray(got) ? got : [got]).map(String);
+  return chosen.some((v) => allowed.includes(v));
 }
 
 // General detail-page visibility rule:

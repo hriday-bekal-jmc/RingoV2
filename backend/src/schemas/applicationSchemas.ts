@@ -16,6 +16,8 @@ export type SaveApplicationBody = z.infer<typeof saveApplicationSchema>;
 export const submitApplicationSchema = z.object({
   form_data:  formDataSchema.optional(),
   pattern_id: z.string().uuid().optional().nullable(),
+  /** 重複チェック reason from the preview (resubmit after 差し戻し). */
+  duplicate_note: z.string().max(500).optional(),
 });
 export type SubmitApplicationBody = z.infer<typeof submitApplicationSchema>;
 
