@@ -292,6 +292,28 @@ function SettlementDataViewer({ app, t, view, diffOnly, onDiffOnly }: {
 // ── Shared route preview card ─────────────────────────────────────────────────
 // RouteNode / RouteArrow replaced by RouteTimeline shared component
 
+/* ── Editor shell — THE layout of every 申請 editor ───────────────────────────────
+   新規申請 and 精算入力 were moved to "form left, 承認ルート right, each column scrolling on
+   its own" — but the 下書き and 差し戻し editors here kept the old stack (route card above
+   the form, horizontal timeline you had to scroll sideways). Same job, same screen: they all
+   use this grid now (identical classes to NewApplication / Settlement). Phone: one column,
+   form first, route under it.
+     top   — back button + notices (返却理由 …), above the form
+     aside — route card, plus anything the page adds (差し戻し: approval history) */
+function EditorShell({ top, aside, children }: { top?: React.ReactNode; aside: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="max-w-6xl mx-auto space-y-5 lg:space-y-0 lg:h-full lg:grid lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[minmax(0,1fr)] lg:gap-6 animate-fade-up">
+      <div className="space-y-5 lg:min-h-0 lg:overflow-y-auto ringo-scroll lg:pr-3">
+        {top}
+        {children}
+      </div>
+      <aside className="space-y-4 lg:min-h-0 lg:overflow-y-auto ringo-scroll lg:pr-1">
+        {aside}
+      </aside>
+    </div>
+  );
+}
+
 function RoutePreviewCard({
   selectedRouteId,
   setSelectedRouteId,
@@ -367,6 +389,7 @@ function RoutePreviewCard({
           focusPhase="SETTLEMENT"
           accent="ringo"
           lang={lang}
+          orientation="vertical"
         />
       )}
     </div>
@@ -374,7 +397,7 @@ function RoutePreviewCard({
 }
 
 // ── Settlement Return Editor — resubmit settlement phase after it was returned ──
-function SettlementReturnEditor({ app, onSuccess }: { app: ApplicationDetail; onSuccess: () => void }) {
+function SettlementReturnEditor({ app, onSuccess, top, asideExtra }: { app: ApplicationDetail; onSuccess: () => void; top?: React.ReactNode; asideExtra?: React.ReactNode }) {
   const queryClient = useQueryClient();
   const { toast, show, dismiss } = useToast();
   const { t } = useLang();
@@ -464,12 +487,10 @@ function SettlementReturnEditor({ app, onSuccess }: { app: ApplicationDetail; on
     : { _daily_rate: authUser?.daily_allowance_rate ?? app.applicant_daily_rate ?? 3000 };
 
   return (
-    <div className="space-y-5 animate-fade-up">
-      {toast && <Toast {...toast} onDismiss={dismiss} />}
-      {settlePreview.dialog}
-
-      {/* Route preview (settlement route) */}
-      {routePreview?.routes?.length > 0 && (
+    <EditorShell
+      top={top}
+      aside={<>
+        {routePreview?.routes?.length > 0 && (
         <RoutePreviewCard
           selectedRouteId={selectedRouteId}
           setSelectedRouteId={setSelectedRouteId}
@@ -477,7 +498,12 @@ function SettlementReturnEditor({ app, onSuccess }: { app: ApplicationDetail; on
           routeLoading={routeLoading}
           t={t}
         />
-      )}
+        )}
+        {asideExtra}
+      </>}
+    >
+      {toast && <Toast {...toast} onDismiss={dismiss} />}
+      {settlePreview.dialog}
 
       {isTransport ? (
         <TransportationForm
@@ -498,7 +524,7 @@ function SettlementReturnEditor({ app, onSuccess }: { app: ApplicationDetail; on
           onAmountChange={setRouteAmount}
         />
       )}
-    </div>
+    </EditorShell>
   );
 }
 
@@ -509,10 +535,14 @@ function DraftEditor({
   app,
   mode = 'draft',
   onSuccess,
+  top,
+  asideExtra,
 }: {
   app: ApplicationDetail;
   mode?: 'draft' | 'resubmit';
   onSuccess: () => void;
+  top?: React.ReactNode;
+  asideExtra?: React.ReactNode;
 }) {
   const queryClient = useQueryClient();
   const [selectedRouteId, setSelectedRouteId] = useState<string>('');
@@ -610,17 +640,21 @@ function DraftEditor({
   };
 
   return (
-    <div className="space-y-5 animate-fade-up">
+    <EditorShell
+      top={top}
+      aside={<>
+        <RoutePreviewCard
+          selectedRouteId={selectedRouteId}
+          setSelectedRouteId={setSelectedRouteId}
+          routePreview={routePreview}
+          routeLoading={routeLoading}
+          t={t}
+        />
+        {asideExtra}
+      </>}
+    >
       {toast && <Toast {...toast} onDismiss={dismiss} />}
       {preview.dialog}
-
-      <RoutePreviewCard
-        selectedRouteId={selectedRouteId}
-        setSelectedRouteId={setSelectedRouteId}
-        routePreview={routePreview}
-        routeLoading={routeLoading}
-        t={t}
-      />
 
       {isDraftTransport ? (
         <TransportationForm
@@ -640,7 +674,7 @@ function DraftEditor({
           submitLabel={mode === 'resubmit' ? t('btn_resubmit') : undefined}
         />
       )}
-    </div>
+    </EditorShell>
   );
 }
 
@@ -1021,24 +1055,29 @@ export default function ApplicationDetail() {
     );
   }
 
+  const backButton = (
+    <button
+      onClick={goBack}
+      className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors"
+    >
+      <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
+      </svg>
+      {back.label}
+    </button>
+  );
+
   if (app.status === 'DRAFT') {
     return (
       <Layout title={`${t('detail_draft_prefix')}: ${app.template_name}`}>
-        <div className="max-w-3xl mx-auto">
-          <button
-            onClick={goBack}
-            className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
-          >
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
-            </svg>
-            {back.label}
-          </button>
-          <DraftEditor app={app} onSuccess={() => {
+        <DraftEditor
+          app={app}
+          top={backButton}
+          onSuccess={() => {
             queryClient.invalidateQueries({ queryKey: ['application', id] });
             navigate('/history');
-          }} />
-        </div>
+          }}
+        />
       </Layout>
     );
   }
@@ -1324,21 +1363,10 @@ export default function ApplicationDetail() {
 
     return (
       <Layout title={app.template_name}>
-        <div className="max-w-5xl mx-auto">
-        <button
-          onClick={goBack}
-          className="flex items-center gap-1.5 text-sm font-semibold text-warmgray-500 hover:text-warmgray-800 transition-colors mb-4"
-        >
-          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M10.5 19.5L3 12m0 0l7.5-7.5M3 12h18" />
-          </svg>
-          {back.label}
-        </button>
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 animate-fade-up">
-
-          {/* Left: return notice + editor */}
-          <div className="lg:col-span-2 space-y-5">
-
+        {(() => {
+          const top = (
+            <>
+              {backButton}
             {/* Phase indicator */}
             {isSettlementReturned && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-teal-50/80 border border-teal-200/60 text-teal-700 text-xs font-semibold">
@@ -1373,16 +1401,10 @@ export default function ApplicationDetail() {
               </div>
             )}
 
-            {/* Settlement resubmit editor */}
-            {isSettlementReturned ? (
-              <SettlementReturnEditor app={app} onSuccess={onResubmitSuccess} />
-            ) : (
-              <DraftEditor app={app} mode="resubmit" onSuccess={onResubmitSuccess} />
-            )}
-          </div>
-
-          {/* Right: full history timeline (both RINGI + SETTLEMENT) */}
-          <div className="space-y-4">
+            </>
+          );
+          const history = (
+            <>
             <p className="section-title ml-2">{t('detail_timeline')}</p>
 
             <div className="card pt-6 pb-2">
@@ -1404,10 +1426,12 @@ export default function ApplicationDetail() {
             )}
             {ackCard('SETTLE_MGR', mgrSteps)}
             {ackCard('CONFIRM', ackSteps)}
-          </div>
-
-        </div>
-      </div>
+            </>
+          );
+          return isSettlementReturned
+            ? <SettlementReturnEditor app={app} onSuccess={onResubmitSuccess} top={top} asideExtra={history} />
+            : <DraftEditor app={app} mode="resubmit" onSuccess={onResubmitSuccess} top={top} asideExtra={history} />;
+        })()}
       </Layout>
     );
   }

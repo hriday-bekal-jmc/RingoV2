@@ -6,7 +6,7 @@ import { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
 import { useLang } from '../../context/LanguageContext';
-import { TEMPLATE_VAR_DEFS as HARDCODED_VAR_DEFS, type TemplateVarDef } from '../../config/notificationVars';
+import { TEMPLATE_VAR_DEFS as HARDCODED_VAR_DEFS, REMINDER_VAR_DEFS, type TemplateVarDef } from '../../config/notificationVars';
 import ReminderSettingsCard from './ReminderSettingsCard';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -73,6 +73,11 @@ const DUMMY_VARS: Record<string, string> = {
   old_amount:            '48,200',
   new_amount:            '48,560',
   adjustment_reason:     '領収書③の再計算により修正',
+  // リマインド
+  user_name:             '山田 太郎',
+  count:                 '6',
+  oldest_days:           '3',
+  list_url:              'https://ringo.example.com/approvals',
 };
 
 const ACCENT_PRESETS = [
@@ -84,6 +89,9 @@ const ACCENT_PRESETS = [
 ];
 
 const EASY_MARKER = '<!-- ringo-easy-editor -->';
+
+/** Reminders are a per-PERSON digest (no application) — different link, different footer. */
+const isReminderEvent = (ev?: string) => !!ev && ev.startsWith('REMINDER_');
 
 // ── Easy builder ───────────────────────────────────────────────────────────────
 
@@ -102,7 +110,14 @@ const INFO_FIELD_OPTIONS: Array<{ key: string; labelJa: string }> = [
   { key: 'adjustment_reason',  labelJa: '調整理由' },
 ];
 
-function buildEmailFromEasy(p: EasyParams): string {
+function buildEmailFromEasy(p: EasyParams, eventType?: string): string {
+  /* かんたん編集 was written for APPLICATION events. A reminder is about no application, so
+     {{app_url}} and the 申請者 / 申請種別 / 申請番号 footer are always empty for it — saving a
+     reminder here produced a dead button and 「様 ｜ ｜」. Reminders link to their list and
+     greet the recipient. */
+  const reminder = isReminderEvent(eventType);
+  const linkVar = reminder ? '{{list_url}}' : '{{app_url}}';
+  const footer  = reminder ? '{{user_name}} 様' : '{{applicant_name}} 様 ｜ {{template_name}} ｜ {{application_number}}';
   // Info table rows
   const infoRows = p.infoFields.map((key) => {
     const def = INFO_FIELD_OPTIONS.find((o) => o.key === key);
@@ -150,11 +165,11 @@ ${infoRows.join('\n')}
 ${infoTable}
 ${commentBlock}
         <table cellpadding="0" cellspacing="0"><tr><td style="background:${p.accentHex};border-radius:8px;overflow:hidden;">
-          <a href="{{app_url}}" style="display:inline-block;padding:12px 28px;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;letter-spacing:0.2px;">${p.btnText}</a>
+          <a href="${linkVar}" style="display:inline-block;padding:12px 28px;color:#ffffff;font-size:14px;font-weight:700;text-decoration:none;letter-spacing:0.2px;">${p.btnText}</a>
         </td></tr></table>
       </td></tr>
       <tr><td style="padding:14px 32px 16px;background:#faf9f7;border-top:1px solid #ede9e4;">
-        <p style="margin:0;font-size:11px;color:#a09890;">{{applicant_name}} 様 ｜ {{template_name}} ｜ {{application_number}}</p>
+        <p style="margin:0;font-size:11px;color:#a09890;">${footer}</p>
         <p style="margin:4px 0 0;font-size:11px;color:#c0b8b0;">このメールは RINGO より自動送信されています。</p>
       </td></tr>
     </table>
@@ -269,12 +284,15 @@ function EasyEditor({
   onChange,
   lang,
   varDefs = HARDCODED_VAR_DEFS as readonly TemplateVarDef[],
+  eventType,
 }: {
   params: EasyParams;
   onChange: (p: EasyParams) => void;
   lang: string;
   varDefs?: readonly TemplateVarDef[];
+  eventType?: string;
 }) {
+  const reminder     = isReminderEvent(eventType);
   const basicVars    = varDefs.filter((v) => v.group === 'basic');
   const progressVars = varDefs.filter((v) => v.group === 'progress');
 
@@ -291,7 +309,7 @@ function EasyEditor({
           placeholder="新しい申請が届いています"
         />
         <div className="flex flex-wrap gap-1 mt-1.5">
-          {['applicant_name', 'template_name', 'actor_name'].map((v) => (
+          {(isReminderEvent(eventType) ? ['user_name', 'count'] : ['applicant_name', 'template_name', 'actor_name']).map((v) => (
             <VarChip key={v} varKey={v} lang={lang} variant="primary" varDefs={varDefs}
               onInsert={(k) => onChange({ ...params, heading: params.heading + `{{${k}}}` })} />
           ))}
@@ -315,8 +333,8 @@ function EasyEditor({
               onInsert={(k) => onChange({ ...params, body: params.body + `{{${k}}}` })} />
           ))}
         </div>
-        {/* Progress vars */}
-        <div className="flex flex-wrap gap-1 mt-1 pt-1 border-t border-dashed border-warmgray-100">
+        {/* Progress vars — application events only */}
+        {!reminder && <div className="flex flex-wrap gap-1 mt-1 pt-1 border-t border-dashed border-warmgray-100">
           <span className="text-[9px] font-semibold uppercase tracking-wider text-warmgray-400 self-center mr-1">
             {lang === 'ja' ? '承認進捗' : 'Progress'}
           </span>
@@ -324,9 +342,13 @@ function EasyEditor({
             <VarChip key={v.key} varKey={v.key} lang={lang} variant="progress" varDefs={varDefs}
               onInsert={(k) => onChange({ ...params, body: params.body + `{{${k}}}` })} />
           ))}
-        </div>
+        </div>}
       </div>
 
+      {/* Info table / progress / comment — APPLICATION events only. A reminder fills none
+          of 申請者・申請種別・申請番号・承認進捗・コメント, so offering them is how it got empty
+          rows; for a reminder these controls are not shown at all. */}
+      {!reminder && <>
       {/* Info table section */}
       <div>
         <label className="label mb-2">
@@ -392,6 +414,7 @@ function EasyEditor({
         />
         <span className="text-sm text-warmgray-700">コメント欄を表示（差し戻し・却下メール用）</span>
       </label>
+      </>}
 
       {/* CTA button text */}
       <div>
@@ -452,7 +475,7 @@ function EasyEditor({
           プレビュー
         </div>
         <iframe
-          srcDoc={buildEmailFromEasy(params).replace(/\{\{(\w+)\}\}/g, (_, k) => DUMMY_VARS[k] ?? `{{${k}}}`)}
+          srcDoc={buildEmailFromEasy(params, eventType).replace(/\{\{(\w+)\}\}/g, (_, k) => DUMMY_VARS[k] ?? `{{${k}}}`)}
           className="w-full border-0"
           style={{ height: 420 }}
           sandbox="allow-same-origin"
@@ -572,13 +595,13 @@ export default function NotificationTemplatesTab({
   // Update easy params + regenerate HTML draft simultaneously
   const handleEasyChange = (eventType: string, p: EasyParams) => {
     setEasyParams((prev) => ({ ...prev, [eventType]: p }));
-    const html = buildEmailFromEasy(p);
+    const html = buildEmailFromEasy(p, eventType);
     setDrafts((prev) => ({ ...prev, [eventType]: { ...prev[eventType], body_html: html } }));
   };
 
   // Switch easy → html: generate HTML then switch
   const switchToHtml = (eventType: string) => {
-    const html = buildEmailFromEasy(easyParams[eventType] ?? defaultEasyParams());
+    const html = buildEmailFromEasy(easyParams[eventType] ?? defaultEasyParams(), eventType);
     setDrafts((prev) => ({ ...prev, [eventType]: { ...prev[eventType], body_html: html } }));
     setEditMode((prev) => ({ ...prev, [eventType]: 'html' }));
     setHtmlDirtyAfterSwitch((prev) => ({ ...prev, [eventType]: false }));
@@ -682,6 +705,8 @@ export default function NotificationTemplatesTab({
           const saving  = saveMutation.isPending && saveMutation.variables === eventType;
           const mode    = editMode[eventType] ?? 'html';
           const easy    = easyParams[eventType] ?? defaultEasyParams();
+          /* The variables THIS event actually fills — reminders have their own set. */
+          const evDefs  = isReminderEvent(eventType) ? REMINDER_VAR_DEFS : varDefs;
 
           return (
             <div
@@ -763,8 +788,8 @@ export default function NotificationTemplatesTab({
                       />
                     </div>
                     <div className="flex flex-wrap gap-1 mt-1.5">
-                      {['applicant_name', 'template_name', 'application_number'].map((v) => (
-                        <VarChip key={v} varKey={v} lang={lang} variant="primary" varDefs={varDefs}
+                      {(isReminderEvent(eventType) ? ['count', 'user_name'] : ['applicant_name', 'template_name', 'application_number']).map((v) => (
+                        <VarChip key={v} varKey={v} lang={lang} variant="primary" varDefs={evDefs}
                           onInsert={(k) => insertVar(eventType, 'subject', k)} />
                       ))}
                     </div>
@@ -849,7 +874,8 @@ export default function NotificationTemplatesTab({
                       <EasyEditor
                         params={easy}
                         lang={lang}
-                        varDefs={varDefs}
+                        varDefs={evDefs}
+                        eventType={eventType}
                         onChange={(p) => handleEasyChange(eventType, p)}
                       />
                     )}
@@ -878,8 +904,8 @@ export default function NotificationTemplatesTab({
                           placeholder="<!DOCTYPE html>..."
                         />
                         <div className="flex flex-wrap gap-1 mt-1.5">
-                          {varDefs.filter((v) => v.group === 'basic').map((v) => (
-                            <VarChip key={v.key} varKey={v.key} lang={lang} variant="default" varDefs={varDefs}
+                          {evDefs.filter((v) => v.group === 'basic').map((v) => (
+                            <VarChip key={v.key} varKey={v.key} lang={lang} variant="default" varDefs={evDefs}
                               onInsert={(k) => insertVar(eventType, 'body_html', k)} />
                           ))}
                         </div>
@@ -887,8 +913,8 @@ export default function NotificationTemplatesTab({
                           <span className="text-[9px] font-semibold uppercase tracking-wider text-warmgray-400 self-center mr-1">
                             {lang === 'ja' ? '承認進捗' : 'Progress'}
                           </span>
-                          {varDefs.filter((v) => v.group === 'progress').map((v) => (
-                            <VarChip key={v.key} varKey={v.key} lang={lang} variant="progress" varDefs={varDefs}
+                          {evDefs.filter((v) => v.group === 'progress').map((v) => (
+                            <VarChip key={v.key} varKey={v.key} lang={lang} variant="progress" varDefs={evDefs}
                               onInsert={(k) => insertVar(eventType, 'body_html', k)} />
                           ))}
                         </div>

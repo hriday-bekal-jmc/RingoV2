@@ -418,8 +418,22 @@ export default function RouteTimeline({
       const target = node ?? band;
       if (!target) return;
       /* Vertical: nothing scrolls sideways — the column around the timeline scrolls, so
-         bring the target into ITS view. `nearest` moves nothing that is already visible. */
-      if (vertical) { target.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
+         bring the target into THAT column's view, and nothing else.
+         Not scrollIntoView: it scrolls EVERY scrollable ancestor, so on a phone (one column,
+         the page itself scrolls) opening a 下書き / 精算 jumped straight past the form to the
+         route; on desktop it scrolled the route card's own header out of sight. Only an
+         independently scrolling column (the editors' right <aside>) is moved — never the
+         page (<main>) — and only when the target starts below what is visible. */
+      if (vertical) {
+        let col: HTMLElement | null = c.parentElement;
+        while (col && !(/(auto|scroll)/.test(getComputedStyle(col).overflowY) && col.scrollHeight > col.clientHeight)) {
+          col = col.parentElement;
+        }
+        if (!col || col.tagName === 'MAIN' || col === document.scrollingElement) return;
+        const below = target.getBoundingClientRect().top - col.getBoundingClientRect().bottom;
+        if (below > -24) col.scrollBy({ top: below + col.clientHeight / 3, behavior: 'smooth' });
+        return;
+      }
       const tr = target.getBoundingClientRect();
       const cr = c.getBoundingClientRect();
       /* 12px of breathing room so the band's border does not sit flush against the edge. */

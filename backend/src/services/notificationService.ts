@@ -135,7 +135,7 @@ interface RecipientRow {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function renderTemplate(tmpl: string, vars: Record<string, string>): string {
+export function renderTemplate(tmpl: string, vars: Record<string, string>): string {
   return tmpl.replace(/\{\{(\w+)\}\}/g, (_, key) => vars[key] ?? '');
 }
 
@@ -165,13 +165,27 @@ const LINK_END   = '@@RINGO_END@@';
  * システム, so repeating them in the body is the padding that made the message look
  * bloated.
  */
+/** Lines that belong to the email's footer, not to the message. */
+export function isEmailFooterLine(line: string): boolean {
+  if (/(より|から)自動送信/.test(line)) return true;              // このメールは RINGO より自動送信…
+  return /^.{0,40}様\s*([｜|].*)?$/.test(line.trim());           // 山田 太郎 様 ｜ 出張 ｜ RNG-… / 様 ｜ ｜
+}
+
+/** Exported for the self-check (notificationService.chat.test.ts). */
+export { buildChatMessage };
+
 function buildChatMessage(subject: string, bodyHtml: string): GChatMessage {
   const text = htmlToChatText(bodyHtml);
 
   const linkMatch = /<(https?:[^|>]+)\|([^>]*)>/.exec(text);
   const kept = text.split('\n')
     .filter((l) => l !== 'RINGO' && l !== '稟議・精算管理システム')
-    .filter((l) => !linkMatch || !l.includes(linkMatch[0]));
+    .filter((l) => !linkMatch || !l.includes(linkMatch[0]))
+    /* The EMAIL footer has no job in Chat: the card header already says it is RINGO, and
+       the 「〇〇 様 ｜ 申請種別 ｜ 申請番号」 line repeats what the body already shows —
+       or, for an event that does not fill those variables (リマインド), renders as a bare
+       「様 ｜ ｜」. Only what the reader needs stays: headline, sentence, button. */
+    .filter((l) => !isEmailFooterLine(l));
 
   /* Collapse whatever gap the removals left behind. */
   const body = kept

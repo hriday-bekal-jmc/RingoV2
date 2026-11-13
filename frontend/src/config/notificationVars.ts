@@ -127,3 +127,15 @@ export const TEMPLATE_VAR_DEFS = [
 
 export type TemplateVarDef = typeof TEMPLATE_VAR_DEFS[number];
 export type TemplateVarGroup = TemplateVarDef['group'];
+
+/* リマインド (REMINDER_APPROVER / REMINDER_APPLICANT) — a digest for ONE person, not about
+   one application, so it has its own variables (backend services/reminders.ts fills exactly
+   these). The template editor shows these chips instead of the application ones for a
+   reminder: offering {{app_url}} / {{applicant_name}} there is how the reminder ended up with
+   a dead button and 「様 ｜ ｜」. */
+export const REMINDER_VAR_DEFS = [
+  { key: 'user_name',   labelJa: '宛先の氏名',   labelEn: 'Recipient', descJa: 'リマインドを受け取る人の氏名', group: 'basic' },
+  { key: 'count',       labelJa: '件数',         labelEn: 'Count',     descJa: '対応待ちの件数',               group: 'basic' },
+  { key: 'oldest_days', labelJa: '最長待ち日数', labelEn: 'Oldest',    descJa: '最も長く待っている営業日数',   group: 'basic' },
+  { key: 'list_url',    labelJa: '一覧URL',      labelEn: 'List URL',  descJa: '承認一覧／申請履歴のURL',       group: 'basic' },
+] as unknown as readonly TemplateVarDef[];

@@ -205,9 +205,6 @@ export default function CommuteTab({ showToast }: Props) {
 
   return (
     <div className="space-y-8">
-      {/* ── 0. 通勤ルールの改定 — which dated version sections 1 and 2 show / edit ── */}
-      <CommuteRuleVersionBar selected={versionId} onSelect={setVersionId} showToast={showToast} />
-
       {/* ── 1. 勤務地 ─────────────────────────────────────────────────────── */}
       <section className="card">
         <header className="mb-3">
@@ -629,6 +626,10 @@ export default function CommuteTab({ showToast }: Props) {
           </div>
         )}
       </section>
+
+      {/* ── 4. 通勤ルールの改定 — last on the page (rarely touched; the everyday edits are
+          above). Still decides which dated version sections 1 and 2 show / edit. ── */}
+      <CommuteRuleVersionBar selected={versionId} onSelect={setVersionId} showToast={showToast} />
     </div>
   );
 }
