@@ -41,3 +41,16 @@ describe('reminder Chat card', () => {
     expect(isEmailFooterLine('申請者: 山田 太郎')).toBe(false);
   });
 });
+
+/* Even an UNREPAIRED template (before migration 146) works once the reminder also fills
+   app_url / applicant_name (services/reminders.ts). */
+describe('unrepaired reminder template + alias vars', () => {
+  it('gets a working button and no footer noise', () => {
+    const vars = { user_name: '山田 太郎', count: '15', oldest_days: '3', list_url: 'https://ringo.example.com/approvals',
+                   app_url: 'https://ringo.example.com/approvals', applicant_name: '山田 太郎' };
+    const html = renderTemplate(builderOutput('{{app_url}}', '{{applicant_name}} 様 ｜ {{template_name}} ｜ {{application_number}}'), vars);
+    const msg = buildChatMessage('【RINGO】未処理の承認待ち', html);
+    expect(msg.linkUrl).toBe('https://ringo.example.com/approvals');
+    expect(msg.text).not.toMatch(/様|自動送信/);
+  });
+});

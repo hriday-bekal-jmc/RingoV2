@@ -211,11 +211,20 @@ export async function runReminders(now = new Date()): Promise<void> {
     const tally = { sent: 0, seen: 0, inactive: 0, noChannel: 0, failed: 0 };
     for (const p of plan) {
       if (p.skipped === 'seen') { tally.seen++; continue; }
+      const listUrl = `${env.FRONTEND_ORIGIN}${LIST_PATH[p.kind]}`;
       const result = await sendTemplateToUser(TEMPLATE[p.kind], p.user_id, {
         user_name:   p.user_name,
         count:       String(p.open),
         oldest_days: String(p.oldest_days),
-        list_url:    `${env.FRONTEND_ORIGIN}${LIST_PATH[p.kind]}`,
+        list_url:    listUrl,
+        /* Aliases for a template saved through the old かんたん編集, which wrote the
+           APPLICATION-event names (button {{app_url}}, 「{{applicant_name}} 様」). Migration 146
+           rewrites those templates, but until it has run — or if an old frontend saves one
+           again — the button would be dead. Filling the old names too makes that impossible.
+           template_name / application_number stay empty: a reminder has no application, and
+           the Chat card drops that footer line (isEmailFooterLine). */
+        app_url:        listUrl,
+        applicant_name: p.user_name,
       });
       if (result === 'sent') {
         tally.sent++;
