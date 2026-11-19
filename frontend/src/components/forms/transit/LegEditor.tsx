@@ -49,9 +49,12 @@ function Toggle({ on, onClick, children }: { on: boolean; onClick: () => void; c
 }
 
 export default function LegEditor({
-  leg, phase, en, open, onToggle, onChange, onReverse, onDuplicate, onRemove, commuterPass, problems = [], settings,
+  leg, phase, en, open, onToggle, onChange, onReverse, onDuplicate, onRemove, commuterPass, problems = [], settings, path,
 }: {
   settings?: TransitSettings;
+  /** Problem path of this leg (…legs[n]) — fields carry `${path}.route` etc. so a
+   *  「確認が必要な項目」 jump lands on the exact one. */
+  path?: string;
   leg: Leg;
   phase: Phase;
   en: boolean;
@@ -96,7 +99,7 @@ export default function LegEditor({
 
   return (
     <div className={`rounded-xl border transition-colors ${open ? 'border-ringo-200 bg-white shadow-sm' : 'border-transparent hover:bg-white/60'}`}
-      data-problem={problems.length ? 'true' : undefined}>
+      data-problem={problems.length ? 'true' : undefined} data-path={path}>
       {/* ── Summary line ── */}
       <div className="flex items-center gap-2 px-2.5 py-2">
         {/* Phone: route on its own second line (order-last + basis-full) — squeezed beside
@@ -133,10 +136,10 @@ export default function LegEditor({
       {/* ── Editor (only the open leg) ── */}
       <Collapse open={open}>
         <div className="grid gap-3 border-t border-warmgray-100 px-3 pb-3 pt-3 sm:grid-cols-2">
-          <label className="block sm:col-span-2">
+          <label className="block sm:col-span-2" data-path={path && `${path}.mode`}>
             <span className="label">{en ? 'Transport' : '交通手段'}</span>
             {bad('mode') && <span className="block text-[11px] text-red-600 mb-1">{en ? 'This transport is no longer allowed for this form' : 'この交通手段はこのフォームでは使用できません'}</span>}
-            <div className={bad('mode_missing') ? 'rounded-xl ring-1 ring-red-300' : ''}>
+            <div className={bad('mode_missing') ? 'rounded-xl ring-1 ring-red-300' : ''} data-path={path && `${path}.mode_missing`}>
               <CustomSelect
                 value={leg.mode}
                 onChange={(v) => setMode(v as Mode | '')}
@@ -165,7 +168,7 @@ export default function LegEditor({
           )}
           {leg.mode === 'car' && leg.highway && (
             <>
-              <label className="block"><span className="label">{en ? 'Entry IC' : '利用開始IC'}</span>
+              <label className="block" data-path={path && `${path}.ic`}><span className="label">{en ? 'Entry IC' : '利用開始IC'}</span>
                 <input value={leg.ic_in ?? ''} onChange={(e) => set({ ic_in: e.target.value })} className={`input ${settle && bad('ic') && !leg.ic_in?.trim() ? badInput : ''}`} /></label>
               <label className="block"><span className="label">{en ? 'Exit IC' : '利用終了IC'}</span>
                 <input value={leg.ic_out ?? ''} onChange={(e) => set({ ic_out: e.target.value })} className={`input ${settle && bad('ic') && !leg.ic_out?.trim() ? badInput : ''}`} /></label>
@@ -173,7 +176,7 @@ export default function LegEditor({
           )}
 
           {(one ? (['from'] as const) : (['from', 'to'] as const)).map((k, i) => (
-            <label key={k} className={`block ${one ? 'sm:col-span-2' : ''}`}>
+            <label key={k} className={`block ${one ? 'sm:col-span-2' : ''}`} data-path={path && k === 'from' ? `${path}.route` : undefined}>
               <span className="label">{(en ? meta.ends.en : meta.ends.ja)[i]}</span>
               <input value={leg[k]} onChange={(e) => set({ [k]: e.target.value } as Partial<Leg>)}
                 placeholder={one ? (en ? 'e.g. taxi, parking' : '例）タクシー、駐車場代') : settle ? '' : optional}
@@ -182,7 +185,7 @@ export default function LegEditor({
           ))}
 
           {meta.pass && (
-            <div className="sm:col-span-2 space-y-2">
+            <div className="sm:col-span-2 space-y-2" data-path={path && `${path}.pass`}>
               <span className="label">{en ? 'Commuter pass' : '定期券の利用'}</span>
               <div><SegmentedControl<PassUse> tone="teal" ariaLabel={en ? 'Commuter pass' : '定期券の利用'}
                 value={leg.pass.use} onChange={setPass}
@@ -204,7 +207,7 @@ export default function LegEditor({
             </div>
           )}
 
-          <label className="block">
+          <label className="block" data-path={path && `${path}.fare`}>
             <span className="label">{settle ? (en ? 'Settled amount' : '精算額') : (en ? 'Estimated amount' : '申請額')}</span>
             <div className="relative">
               <NumberInput value={free ? 0 : leg.fare} disabled={free}
@@ -217,7 +220,7 @@ export default function LegEditor({
           </label>
 
           {!free && (
-            <div className={`sm:col-span-2 ${settle && bad('evidence') ? 'rounded-lg ring-1 ring-red-300 p-1.5' : ''}`}>
+            <div className={`sm:col-span-2 ${settle && bad('evidence') ? 'rounded-lg ring-1 ring-red-300 p-1.5' : ''}`} data-path={path && `${path}.evidence`}>
               <span className="label">{en ? 'Evidence (route, receipt — file or URL)' : '証左（経路・領収書等／ファイル・URL）'}
                 <span className="ml-1 font-normal text-warmgray-400">{!evidenceNeeded ? (en ? '(optional)' : '（任意）') : settle ? (en ? '(required)' : '（必須）') : (en ? '(optional now)' : '（申請時は任意）')}</span>
               </span>

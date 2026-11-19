@@ -11,7 +11,8 @@
  * Controlled: `value` in, `onChange(next)` out — the page owns the data (draft save,
  * preview, submit), exactly like DynamicForm's callers.
  */
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { GOTO_PROBLEM_EVENT } from '../../../utils/fieldErrors';
 import { useLang } from '../../../context/LanguageContext';
 import Icon from '../../common/Icon';
 import ActionMenu from '../../common/ActionMenu';
@@ -85,6 +86,37 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
     focusLater(`day-${d.id}`);
   };
 
+  /* 「確認が必要な項目」 / a blocked submit asks to go to one problem: open its 外出 card
+     and its leg if folded, then scroll to the element whose data-path is the problem's
+     (or its nearest parent), focus the input and flash it, so the user sees exactly
+     which field is stopping the submit. */
+  useEffect(() => {
+    const onGoto = (e: Event) => {
+      const path = String((e as CustomEvent).detail?.path ?? '');
+      const idx = (k: string) => { const m = new RegExp(`${k}\\[(\\d+)\\]`).exec(path); return m ? Number(m[1]) - 1 : -1; };
+      const o = value.days[idx('days')]?.outings[idx('outings')];
+      if (o) setCollapsed((c) => { const n = new Set(c); n.delete(o.id); return n; });
+      const leg = o?.segments[idx('segments')]?.legs[idx('legs')];
+      if (leg) setOpenLegId(leg.id);
+      /* after the card / leg have expanded (Collapse animates ~250ms) */
+      window.setTimeout(() => {
+        let p = path, el: HTMLElement | null = null;
+        while (p && !(el = document.querySelector<HTMLElement>(`[data-path="${p}"]`))) {
+          p = p.replace(/(\.[^.[\]]+|\[\d+\])$/, '');
+        }
+        if (!el) return;
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        const input = el.matches('input, select, textarea, button') ? el : el.querySelector<HTMLElement>('input:not([type=hidden]), select, textarea, button');
+        input?.focus({ preventScroll: true });
+        const flash = ['ring-2', 'ring-amber-400', 'ring-offset-2', 'rounded-lg', 'transition-shadow'];
+        el.classList.add(...flash);
+        window.setTimeout(() => el!.classList.remove(...flash), 1800);
+      }, leg || o ? 320 : 0);
+    };
+    window.addEventListener(GOTO_PROBLEM_EVENT, onGoto);
+    return () => window.removeEventListener(GOTO_PROBLEM_EVENT, onGoto);
+  }, [value]);
+
   const legProblems = (prefix: string) =>
     showProblems ? problems.filter((p) => p.path.startsWith(prefix)).map((p) => p.path.slice(prefix.length + 1)) : [];
   const fieldBad = (path: string) => showProblems && problems.some((p) => p.path === path);
@@ -103,7 +135,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
         const dayTotal = dayTransport(day) + dayAllowance(day, rateFor(day.date), phase, settings);
         const otherDays = value.days.filter((d) => d.id !== day.id);
         return (
-          <section key={day.id} id={`day-${day.id}`} className="space-y-3 scroll-mt-4" aria-label={dayLabel(day.date, en)}>
+          <section key={day.id} id={`day-${day.id}`} data-path={`days[${di + 1}]`} className="space-y-3 scroll-mt-4" aria-label={dayLabel(day.date, en)}>
             {/* ── Day band — ONE line, sticky. The date picker sits in its own row below it:
                 inside the band it wrapped to three lines on a phone and the pinned band ate
                 a third of the screen. ── */}
@@ -119,7 +151,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                 ]} />
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2 px-1">
+            <div className="flex flex-wrap items-center gap-2 px-1" data-path={`days[${di + 1}].date`}>
               <span className="text-xs font-semibold text-warmgray-500">{en ? 'Visit date' : '訪問日'}</span>
               <div className="w-44"><CalendarPicker value={day.date} onChange={(v) => updateDay(di, (d) => ({ ...d, date: v }))} /></div>
               {fieldBad(`days[${di + 1}].date`) && <span className="text-xs font-semibold text-red-600">{en ? 'Check the date' : '日付を確認してください'}</span>}
@@ -130,7 +162,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
               const op = `days[${di + 1}].outings[${oi + 1}]`;
               const cardBad = showProblems && problems.some((p) => p.path.startsWith(op));
               return (
-                <article key={o.id} id={`outing-${o.id}`}
+                <article key={o.id} id={`outing-${o.id}`} data-path={op}
                   className={`card !p-0 overflow-visible scroll-mt-20 ${cardBad ? 'ring-1 ring-red-300' : ''}`}
                   data-problem={cardBad ? 'true' : undefined}>
                   {/* Header — the whole 外出 in one line */}
@@ -165,8 +197,8 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                   <Collapse open={isOpen}>
                     <div className="border-t border-warmgray-100 px-4 pb-4 pt-3 space-y-4">
                       <div className="grid gap-3 sm:grid-cols-2">
-                        <PlacePicker label={en ? 'Start' : '出発地点'} value={o.start} en={en} kinds={places} bad={fieldBad(`${op}.start`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, start: p }))} />
-                        <PlacePicker label={en ? 'End' : '終了地点'} value={o.end} en={en} kinds={places} bad={fieldBad(`${op}.end`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, end: p }))} />
+                        <PlacePicker path={`${op}.start`} label={en ? 'Start' : '出発地点'} value={o.start} en={en} kinds={places} bad={fieldBad(`${op}.start`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, start: p }))} />
+                        <PlacePicker path={`${op}.end`} label={en ? 'End' : '終了地点'} value={o.end} en={en} kinds={places} bad={fieldBad(`${op}.end`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, end: p }))} />
                       </div>
 
                       {/* Journey timeline */}
@@ -176,10 +208,10 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                           const sp = `${op}.segments[${si + 1}]`;
                           const visit = o.visits[si];
                           return (
-                            <li key={seg.id} className="space-y-1.5 list-none">
+                            <li key={seg.id} className="space-y-1.5 list-none" data-path={sp}>
                               <div className="space-y-1">
                                 {seg.legs.map((leg, li) => (
-                                  <LegEditor key={leg.id} leg={leg} phase={phase} en={en}
+                                  <LegEditor key={leg.id} leg={leg} phase={phase} en={en} path={`${sp}.legs[${li + 1}]`}
                                     open={openLegId === leg.id}
                                     onToggle={() => setOpenLegId(openLegId === leg.id ? null : leg.id)}
                                     commuterPass={commuterPass}
@@ -197,7 +229,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                                 </button>
                               </div>
                               {visit ? (
-                                <VisitStop en={en} index={si}
+                                <VisitStop en={en} index={si} path={`${op}.visits[${si + 1}]`}
                                   name={visit.name} purpose={visit.purpose} appointment={visit.appointment ?? ''}
                                   badName={fieldBad(`${op}.visits[${si + 1}].name`)} badPurpose={fieldBad(`${op}.visits[${si + 1}].purpose`)}
                                   onChange={(patch) => updateOuting(di, oi, (x) => ({ ...x, visits: x.visits.map((v, k) => (k === si ? { ...v, ...patch } : v)) }))}
@@ -225,7 +257,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
               );
             })}
 
-            <button type="button" onClick={() => addOuting(di)}
+            <button type="button" onClick={() => addOuting(di)} data-path={`days[${di + 1}].outings`}
               className="w-full rounded-xl border border-dashed border-ringo-200 bg-white/40 py-2.5 text-sm font-semibold text-ringo-600 hover:bg-ringo-50/50">
               ＋ {en ? 'Add another outing on this day' : '同じ日に外出を追加'}
             </button>
@@ -249,7 +281,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
         );
       })}
 
-      <button type="button" onClick={addDay}
+      <button type="button" onClick={addDay} data-path="days"
         className="w-full rounded-2xl border-2 border-dashed border-warmgray-200 bg-white/30 py-3 text-sm font-semibold text-warmgray-600 hover:border-ringo-200 hover:text-ringo-600">
         ＋ {en ? 'Add another date' : '訪問日を追加'}
       </button>
@@ -283,13 +315,14 @@ function focusLater(id: string) {
   }));
 }
 
-function PlacePicker({ label, value, onChange, en, kinds, bad }: {
+function PlacePicker({ label, value, onChange, en, kinds, bad, path }: {
+  path: string;
   label: string; value: Place; onChange: (p: Place) => void; en: boolean; kinds: PlaceKind[]; bad: boolean;
 }) {
   /* The current kind stays offered even if the builder switched it off later. */
   const options = kinds.includes(value.kind) ? kinds : [...kinds, value.kind];
   return (
-    <div className={`space-y-1.5 ${bad ? 'rounded-lg ring-1 ring-red-300 p-1.5' : ''}`} data-problem={bad ? 'true' : undefined}>
+    <div className={`space-y-1.5 ${bad ? 'rounded-lg ring-1 ring-red-300 p-1.5' : ''}`} data-problem={bad ? 'true' : undefined} data-path={path}>
       <span className="label">{label}</span>
       <div className="flex flex-wrap items-center gap-2">
         <SegmentedControl ariaLabel={label} value={value.kind}
@@ -319,12 +352,13 @@ function Stop({ kind, title, sub }: { kind: 'start' | 'end'; title: string; sub:
   );
 }
 
-function VisitStop({ en, index, name, purpose, appointment, badName, badPurpose, onChange, onRemove, onInsertAfter }: {
+function VisitStop({ en, index, path, name, purpose, appointment, badName, badPurpose, onChange, onRemove, onInsertAfter }: {
+  path: string;
   en: boolean; index: number; name: string; purpose: string; appointment: string; badName: boolean; badPurpose: boolean;
   onChange: (p: { name?: string; purpose?: string; appointment?: string }) => void; onRemove?: () => void; onInsertAfter: () => void;
 }): ReactNode {
   return (
-    <div className="relative rounded-xl border border-ringo-100 bg-ringo-50/40 px-3 py-2.5" data-problem={badName || badPurpose ? 'true' : undefined}>
+    <div className="relative rounded-xl border border-ringo-100 bg-ringo-50/40 px-3 py-2.5" data-problem={badName || badPurpose ? 'true' : undefined} data-path={path}>
       <Dot tone="visit" />
       <div className="flex items-center justify-between gap-2 mb-1.5">
         <span className="text-[11px] font-bold text-ringo-600">{en ? `Visit ${index + 1}` : `訪問 ${index + 1}`}</span>
@@ -340,14 +374,14 @@ function VisitStop({ en, index, name, purpose, appointment, badName, badPurpose,
         </span>
       </div>
       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_9.5rem]">
-        <input value={name} onChange={(e) => onChange({ name: e.target.value })} aria-label={en ? 'Visit' : '訪問先'}
+        <input value={name} onChange={(e) => onChange({ name: e.target.value })} aria-label={en ? 'Visit' : '訪問先'} data-path={`${path}.name`}
           placeholder={en ? 'Where (e.g. A City Hall)' : '訪問先（例：A市役所）'}
           className={`input font-semibold ${badName ? 'border-red-300 bg-red-50/40' : ''}`} />
         {/* アポイント時刻 — optional; shown beside the visit in the approval table */}
         <div className="w-40 sm:w-auto" aria-label={en ? 'Appointment time' : 'アポイント時刻'} title={en ? 'Appointment time' : 'アポイント時刻'}>
           <TimePicker value={appointment} onChange={(v) => onChange({ appointment: v || undefined })} step={5} />
         </div>
-        <input value={purpose} onChange={(e) => onChange({ purpose: e.target.value })} aria-label={en ? 'Purpose' : '訪問目的'}
+        <input value={purpose} onChange={(e) => onChange({ purpose: e.target.value })} aria-label={en ? 'Purpose' : '訪問目的'} data-path={`${path}.purpose`}
           placeholder={en ? 'Purpose' : '訪問目的（例：健診事業の打合せ）'}
           className={`input sm:col-span-2 ${badPurpose ? 'border-red-300 bg-red-50/40' : ''}`} />
       </div>
@@ -359,7 +393,7 @@ function ConfirmBox({ en, data, checked, onChange, bad }: { en: boolean; data: O
   const missing = data.days.some((d) => d.outings.some((o) => o.segments.some((s) => s.legs.every((l) => !l.from && !l.to))));
   const special = data.days.some((d) => d.outings.some((o) => o.segments.some((s) => s.legs.some(isSpecialLeg))));
   return (
-    <div className={`rounded-2xl border-2 px-4 py-3 space-y-2 ${bad ? 'border-red-300 bg-red-50/70' : 'border-amber-300 bg-amber-50/70'}`} data-problem={bad ? 'true' : undefined}>
+    <div className={`rounded-2xl border-2 px-4 py-3 space-y-2 ${bad ? 'border-red-300 bg-red-50/70' : 'border-amber-300 bg-amber-50/70'}`} data-problem={bad ? 'true' : undefined} data-path="confirm_no_special">
       <p className="text-sm font-bold text-amber-800">{en ? 'Please confirm before submitting' : '提出前の確認'}</p>
       <ul className="list-disc pl-5 text-xs text-amber-900 space-y-0.5">
         {missing && <li>{en ? 'Some legs have no route yet. Is there no use of airplane, shinkansen, highway bus, expressway or limited-express fares?'

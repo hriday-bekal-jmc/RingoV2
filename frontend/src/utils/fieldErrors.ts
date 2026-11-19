@@ -16,6 +16,12 @@ export interface ServerFieldError {
 }
 
 export const FIELD_ERRORS_EVENT = 'ringo:field-errors';
+/** "Take me to this problem": detail = { path } (a custom body's problem path, e.g.
+ *  days[1].outings[1].segments[2].legs[1].fare). The body opens what is folded, scrolls
+ *  to the element with that data-path, focuses and flashes it. */
+export const GOTO_PROBLEM_EVENT = 'ringo:goto-problem';
+export const gotoProblem = (path: string) =>
+  window.dispatchEvent(new CustomEvent(GOTO_PROBLEM_EVENT, { detail: { path } }));
 
 export const errorText = (e: ServerFieldError, lang: string) =>
   (lang === 'en' ? e.message_en : undefined) || e.message;

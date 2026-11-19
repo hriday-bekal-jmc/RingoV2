@@ -152,6 +152,22 @@ export function totals(data: OutingData, phase: Phase, rateFor: (date: string) =
 // ── Checks (display; the server enforces the same rules) ─────────────────────
 
 export interface Problem { path: string; ja: string; en: string }
+
+/** 「11/20 外出① 訪問1」 — where a problem path points, in the words the screen uses. */
+export function problemWhere(data: OutingData, path: string, en: boolean): string {
+  if (path === 'confirm_no_special') return en ? 'Confirmation' : '提出前の確認';
+  const n = (k: string) => { const m = new RegExp(`${k}\\[(\\d+)\\]`).exec(path); return m ? Number(m[1]) : 0; };
+  const [d, o, v, s, l] = [n('days'), n('outings'), n('visits'), n('segments'), n('legs')];
+  const parts: string[] = [];
+  const date = data.days[d - 1]?.date;
+  if (d) parts.push(date ? `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}` : (en ? `Date ${d}` : `訪問日${d}`));
+  if (o) parts.push(en ? `Outing ${o}` : `外出${'①②③④⑤⑥⑦⑧⑨⑩'[o - 1] ?? o}`);
+  if (v) parts.push(en ? `Visit ${v}` : `訪問${v}`);
+  if (s) parts.push(en ? `Route ${s}${l ? `-${l}` : ''}` : `経路${s}${l ? `-${l}` : ''}`);
+  if (/\.start$/.test(path)) parts.push(en ? 'Start' : '出発地点');
+  if (/\.end$/.test(path)) parts.push(en ? 'End' : '終了地点');
+  return parts.join(' ');
+}
 const LEG_TEXT = LEG_PROBLEM_TEXT;
 
 /** Route not entered, or something that needs separate approval → confirm at 申請. */

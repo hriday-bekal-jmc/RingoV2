@@ -10,7 +10,7 @@ import { payPeriodLabel } from '../../utils/payPeriod';
 import { fieldColSpanClass, flattenFieldGroups } from './fieldLayout';
 import { seedFrom } from './seedFrom';
 import { conditionMet } from './fieldVisibility';
-import { CellErrorContext, FIELD_ERRORS_EVENT, errorText, topField, type ServerFieldError } from '../../utils/fieldErrors';
+import { CellErrorContext, FIELD_ERRORS_EVENT, errorText, topField, gotoProblem, type ServerFieldError } from '../../utils/fieldErrors';
 import { customFormFor } from './custom/registry';
 import { useAuth } from '../../context/AuthContext';
 
@@ -629,7 +629,7 @@ export default function DynamicForm({
         ...bodyProblems.slice(0, 8).map((p) => `・${lang === 'en' ? p.en : p.ja}`),
         ...(bodyProblems.length > 8 ? [lang === 'en' ? `…and ${bodyProblems.length - 8} more` : `…ほか${bodyProblems.length - 8}件`] : []),
       ].join('\n'));
-      scrollToFirstError();
+      gotoProblem(bodyProblems[0].path);  // straight to the exact field blocking the submit
       return;
     }
     try {
