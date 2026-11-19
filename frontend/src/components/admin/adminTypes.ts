@@ -17,6 +17,8 @@ export interface User {
   daily_allowance_rate?: number | null;
   /** KOT（King of Time）の従業員コード。null = 未連携。 */
   kot_employee_code?: string | null;
+  /** 定期区間 — pre-fills 外出届 legs. null = 未設定. */
+  commuter_pass?: { from: string; to: string } | null;
   /** Pages this user may open. Per user, not per role (migration 104). */
   nav_pages?: string[] | null;
   /** 勤務地 — drives the 通勤手当 cap and distance bands (migration 113). */

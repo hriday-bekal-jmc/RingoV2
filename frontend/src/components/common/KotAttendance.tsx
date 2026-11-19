@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { hhmm } from '../../utils/kotFormat';
+import { useQuery } from '@tanstack/react-query';
+import { useKotAttendance } from './useKotAttendance';
 import apiClient from '../../services/apiClient';
 import { useLang } from '../../context/LanguageContext';
 
@@ -23,39 +24,33 @@ import { useLang } from '../../context/LanguageContext';
  * approver actually wants it.
  */
 
-interface KotTimeRecord {
+export interface KotTimeRecord {
   date: string; time: string; code?: string; name?: string;
   division?: string;
   latitude?: number; longitude?: number;
 }
-interface KotSchedule {
+export interface KotSchedule {
   status?: string; scheduleName?: string; holidayName?: string;
   message?: string; adminComment?: string; clockIn?: string; clockOut?: string;
 }
-interface KotWorking {
+export interface KotWorking {
   workdayTypeName?: string; totalWork?: number; overtime?: number;
   late?: number; earlyLeave?: number; breakTime?: number;
   isError?: boolean; holidayName?: string;
 }
-interface KotDay {
+export interface KotDay {
   date: string;
   records: KotTimeRecord[];
   schedule: KotSchedule | null;
   working: KotWorking | null;
 }
-interface KotResult {
+export interface KotResult {
   state: 'ok' | 'blackout' | 'out_of_range';
   days: KotDay[];
   cached: boolean;
   fetched_at: string;
 }
 
-/** HH:mm from whatever KOT returns — it sends a full ISO timestamp with +09:00. */
-function hhmm(t?: string): string {
-  if (!t) return '';
-  const m = /T(\d{2}:\d{2})/.exec(t);
-  return m ? m[1] : t;
-}
 
 /** KOT reports durations in minutes; 450 means nothing at a glance, 7時間30分 does. */
 function hm(mins?: number): string | null {
@@ -70,8 +65,6 @@ const todayJst = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 export default function KotAttendance({ applicationId }: { applicationId: string }) {
   const { lang } = useLang();
   const ja = lang !== 'en';
-  const [result, setResult] = useState<KotResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   /* Cheap, no external call — lets the card omit itself entirely rather than render a
      button that could only ever fail. */
@@ -81,14 +74,12 @@ export default function KotAttendance({ applicationId }: { applicationId: string
     staleTime: 5 * 60 * 1000,
   });
 
-  const fetchKot = useMutation({
-    mutationFn: async () => (await apiClient.get(`/kot/application/${applicationId}`)).data as KotResult,
-    onSuccess: (d) => { setResult(d); setError(null); },
-    onError: (err: any) => {
-      setResult(null);
-      setError(err?.response?.data?.error ?? (ja ? '勤怠の取得に失敗しました' : 'Failed to fetch'));
-    },
-  });
+  /* Shared cache (useKotAttendance): the 外出届 table reads the same answer per 訪問日. */
+  const kot = useKotAttendance(applicationId);
+  const result = kot.isError ? null : kot.data ?? null;
+  const error = kot.isError
+    ? ((kot.error as any)?.response?.data?.error ?? (kot.error as any)?.data?.error ?? (ja ? '勤怠の取得に失敗しました' : 'Failed to fetch'))
+    : null;
 
   if (!status?.kot_enabled) return null;
 
@@ -100,11 +91,11 @@ export default function KotAttendance({ applicationId }: { applicationId: string
         </p>
         <button
           type="button"
-          onClick={() => fetchKot.mutate()}
-          disabled={fetchKot.isPending}
+          onClick={() => kot.fetch()}
+          disabled={kot.isFetching}
           className="no-print flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/70 border border-white/90 text-indigo-700 hover:bg-white text-xs font-semibold disabled:opacity-50"
         >
-          {fetchKot.isPending
+          {kot.isFetching
             ? (ja ? '取得中…' : 'Fetching…')
             : (ja ? 'KOTから取得' : 'Fetch from KOT')}
         </button>

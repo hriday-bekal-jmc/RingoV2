@@ -105,6 +105,7 @@ async function loadAuthProfile(userId: string): Promise<Record<string, unknown> 
       query(
         `SELECT u.id, u.full_name, u.email, u.role, u.is_admin, u.department_id, u.avatar_url,
                 u.daily_allowance_rate AS daily_allowance_rate,
+                u.commuter_pass,
                 u.nav_pages,
                 d.name AS department_name,
                 u.notify_email, u.notify_gchat, u.gchat_webhook_url
@@ -235,6 +236,31 @@ router.patch('/me', requireAuth, async (req: Request, res: Response): Promise<vo
     if (result.rows.length === 0) { res.status(404).json({ error: 'ユーザーが見つかりません' }); return; }
     await invalidateUserStateCache(userId);
     res.json({ user: result.rows[0] });
+  } catch {
+    res.status(500).json({ error: '更新に失敗しました' });
+  }
+});
+
+// PATCH /auth/me/commuter-pass — own 定期区間 { from, to } (null clears it).
+// Only pre-fills 外出届 legs; it changes no money (the fare is entered by the applicant),
+// so the applicant may set it themselves.
+router.patch('/me/commuter-pass', requireAuth, async (req: Request, res: Response): Promise<void> => {
+  const body = (req.body ?? {}) as { from?: unknown; to?: unknown };
+  const clean = (v: unknown) => (typeof v === 'string' ? v.trim().slice(0, 50) : '');
+  const from = clean(body.from), to = clean(body.to);
+  if ((from && !to) || (!from && to)) {
+    res.status(400).json({ error: '乗車駅と降車駅の両方を入力してください' }); return;
+  }
+  const pass = from ? { from, to } : null;
+  try {
+    const r = await query(
+      `UPDATE users SET commuter_pass = $1::jsonb, updated_at = NOW()
+        WHERE id = $2 AND is_active = TRUE RETURNING commuter_pass`,
+      [pass ? JSON.stringify(pass) : null, req.user!.id],
+    );
+    if (r.rows.length === 0) { res.status(404).json({ error: 'ユーザーが見つかりません' }); return; }
+    await invalidateUserStateCache(req.user!.id);
+    res.json({ commuter_pass: r.rows[0].commuter_pass });
   } catch {
     res.status(500).json({ error: '更新に失敗しました' });
   }

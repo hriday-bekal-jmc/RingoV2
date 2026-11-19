@@ -20,6 +20,8 @@
  * an edge case: every 出張伺い in the data is multi-day, spans of 1 to 12 days.
  */
 
+import { customFormFor } from './customForms';
+
 export interface Interval {
   /** inclusive, YYYY-MM-DD */
   from: string;
@@ -97,8 +99,8 @@ function levelIntervals(fields: readonly ClaimField[], data: Record<string, unkn
  *   · field_group children — they live FLAT in form_data, so they are folded into the
  *     top level, which is also what makes a group's start/end pair up correctly
  *   · repeat_group rows — form_data[group][i][child]; each row is its own level
- *   · component_type 'transportation' — the schema marks `date` as entry_field, but the
- *     values live in form_data.entries[]. The same escape hatch grand_total already
+ *   · custom-renderer forms (customForms registry: 'transportation' marks `date` as entry_field, but the
+ *     values live in form_data.entries[]). The same escape hatch grand_total already
  *     needs in rowPreview.ts; without it the spec's own example resolves to nothing.
  */
 export function claimedIntervals(
@@ -122,19 +124,10 @@ export function claimedIntervals(
 
   const out: Interval[] = [];
 
-  /* 交通費精算 and friends: entry_field dates are per entry, not per application. */
-  if (componentType === 'transportation' && Array.isArray(data.entries)) {
-    const entryFields = flat.filter((f) => f.entry_field);
-    for (const row of data.entries as unknown[]) {
-      if (row && typeof row === 'object') {
-        out.push(...levelIntervals(entryFields, row as Record<string, unknown>));
-      }
-    }
-    /* Non-entry fields still read from the top level. */
-    out.push(...levelIntervals(flat.filter((f) => !f.entry_field), data));
-  } else {
-    out.push(...levelIntervals(flat, data));
-  }
+  /* Custom-renderer forms say where their dates live (customForms registry) —
+     交通費精算's are per entries[] row, not per application. */
+  const levels = customFormFor(componentType)?.claimLevels?.(flat, data) ?? [{ fields: flat, data }];
+  for (const l of levels) out.push(...levelIntervals(l.fields, l.data));
 
   for (const g of groups) {
     const rows = data[g.name];

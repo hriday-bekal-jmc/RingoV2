@@ -232,3 +232,18 @@ describe('__filled__ / __empty__ conditions', () => {
     expect(applyComputedFormData(s, { fee: 500 }).total ?? 0).toBe(0);
   });
 });
+
+/* customForms registry: component_type routes compute + validate to the module. */
+describe('custom-renderer forms (registry)', () => {
+  const tschema: FormSchema = { fields: [
+    { name: 'date', label: '日付', type: 'date', entry_field: true },
+    { name: 'other_expense', label: 'その他', type: 'number', entry_field: true },
+  ] } as FormSchema;
+  it('recomputes totals and ignores client totals, by component_type', () => {
+    const out = applyComputedFormData(tschema, { entries: [{ date: '2026-11-20', other_expense: 500 }], grand_total: 999999 }, {}, 'transportation');
+    expect(out.grand_total).toBe(500);
+  });
+  it('does not validate entries[] against the flat schema', () => {
+    expect(validateFormData(tschema, { entries: [] }, { componentType: 'transportation', phase: 'settlement' })).toEqual([]);
+  });
+});

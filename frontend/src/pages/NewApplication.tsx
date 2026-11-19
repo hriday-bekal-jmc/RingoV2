@@ -4,14 +4,13 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../services/apiClient';
 import Layout from '../components/common/Layout';
 import DynamicForm from '../components/forms/DynamicForm';
-import TransportationForm from '../components/forms/TransportationForm';
-import type { TransportFormData } from '../components/forms/TransportationForm';
+import { customFormFor } from '../components/forms/custom/registry';
 import { useLang } from '../context/LanguageContext';
 import CustomSelect from '../components/forms/CustomSelect';
 import RouteTimeline from '../components/common/RouteTimeline';
 import Toast, { useToast } from '../components/common/Toast';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
-import { sanitizeCopiedFormData, sanitizeCopiedTransportData } from '../utils/copyApplication';
+import { sanitizeCopiedFormData } from '../utils/copyApplication';
 import { useSubmitPreview } from '../components/applications/SubmitPreview';
 
 interface RouteStep {
@@ -87,19 +86,24 @@ export default function NewApplication() {
     staleTime: 60_000,
   });
 
+  /* Custom-renderer form (交通費精算 …) — rendered by its own module, see custom/registry. */
+  const custom = customFormFor(template?.component_type);
+  /* Replaces DynamicForm (交通費精算); a Body form (外出届) renders inside DynamicForm. */
+  const CustomForm = custom?.Form;
+
   // Matches DynamicForm's own activeSchema selection (isSettlementPhase below)
   // so copied field names line up with what actually renders.
   const copyInitialValues = useMemo(() => {
-    if (!copySource || !template || template.component_type === 'transportation') return undefined;
+    if (!copySource || !template || CustomForm) return undefined;
     const schema = template.pattern_id === 2 ? template.settlement_schema : template.schema_definition;
-    return sanitizeCopiedFormData(schema?.fields ?? [], copySource.form_data ?? {});
-  }, [copySource, template]);
+    const header = sanitizeCopiedFormData(schema?.fields ?? [], copySource.form_data ?? {});
+    return custom ? { ...header, ...custom.copyDefaults(copySource.form_data ?? {}, schema?.fields ?? []) } : header;
+  }, [copySource, template, custom, CustomForm]);
 
-  const copyTransportDefaults = useMemo((): Partial<TransportFormData> | undefined => {
-    if (!copySource || !template || template.component_type !== 'transportation') return undefined;
-    const entryFields = (template.schema_definition?.fields ?? []).filter((f: { entry_field?: boolean }) => f.entry_field);
-    return sanitizeCopiedTransportData((copySource.form_data ?? {}) as TransportFormData, entryFields);
-  }, [copySource, template]);
+  const copyCustomDefaults = useMemo(() => {
+    if (!copySource || !template || !CustomForm) return undefined;
+    return custom.copyDefaults(copySource.form_data ?? {}, template.schema_definition?.fields ?? []);
+  }, [copySource, template, custom, CustomForm]);
 
   // Transportation's defaultValues is read once at mount (no reactive reset like
   // DynamicForm's initialValues) — hold rendering until the copy source is ready.
@@ -241,18 +245,18 @@ export default function NewApplication() {
             </div>
           )}
 
-          {/* TransportationForm reads defaultValues once at mount (no reactive
+          {/* Custom forms read defaultValues once at mount (no reactive
               reset) — hold off rendering until the copy source has arrived. */}
-          {template && template.component_type === 'transportation' && !waitingForCopySource && (
-            <TransportationForm
+          {template && CustomForm && !waitingForCopySource && (
+            <CustomForm
               template={template}
               onSubmit={handleFormSubmit}
               onDraft={handleDraft}
               disabled={routePreview?.department_has_route === false}
-              defaultValues={copyTransportDefaults}
+              defaultValues={copyCustomDefaults}
             />
           )}
-          {template && template.component_type !== 'transportation' && (
+          {template && !CustomForm && !(custom && waitingForCopySource) && (
             <DynamicForm
               template={template}
               onSubmit={handleFormSubmit}
@@ -269,6 +273,8 @@ export default function NewApplication() {
         {/* 承認ルート — moved here from the top of the page, otherwise unchanged. */}
         {template && (
           <aside className="space-y-4 lg:min-h-0 lg:overflow-y-auto ringo-scroll lg:pr-1">
+            {/* Custom forms' summary rail (外出届) portals in here — forms/outing/outingAdapters. */}
+            <div id="form-aside-slot" className="empty:hidden" />
             {/* Route preview panel — shown for every pattern. Stage = SETTLEMENT when
                 pattern_id=2 (direct settlement), RINGI otherwise. Selector + timeline
                 identical to other application flows. */}
@@ -413,8 +419,8 @@ export default function NewApplication() {
             )}
 
             {/* Two-stage flow banner — ONLY for pattern_id=3 (ringi → settle).
-                Hidden for pattern_id=2 (direct settlement, single phase) and transportation. */}
-            {template?.pattern_id === 3 && template?.component_type !== 'transportation' && (
+                Hidden for pattern_id=2 (direct settlement, single phase). */}
+            {template?.pattern_id === 3 && (
               <div className="card !py-3 !px-4 border border-teal-200/60 bg-teal-50/40 space-y-2">
                 <div className="flex items-center gap-2">
                   <span className="text-[10px] font-bold uppercase tracking-widest text-teal-600">{t('two_stage_flow_label')}</span>

@@ -1,0 +1,216 @@
+/**
+ * 外出届 — the data model and every rule the screens need, with no React in it.
+ *
+ *   day → 外出 (start / end place) → visits (訪問先 + 目的) → segments → legs
+ *
+ * A 外出 is a journey: start → visit 1 → … → visit n → end. The route between two
+ * consecutive stops is a SEGMENT, and a segment holds one or more LEGS (電車 then バス).
+ * So `segments.length === visits.length + 1` always — `syncSegments` keeps it true when
+ * visits are added or removed, so the journey never has a gap or an orphan leg.
+ *
+ * Money shown here is a live display only; the server recomputes it (customForms/outing)
+ * and is the record. 定期 全区間 and 徒歩 cost nothing, whatever was typed.
+ */
+
+import {
+  MODES, MODE_META, modeMeta, upgradeLeg, isSpecialLeg, legFare, legProblems, blankLeg, reversedLeg, clonedLeg, newId, yen, LEG_PROBLEM_TEXT,
+  type Mode, type PassUse, type Leg, type Phase, type TransitSettings,
+} from '../transit/transitModel';
+export {
+  MODES, MODE_META, modeMeta, upgradeLeg, isSpecialLeg, legFare, blankLeg, reversedLeg, clonedLeg, newId, yen,
+  type Mode, type PassUse, type Leg, type Phase, type TransitSettings,
+};
+
+export type PlaceKind = 'office' | 'home' | 'other';
+export interface Place { kind: PlaceKind; name?: string }
+
+export interface Segment { id: string; legs: Leg[] }
+/** appointment: アポイント時刻 'HH:MM' (optional). */
+export interface Visit { id: string; name: string; purpose: string; appointment?: string }
+/** other_cost / receipt / note: その他費用 (counted in the total), 領収書等, 備考. */
+export interface Outing {
+  id: string; start: Place; end: Place; visits: Visit[]; segments: Segment[];
+  other_cost?: number | ''; receipt?: string; note?: string;
+}
+export type AllowanceDays = 0 | 0.5 | 1;
+export interface Day { id: string; date: string; allowance_days?: AllowanceDays; outings: Outing[] }
+export interface OutingData { v: 1; days: Day[]; confirm_no_special?: boolean }
+
+/** Builder-editable settings (schema.custom_settings) — server twin in customForms/outing.ts. */
+export interface OutingSettings extends TransitSettings {
+  /** 日当 at 精算. Default true. */
+  allowance?: boolean;
+  /** Start / end choices; unset = all. */
+  places?: PlaceKind[];
+}
+export const allowanceOn = (s?: OutingSettings) => s?.allowance !== false;
+
+// ── Places & stops ────────────────────────────────────────────────────────────
+
+export const PLACE_KINDS: PlaceKind[] = ['office', 'home', 'other'];
+export const allowedPlaces = (s?: OutingSettings): PlaceKind[] =>
+  s?.places?.length ? PLACE_KINDS.filter((k) => s.places!.includes(k)) : PLACE_KINDS;
+const PLACE_LABEL: Record<PlaceKind, { ja: string; en: string }> = {
+  office: { ja: '会社', en: 'Office' },
+  home:   { ja: '自宅', en: 'Home' },
+  other:  { ja: 'その他', en: 'Other' },
+};
+export const placeKindLabel = (k: PlaceKind, en: boolean) => (en ? PLACE_LABEL[k].en : PLACE_LABEL[k].ja);
+export const placeLabel = (p: Place, en: boolean) =>
+  p.kind === 'other' && p.name?.trim() ? p.name.trim() : placeKindLabel(p.kind, en);
+
+/** start → visits → end, as display names. */
+export const stopNames = (o: Outing, en: boolean): string[] =>
+  [placeLabel(o.start, en), ...o.visits.map((v) => v.name.trim() || (en ? '(visit)' : '（訪問先）')), placeLabel(o.end, en)];
+
+/** 直行 / 直帰 / 直行・直帰 / 会社発着 … — the 区分 approvers scan for. */
+export function category(o: Outing, en: boolean): string {
+  const fromHome = o.start.kind === 'home', toHome = o.end.kind === 'home';
+  if (fromHome && toHome) return en ? 'Direct both ways' : '直行・直帰';
+  if (fromHome) return en ? 'Direct from home' : '直行';
+  if (toHome) return en ? 'Direct to home' : '直帰';
+  if (o.start.kind === 'office' && o.end.kind === 'office') return en ? 'Office round trip' : '会社発着';
+  return en ? `${placeLabel(o.start, en)} → ${placeLabel(o.end, en)}` : `${placeLabel(o.start, en)}発・${placeLabel(o.end, en)}着`;
+}
+
+// ── Construction ──────────────────────────────────────────────────────────────
+
+export const blankVisit = (): Visit => ({ id: newId(), name: '', purpose: '' });
+export const blankOuting = (): Outing => {
+  const o: Outing = { id: newId(), start: { kind: 'office' }, end: { kind: 'office' }, visits: [blankVisit()], segments: [] };
+  return syncSegments(o);
+};
+export const blankDay = (date: string): Day => ({ id: newId(), date, outings: [blankOuting()] });
+
+/**
+ * Keep exactly one segment per gap between stops. New gaps get one empty leg (so the
+ * row is there to fill); surplus segments are dropped from the END, which is where a
+ * removed visit's route went (removeVisit splices the right one first).
+ */
+export function syncSegments(o: Outing): Outing {
+  const need = o.visits.length + 1;
+  const segments = o.segments.slice(0, need);
+  while (segments.length < need) segments.push({ id: newId(), legs: [blankLeg()] });
+  return { ...o, segments };
+}
+
+/** Insert a visit after index `at` (−1 = first) and split the route there. */
+export function insertVisit(o: Outing, at: number): Outing {
+  const visits = [...o.visits];
+  visits.splice(at + 1, 0, blankVisit());
+  const segments = [...o.segments];
+  segments.splice(at + 2, 0, { id: newId(), legs: [blankLeg()] });
+  return { ...o, visits, segments };
+}
+
+/** Remove visit `i`; its arriving and leaving routes merge into one (the arriving one stays). */
+export function removeVisit(o: Outing, i: number): Outing {
+  if (o.visits.length <= 1) return o;
+  const visits = o.visits.filter((_, k) => k !== i);
+  const segments = o.segments.filter((_, k) => k !== i + 1);
+  return { ...o, visits, segments };
+}
+
+// ── Copy helpers ──────────────────────────────────────────────────────────────
+
+export const clonedOuting = (o: Outing): Outing => ({
+  ...o, id: newId(),
+  start: { ...o.start }, end: { ...o.end },
+  visits: o.visits.map((v) => ({ ...v, id: newId() })),
+  segments: o.segments.map((s) => ({ id: newId(), legs: s.legs.map(clonedLeg) })),
+});
+
+/** 帰路を自動作成 — fill the LAST segment with the first segment's legs, reversed. */
+export function autoReturn(o: Outing): Outing {
+  const first = o.segments[0]?.legs.filter((l) => l.from || l.to) ?? [];
+  if (first.length === 0) return o;
+  const back = [...first].reverse().map(reversedLeg);
+  const segments = o.segments.map((s, i) => (i === o.segments.length - 1 ? { ...s, legs: back } : s));
+  return { ...o, segments };
+}
+
+// ── Money ─────────────────────────────────────────────────────────────────────
+
+export const otherCost = (o: Outing) => Math.max(0, Number(o.other_cost) || 0);
+/** 交通費 + その他費用 of one 外出. */
+export const outingTotal = (o: Outing) => o.segments.reduce((s, seg) => s + seg.legs.reduce((a, l) => a + legFare(l), 0), 0) + otherCost(o);
+export const dayTransport = (d: Day) => d.outings.reduce((s, o) => s + outingTotal(o), 0);
+export const dayAllowance = (d: Day, rate: number | null, phase: Phase, s?: OutingSettings) =>
+  phase === 'settlement' && allowanceOn(s) ? Math.round((d.allowance_days ?? 0) * (rate ?? 0)) : 0;
+
+export function totals(data: OutingData, phase: Phase, rateFor: (date: string) => number | null, s?: OutingSettings) {
+  const days = data.days.map((d) => {
+    const transport = dayTransport(d);
+    const allowance = dayAllowance(d, rateFor(d.date), phase, s);
+    return { id: d.id, transport, allowance, total: transport + allowance };
+  });
+  const transport = days.reduce((s, d) => s + d.transport, 0);
+  const allowance = days.reduce((s, d) => s + d.allowance, 0);
+  return { days, transport, allowance, grand: transport + allowance };
+}
+
+// ── Checks (display; the server enforces the same rules) ─────────────────────
+
+export interface Problem { path: string; ja: string; en: string }
+const LEG_TEXT = LEG_PROBLEM_TEXT;
+
+/** Route not entered, or something that needs separate approval → confirm at 申請. */
+export function needsSpecialConfirm(data: OutingData): boolean {
+  return data.days.some((d) => d.outings.some((o) => o.segments.some((s) =>
+    s.legs.length === 0 || s.legs.every((l) => !l.from && !l.to) || s.legs.some(isSpecialLeg))));
+}
+
+export function problems(data: OutingData, phase: Phase, s?: OutingSettings): Problem[] {
+  const out: Problem[] = [];
+  if (data.days.length === 0) out.push({ path: 'days', ja: '訪問日を追加してください', en: 'Add a date' });
+  const dates = new Set<string>();
+  const places = allowedPlaces(s);
+  data.days.forEach((d, di) => {
+    const dp = `days[${di + 1}]`;
+    if (!d.date) out.push({ path: `${dp}.date`, ja: '訪問日を入力してください', en: 'Enter the date' });
+    else if (dates.has(d.date)) out.push({ path: `${dp}.date`, ja: '同じ訪問日が重複しています', en: 'Duplicate date' });
+    dates.add(d.date);
+    if (d.outings.length === 0) out.push({ path: `${dp}.outings`, ja: '外出を追加してください', en: 'Add an outing' });
+    d.outings.forEach((o, oi) => {
+      const op = `${dp}.outings[${oi + 1}]`;
+      if (o.visits.length === 0) out.push({ path: `${op}.visits`, ja: '訪問先を追加してください', en: 'Add a visit' });
+      for (const [k, p] of [['start', o.start], ['end', o.end]] as const) {
+        if (!places.includes(p.kind)) out.push({ path: `${op}.${k}`, ja: 'この出発地・帰着地は選べません', en: 'Place not allowed' });
+        else if (p.kind === 'other' && !p.name?.trim()) out.push({ path: `${op}.${k}`, ja: '場所の名称が未入力', en: 'Place name missing' });
+      }
+      o.visits.forEach((v, vi) => {
+        if (!v.name.trim()) out.push({ path: `${op}.visits[${vi + 1}].name`, ja: '訪問先が未入力', en: 'Visit missing' });
+        if (!v.purpose.trim()) out.push({ path: `${op}.visits[${vi + 1}].purpose`, ja: '訪問目的が未入力', en: 'Purpose missing' });
+      });
+      o.segments.forEach((seg, si) => {
+        if (phase === 'settlement' && seg.legs.length === 0) {
+          out.push({ path: `${op}.segments[${si + 1}]`, ja: '移動手段が未入力', en: 'Transport missing' });
+        }
+        seg.legs.forEach((l, li) => {
+          const lp = `${op}.segments[${si + 1}].legs[${li + 1}]`;
+          for (const k of legProblems(l, phase, s)) {
+            const t = LEG_TEXT[k];
+            out.push({ path: `${lp}.${k}`, ja: t.ja, en: t.en });
+          }
+        });
+      });
+    });
+  });
+  if (phase === 'ringi' && needsSpecialConfirm(data) && !data.confirm_no_special) {
+    out.push({ path: 'confirm_no_special', ja: '確認欄にチェックしてください', en: 'Tick the confirmation' });
+  }
+  return out;
+}
+
+// ── Formatting ────────────────────────────────────────────────────────────────
+
+const WD_JA = ['日', '月', '火', '水', '木', '金', '土'];
+const WD_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+export function dayLabel(date: string, en: boolean): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!m) return en ? 'No date' : '日付未設定';
+  const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return en
+    ? `${WD_EN[dt.getDay()]}, ${Number(m[2])}/${Number(m[3])}`
+    : `${Number(m[2])}月${Number(m[3])}日（${WD_JA[dt.getDay()]}）`;
+}

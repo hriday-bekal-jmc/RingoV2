@@ -15,6 +15,7 @@ import RepeatGroupDisplay from '../components/forms/RepeatGroupDisplay';
 import { FieldValueContent, type DisplayField } from '../components/forms/FieldValueDisplay';
 import { fieldColSpanClass, flattenFieldGroups } from '../components/forms/fieldLayout';
 import { copyRingiToSettlement } from '../utils/copyRingiToSettlement';
+import { customFormFor } from '../components/forms/custom/registry';
 
 interface FormField {
   name: string;
@@ -44,6 +45,7 @@ interface AppDetail {
   has_settlement: boolean;
   settlement_schema: { fields: FormField[] } | null;
   schema_definition: { fields: FormField[] };
+  component_type?: string | null;
   steps: Array<{ step_order: number; stage: string; status: string; label: string; approver_name?: string; acted_at?: string; comment?: string }>;
 }
 
@@ -113,6 +115,7 @@ function ReadField({
 function RingiSummary({ app, badge }: { app: AppDetail; badge: string }) {
   const fields = flattenFieldGroups(app.schema_definition?.fields ?? []);
   const data = app.form_data ?? {};
+  const CustomDetail = customFormFor(app.component_type)?.Detail;
   return (
     <div className="card space-y-3">
       <div className="flex items-start gap-2 mb-2 min-w-0 flex-wrap">
@@ -154,6 +157,7 @@ function RingiSummary({ app, badge }: { app: AppDetail; badge: string }) {
             ))
         }
       </dl>
+      {CustomDetail && <CustomDetail formData={data} phase="ringi" compact />}
     </div>
   );
 }
@@ -263,7 +267,10 @@ export default function Settlement() {
     if (cleared) return undefined;
     if (copiedRef.current) return copiedRef.current;          // freeze — don't recompute on app refetch
     if (!app?.settlement_schema) return undefined;
-    copiedRef.current = copyRingiToSettlement(app.form_data, app.schema_definition.fields, app.settlement_schema.fields).values;
+    const header = copyRingiToSettlement(app.form_data, app.schema_definition.fields, app.settlement_schema.fields).values;
+    /* A custom body (外出届) copies its own keys — 精算 starts as what was applied for. */
+    const seed = customFormFor(app.component_type)?.seedSettlement;
+    copiedRef.current = seed ? { ...header, ...seed(app.form_data ?? {}) } : header;
     return copiedRef.current;
   }, [app, cleared]);
 
@@ -328,6 +335,7 @@ export default function Settlement() {
     title_ja: app.template_name,
     schema_definition: app.schema_definition,
     settlement_schema: app.settlement_schema,
+    component_type: app.component_type,
   };
 
   const settleGoBack = () => {
@@ -429,6 +437,8 @@ export default function Settlement() {
 
         {/* Settlement route preview panel */}
         <aside className="space-y-4 lg:min-h-0 lg:overflow-y-auto ringo-scroll lg:pr-1">
+        {/* Custom forms' summary rail (外出届) portals in here — forms/outing/outingAdapters. */}
+        <div id="form-aside-slot" className="empty:hidden" />
         <div className="animate-fade-up card space-y-4">
           <div className="flex items-center justify-between">
             <div>

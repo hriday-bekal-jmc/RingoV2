@@ -51,6 +51,9 @@ export const updateUserSchema = z.object({
   /** KOT（King of Time）の従業員コード。空文字は「連携解除」として NULL に落とす。
    *  更新のみ — 作成時は空で、管理者があとから紐づける。 */
   kot_employee_code: z.string().max(64).optional().nullable(),
+  /** 定期区間 — both stations or null (clear). Pre-fills 外出届 legs only. */
+  commuter_pass: z.object({ from: z.string().trim().min(1).max(50), to: z.string().trim().min(1).max(50) })
+    .nullable().optional(),
 });
 export type UpdateUserBody = z.infer<typeof updateUserSchema>;
 

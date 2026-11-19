@@ -534,6 +534,8 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
     role:              user?.role ?? '',   /* '' -> defaultRole once the role list loads */
     daily_allowance_rate: user?.daily_allowance_rate ?? 2000,
     kot_employee_code: user?.kot_employee_code ?? '',
+    pass_from:         user?.commuter_pass?.from ?? '',
+    pass_to:           user?.commuter_pass?.to ?? '',
     is_admin:          user?.is_admin ?? false,
     department_id:     user?.department_id ?? '',
     work_location_id:  user?.work_location_id ?? '',
@@ -605,8 +607,11 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
     const existingRows = (existingOverrides ?? []).map((o) => ({
       capability: o.capability, effect: o.effect === 'DENY' ? 'DENY' : 'ALLOW',
     }));
+    const { pass_from, pass_to, ...formFields } = form;
     const payload: Record<string, any> = {
-      ...form,
+      ...formFields,
+      /* 定期区間: both stations or nothing (the server enforces the same). */
+      commuter_pass: pass_from.trim() && pass_to.trim() ? { from: pass_from.trim(), to: pass_to.trim() } : null,
       department_id: form.department_id || null,
       work_location_id: form.work_location_id || null,
       /* '' would fail users_role_fkey. An untouched picker means "the default", which
@@ -658,16 +663,16 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-4">
-          <div className="col-span-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="sm:col-span-2">
             <label className="label">{t('admin_field_name')} *</label>
             <input className="input" value={form.full_name} onChange={(e) => set('full_name', e.target.value)} />
           </div>
-          <div className="col-span-2">
+          <div className="sm:col-span-2">
             <label className="label">{t('admin_field_email')} *</label>
             <input className="input" type="email" value={form.email} onChange={(e) => set('email', e.target.value)} />
           </div>
-          <div className="col-span-2">
+          <div className="sm:col-span-2">
             <label className="label">{isNew ? t('admin_field_password') : t('admin_field_password_chg')}</label>
             <input className="input" type="password" value={form.password} onChange={(e) => set('password', e.target.value)} placeholder="••••••••" />
           </div>
@@ -696,6 +701,9 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                 options={DAILY_ALLOWANCE_OPTIONS} lang={lang} />
             )}
           </div>
+          {/* Right-hand column beside the tall 日当 cell: KOT, then 定期区間 — one cell, so
+              neither leaves an empty gap next to the 日当 改定 box. */}
+          <div className="space-y-5">
           <div>
             {/* KOT の従業員コード。未入力でも何も壊れない — 勤怠取得ボタンが出ないだけ。 */}
             <label className="label">
@@ -713,6 +721,26 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                 ? 'Links this account to King of Time so an approver can pull their attendance. Leave blank to unlink — nothing breaks, the button simply does not appear.'
                 : 'KOT と紐づけると、承認者がこの人の勤怠（打刻・GPS・申請）を取得できます。空欄＝未連携（取得ボタンが表示されないだけで、他に影響はありません）。'}
             </p>
+          </div>
+          <div>
+            {/* 定期区間 — same value the user edits on their profile; pre-fills 外出届 legs. */}
+            <label className="label">{lang === 'en' ? 'Commuter pass' : '定期区間'}</label>
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+              <input type="text" className="input w-full min-w-0" maxLength={50} value={form.pass_from}
+                onChange={(e) => set('pass_from', e.target.value)} placeholder={lang === 'en' ? 'From' : '乗車駅'}
+                aria-label={lang === 'en' ? 'Pass from' : '定期の乗車駅'} />
+              <span className="text-warmgray-400 shrink-0">→</span>
+              <input type="text" className="input w-full min-w-0" maxLength={50} value={form.pass_to}
+                onChange={(e) => set('pass_to', e.target.value)} placeholder={lang === 'en' ? 'To' : '降車駅'}
+                aria-label={lang === 'en' ? 'Pass to' : '定期の降車駅'} />
+            </div>
+            {(!!form.pass_from.trim()) !== (!!form.pass_to.trim()) && (
+              <p className="text-[10px] text-red-600 mt-1">{lang === 'en' ? 'Enter both stations (or leave both empty).' : '乗車駅と降車駅の両方を入力してください（未設定は両方空欄）。'}</p>
+            )}
+            <p className="text-[10px] text-warmgray-400 mt-1">
+              {lang === 'en' ? 'Pre-fills the pass section on outing legs.' : '外出届の「定期 一部区間」に自動入力されます。'}
+            </p>
+          </div>
           </div>
           <div>
             <label className="label">{t('admin_field_dept')}</label>
@@ -755,7 +783,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                 : '表示用の区分です。日当・権限には影響しません（役職で分岐する承認条件のみ参照）。'}
             </p>
           </div>
-          <div className="col-span-2 flex items-center justify-between gap-4 bg-white/60 border border-white/70 rounded-xl px-4 py-3">
+          <div className="sm:col-span-2 flex items-center justify-between gap-4 bg-white/60 border border-white/70 rounded-xl px-4 py-3">
             <div>
               <p className="text-sm font-semibold text-warmgray-800">
                 {lang === 'en' ? 'Admin access' : '管理者権限'}
@@ -779,7 +807,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
             </button>
           </div>
           {!isNew && (
-            <div className="col-span-2 flex items-center gap-3 bg-surface-100/50 rounded-xl px-4 py-3">
+            <div className="sm:col-span-2 flex items-center gap-3 bg-surface-100/50 rounded-xl px-4 py-3">
               <input
                 type="checkbox"
                 id="is_active"
@@ -791,7 +819,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
             </div>
           )}
           {/* Notification settings */}
-          <div className="col-span-2 space-y-2">
+          <div className="sm:col-span-2 space-y-2">
             <p className="text-xs font-semibold text-warmgray-500 uppercase tracking-wider">
               {lang === 'ja' ? '通知設定' : 'Notifications'}
             </p>
@@ -1004,7 +1032,9 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
           <button
             className="btn-primary"
             onClick={handleSave}
-            disabled={isSaving || flushing || !form.full_name || !form.email}
+            disabled={isSaving || flushing || !form.full_name || !form.email
+              /* 定期区間 half-filled would silently clear it — the red hint says why. */
+              || (!!form.pass_from.trim()) !== (!!form.pass_to.trim())}
           >
             {isSaving || flushing ? t('admin_saving') : t('btn_save')}
           </button>

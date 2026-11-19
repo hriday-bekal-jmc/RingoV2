@@ -306,12 +306,14 @@ router.post('/draft', validateBody(createApplicationSchema), async (req: Request
     const result = await withTransaction(async (client: pg.PoolClient) => {
       // Capture active version at draft creation — locks schema to what user is editing
       const verRes = await client.query(
-        `SELECT id, schema_definition FROM form_template_versions WHERE template_id = $1 AND is_active = TRUE LIMIT 1`,
+        `SELECT v.id, v.schema_definition, t.component_type
+           FROM form_template_versions v JOIN form_templates t ON t.id = v.template_id
+          WHERE v.template_id = $1 AND v.is_active = TRUE LIMIT 1`,
         [template_id],
       );
       const versionId = verRes.rows[0]?.id ?? null;
       const draftCtx = await buildComputeContext(client, applicant_id, form_data);
-      const normalizedFormData = applyComputedFormData(verRes.rows[0]?.schema_definition, form_data, draftCtx);
+      const normalizedFormData = applyComputedFormData(verRes.rows[0]?.schema_definition, form_data, draftCtx, verRes.rows[0]?.component_type, 'ringi');
       const appRes = await client.query(
         `INSERT INTO applications (applicant_id, template_id, template_version_id, form_data, status)
          VALUES ($1, $2, $3, $4::jsonb, 'DRAFT')
@@ -343,8 +345,9 @@ router.patch('/:id', validateBody(saveApplicationSchema), async (req: Request, r
   try {
     const result = await withTransaction(async (client: pg.PoolClient) => {
       const schemaRes = await client.query(
-        `SELECT COALESCE(v.schema_definition, active_v.schema_definition) AS schema_definition
+        `SELECT COALESCE(v.schema_definition, active_v.schema_definition) AS schema_definition, t.component_type
          FROM applications a
+         JOIN form_templates t ON t.id = a.template_id
          LEFT JOIN form_template_versions v ON v.id = a.template_version_id
          LEFT JOIN LATERAL (
            SELECT schema_definition
@@ -356,7 +359,7 @@ router.patch('/:id', validateBody(saveApplicationSchema), async (req: Request, r
         [req.params.id, applicant_id],
       );
       const patchCtx = await buildComputeContext(client, applicant_id, form_data);
-      const normalizedFormData = applyComputedFormData(schemaRes.rows[0]?.schema_definition, form_data, patchCtx);
+      const normalizedFormData = applyComputedFormData(schemaRes.rows[0]?.schema_definition, form_data, patchCtx, schemaRes.rows[0]?.component_type, 'ringi');
       const appRes = await client.query(
         `UPDATE applications
          SET form_data = $1::jsonb, updated_at = CURRENT_TIMESTAMP
@@ -416,8 +419,9 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
         template_id: string; pattern_id: number;
       };
       const schemaRes = await client.query(
-        `SELECT COALESCE(v.schema_definition, active_v.schema_definition) AS schema_definition
+        `SELECT COALESCE(v.schema_definition, active_v.schema_definition) AS schema_definition, t.component_type
          FROM applications a
+         JOIN form_templates t ON t.id = a.template_id
          LEFT JOIN form_template_versions v ON v.id = a.template_version_id
          LEFT JOIN LATERAL (
            SELECT schema_definition
@@ -432,10 +436,11 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
         ? await buildComputeContext(client, applicant_id, form_data)
         : undefined;
       const normalizedFormData = form_data
-        ? applyComputedFormData(schemaRes.rows[0]?.schema_definition, form_data, resubmitFormCtx)
+        ? applyComputedFormData(schemaRes.rows[0]?.schema_definition, form_data, resubmitFormCtx, schemaRes.rows[0]?.component_type, 'ringi')
         : undefined;
       if (normalizedFormData && schemaRes.rows[0]?.schema_definition) {
-        const errors = validateFormData(schemaRes.rows[0].schema_definition, normalizedFormData);
+        const errors = validateFormData(schemaRes.rows[0].schema_definition, normalizedFormData,
+          { componentType: schemaRes.rows[0].component_type, phase: 'ringi' });
         if (errors.length > 0) {
           throw validationFailure(errors);
         }
@@ -713,7 +718,7 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
 
       // Confirm template has settlement_schema
       const tmplRes = await client.query(
-        `SELECT COALESCE(v.settlement_schema, active_v.settlement_schema) AS settlement_schema
+        `SELECT COALESCE(v.settlement_schema, active_v.settlement_schema) AS settlement_schema, t.component_type
          FROM form_templates t
          LEFT JOIN form_template_versions v ON v.id = $2
          LEFT JOIN LATERAL (
@@ -739,10 +744,12 @@ router.post('/:id/start-settlement', validateBody(startSettlementSchema), async 
          client-supplied `_daily_rate` cannot outrank them whatever the object
          literal looks like. */
       const settleCtx = await buildComputeContext(client, applicant_id, settlement_data);
+      const startComponentType = (tmplRes.rows[0]?.component_type ?? null) as string | null;
       const normalizedSettlementData = applyComputedFormData(
-        settlementSchema, settlement_data, settleCtx);
+        settlementSchema, settlement_data, settleCtx, startComponentType, 'settlement');
       if (settlementSchema) {
-        const errors = validateFormData(settlementSchema, normalizedSettlementData);
+        const errors = validateFormData(settlementSchema, normalizedSettlementData,
+          { componentType: startComponentType, phase: 'settlement' });
         if (errors.length > 0) {
           throw validationFailure(errors);
         }
@@ -908,7 +915,7 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
         [template_id],
       );
       const isDirectSettlement = (tmplPatternRes.rows[0]?.pattern_id ?? 1) === 2;
-      const skipValidation     = !!tmplPatternRes.rows[0]?.component_type;
+      const resubmitComponentType = (tmplPatternRes.rows[0]?.component_type ?? null) as string | null;
 
       // For pattern_id=2 (direct settlement), schema lives in schema_definition (data is in
       // form_data). For pattern_id=3, settlement-specific fields are in settlement_schema.
@@ -939,12 +946,12 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
       const settlementSchema = schemaRes.rows[0]?.settlement_schema;
       const resubmitCtx = await buildComputeContext(client, applicant_id, settlement_data);
       const normalizedSettlementData = applyComputedFormData(
-        settlementSchema, settlement_data, resubmitCtx,
+        settlementSchema, settlement_data, resubmitCtx, resubmitComponentType, 'settlement',
       );
-      // Skip schema validation only for custom-renderer forms (transportation etc.).
-      // Admin-built pattern_id=2 forms ARE validated against schema.
-      if (settlementSchema && !skipValidation) {
-        const errors = validateFormData(settlementSchema, normalizedSettlementData);
+      // Custom-renderer forms validate their own shape (customForms registry).
+      if (settlementSchema) {
+        const errors = validateFormData(settlementSchema, normalizedSettlementData,
+          { componentType: resubmitComponentType, phase: 'settlement' });
         if (errors.length > 0) {
           throw validationFailure(errors);
         }
@@ -1145,13 +1152,15 @@ router.post('/preview', async (req: Request, res: Response): Promise<void> => {
     const schema = useSettlementSchema ? row.settlement_schema : row.schema_definition;
     const data = form_data ?? (useSettlementSchema ? row.settlement_data : row.form_data) ?? {};
 
-    /* Custom-renderer forms (交通費精算) are not validated on submit either — their data
-       does not fit the field schema. Preview them as entered. */
+    /* Same compute + validate as the submit it previews — custom-renderer forms
+       included (customForms registry), so the preview shows SERVER totals. */
     let normalized: Record<string, unknown> = data;
-    if (schema && !row.component_type) {
+    if (schema) {
       const ctx = await buildComputeContext(client, req.user!.id, data);
-      normalized = applyComputedFormData(schema as never, data, ctx);
-      const errors = validateFormData(schema as never, normalized);
+      normalized = applyComputedFormData(schema as never, data, ctx, row.component_type,
+        settlementPhase || row.pattern_id === 2 ? 'settlement' : 'ringi');
+      const errors = validateFormData(schema as never, normalized,
+        { componentType: row.component_type, phase: settlementPhase || row.pattern_id === 2 ? 'settlement' : 'ringi' });
       if (errors.length > 0) throw validationFailure(errors);
     }
 
@@ -1206,9 +1215,6 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
       const pattern_id     = (tmplRes.rows[0]?.pattern_id ?? 1) as number;
       const component_type = (tmplRes.rows[0]?.component_type ?? null) as string | null;
       const isDirectSettlement = pattern_id === 2;
-      // Skip validation only for custom-renderer forms (transportation, etc.) —
-      // their data shape (entries[] etc.) doesn't fit the standard field schema.
-      const skipValidation = !!component_type;
       const routeStage  = isDirectSettlement ? 'SETTLEMENT' : 'RINGI';
       // Resolve chain via User × Pattern model
       const { steps: rawDirectSteps, patternId: resolvedPatternId } = await resolveChainFromUserSlots(client, {
@@ -1231,13 +1237,13 @@ router.post('/', validateBody(adminSubmitSchema), async (req: Request, res: Resp
       const versionId = verRes.rows[0]?.id ?? null;
       const versionSchema = verRes.rows[0]?.schema_definition;
       const submitCtx = await buildComputeContext(client, applicant_id, form_data);
-      const normalizedFormData = applyComputedFormData(versionSchema, form_data, submitCtx);
+      const normalizedFormData = applyComputedFormData(versionSchema, form_data, submitCtx, component_type, isDirectSettlement ? 'settlement' : 'ringi');
 
-      // Server-side schema validation — honours conditional_on (hidden fields exempt)
-      // Skip for custom-renderer forms (transportation etc.) whose data shape doesn't
-      // match a standard field schema. Admin-built pattern_id=2 forms ARE validated.
-      if (versionSchema && !skipValidation) {
-        const errors = validateFormData(versionSchema, normalizedFormData);
+      // Server-side schema validation — honours conditional_on (hidden fields exempt).
+      // Custom-renderer forms validate their own shape (customForms registry).
+      if (versionSchema) {
+        const errors = validateFormData(versionSchema, normalizedFormData,
+          { componentType: component_type, phase: isDirectSettlement ? 'settlement' : 'ringi' });
         if (errors.length > 0) {
           throw validationFailure(errors);
         }

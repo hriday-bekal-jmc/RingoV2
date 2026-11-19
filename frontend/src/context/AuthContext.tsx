@@ -12,6 +12,8 @@ export interface User {
   department_name?: string;
   avatar_url?: string | null;
   daily_allowance_rate?: number | null;
+  /** 定期区間 — pre-fills 外出届 legs (profile). */
+  commuter_pass?: { from: string; to: string } | null;
   /** Pages this user may open (users.nav_pages). Drives the sidebar. */
   nav_pages?: string[] | null;
   // Notification preferences

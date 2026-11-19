@@ -8,7 +8,7 @@ export type IconName =
   | 'plane' | 'cart' | 'laptop' | 'calendar' | 'sun' | 'train' | 'warning' | 'sparkle'
   | 'route' | 'gift' | 'clipboard' | 'glass'
   | 'briefcase' | 'building' | 'home' | 'phone' | 'mail' | 'star' | 'shield' | 'heart' | 'car' | 'globe'
-  | 'x' | 'pencil' | 'trash' | 'copy' | 'dots' | 'download' | 'ban';
+  | 'x' | 'pencil' | 'trash' | 'copy' | 'dots' | 'download' | 'ban' | 'bus' | 'walk' | 'chevron-down';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   plus:          <path d="M12 5v14M5 12h14" />,
@@ -51,6 +51,9 @@ const PATHS: Record<IconName, React.ReactNode> = {
   pencil:        <path d="M4 20h4L18.5 9.5a2.1 2.1 0 00-3-3L5 17v3zM13.5 6.5l3 3" />,
   trash:         <path d="M4 7h16M9 7V5a1 1 0 011-1h4a1 1 0 011 1v2M6 7l1 13a1 1 0 001 1h8a1 1 0 001-1l1-13" />,
   copy:          <><rect x="8" y="8" width="12" height="12" rx="2" /><path d="M4 16V6a2 2 0 012-2h10" /></>,
+  bus:           <><rect x="4" y="4" width="16" height="13" rx="2" /><path d="M4 11h16M7 20v-3M17 20v-3M8 14h.01M16 14h.01" /></>,
+  walk:          <><circle cx="13" cy="4.5" r="1.5" /><path d="M9 21l2-6 3 3v3M10 12l1-4 3 1 2 3M11 8l-3 2-1 3" /></>,
+  'chevron-down': <path d="M6 9l6 6 6-6" />,
   download:      <path d="M12 4v11M7 10l5 5 5-5M4 19h16" />,
   ban:           <><circle cx="12" cy="12" r="8.5" /><path d="M6 6l12 12" /></>,
   dots:          <><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" /><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none" /></>,

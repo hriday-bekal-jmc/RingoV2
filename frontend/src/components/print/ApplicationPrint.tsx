@@ -17,6 +17,7 @@
 import { useMemo } from 'react';
 import QRCode from 'qrcode';
 import DetailFieldGrid from '../forms/DetailFieldGrid';
+import { customFormFor } from '../forms/custom/registry';
 import {
   printApprovals, sealName, collectAttachments,
   type PrintBox, type PrintStep, type PrintFile, type Attachment,
@@ -33,6 +34,8 @@ export interface PrintableApp {
   form_data: Record<string, any>;
   settlement_data: Record<string, any> | null;
   schema_definition: { fields: any[] };
+  component_type?: string | null;
+  applicant_daily_rate?: number | null;
   settlement_schema: { fields: any[] } | null;
   steps: PrintStep[];
   transfer_date?: string | null;
@@ -201,6 +204,9 @@ export default function ApplicationPrint({ app, statusLabel, printedAt, lang }: 
 }) {
   const en = lang === 'en';
   const locale = en ? 'en-US' : 'ja-JP';
+  const custom = customFormFor(app.component_type);
+  const CustomDetail = custom?.Form ? custom.Detail : undefined;
+  const BodyDetail = custom?.Body ? custom.Detail : undefined;
   const ringi = printApprovals(app.steps ?? [], 'RINGI');
   const settle = printApprovals(app.steps ?? [], 'SETTLEMENT');
   const hasSettlement = !!app.settlement_data && !!app.settlement_schema?.fields?.length;
@@ -263,7 +269,12 @@ export default function ApplicationPrint({ app, statusLabel, printedAt, lang }: 
 
       <section className="mt-6">
         <h2 className="print-section">{en ? 'Application details' : '申請内容'}</h2>
-        <DetailFieldGrid schemaFields={app.schema_definition?.fields} data={app.form_data} view="table" dense />
+        {/* Custom-renderer forms print their own read view — the field grid has no 明細
+            for their data shape (交通費精算's entries[] printed empty). */}
+        {CustomDetail
+          ? <CustomDetail formData={app.form_data} schema={app.schema_definition} dailyAllowanceRate={app.applicant_daily_rate} />
+          : <DetailFieldGrid schemaFields={app.schema_definition?.fields} data={app.form_data} view="table" dense />}
+        {BodyDetail && <div className="mt-3"><BodyDetail formData={app.form_data} phase="ringi" compact /></div>}
       </section>
 
       {hasSettlement && (
@@ -272,6 +283,7 @@ export default function ApplicationPrint({ app, statusLabel, printedAt, lang }: 
           <section className="mt-6">
             <h2 className="print-section">{en ? 'Settlement details' : '精算内容'}</h2>
             <DetailFieldGrid schemaFields={app.settlement_schema!.fields} data={app.settlement_data} view="table" dense settlement />
+            {BodyDetail && app.settlement_data && <div className="mt-3"><BodyDetail formData={app.settlement_data} phase="settlement" compact /></div>}
           </section>
         </>
       )}

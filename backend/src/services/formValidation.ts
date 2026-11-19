@@ -5,7 +5,8 @@ import RE2 from 're2';
 import { evalFormula, formulaDeps } from './formulaEval';
 import { payPeriodLabel } from './payPeriod';
 import { countDays, EMPTY_CALENDAR, type Calendar, type DayExclusion } from './workingDays';
-import { transportTotals, type RateRow } from './dailyRates';
+import { type RateRow } from './dailyRates';
+import { customFormFor, type CustomFormModule, type CustomPhase } from './customForms';
 //
 // Honours:
 //   - required (skipped when field is hidden via conditional_on)
@@ -100,6 +101,8 @@ export interface FormField {
 
 export interface FormSchema {
   fields: FormField[];
+  /** Custom-renderer forms' builder settings (customForms registry). */
+  custom_settings?: Record<string, unknown>;
 }
 
 /**
@@ -211,9 +214,19 @@ function conditionMatches(
  * Validate form_data against schema. Hidden conditional fields are skipped
  * entirely: neither required nor validation rules apply to them.
  */
-export function validateFormData(schema: FormSchema, data: Record<string, unknown>): ValidationError[] {
+export function validateFormData(
+  schema: FormSchema,
+  data: Record<string, unknown>,
+  custom?: { componentType: string | null | undefined; phase: CustomPhase },
+): ValidationError[] {
   const errors: ValidationError[] = [];
   if (!schema?.fields) return errors;
+  /* Custom-renderer forms validate their own shape (customForms registry). */
+  const mod = customFormFor(custom?.componentType);
+  if (mod) {
+    const own = mod.validate(data, { phase: custom!.phase, fields: flattenGroups(schema.fields), settings: schema.custom_settings });
+    return mod.headerFields ? [...validateFormData(schema, data), ...own] : own;
+  }
 
   validateFieldList(flattenGroups(schema.fields), data, data, errors, '', { labels: collectLabels(schema.fields) });
   return errors;
@@ -277,6 +290,9 @@ export function applyComputedFormData(
   schema:  FormSchema | null | undefined,
   data:    Record<string, unknown>,
   context: ComputeContext = {},
+  componentType?: string | null,
+  /** Which phase this data is — custom forms price differently (外出届: 日当 only at 精算). */
+  phase?: CustomPhase,
 ): Record<string, unknown> {
   /* The calendar is consumed here, never stored. Everything else in the context is
      a number a formula may read, and goes on to overwrite any client-supplied key
@@ -288,15 +304,22 @@ export function applyComputedFormData(
   // Flatten visual field_groups so computed/sum/formula/whitelist see children flat.
   const flatFields = flattenGroups(schema.fields);
 
-  // Custom entry-renderer forms (e.g. transportation) manage their own data shape
-  // — they store an `entries` array + client-computed totals that aren't declared as
-  // flat schema fields. Skip whitelisting/computation so that data is preserved verbatim.
-  // The context still overrides, so even here the client cannot state its own rate.
-  // The money totals (and each entry's 日当 rate) are recomputed server-side — they
-  // used to be stored exactly as the browser sent them (services/dailyRates.ts).
-  if (flatFields.some((field) => field.entry_field === true)) {
-    const totals = transportTotals(flatFields, data, dailyRates?.base ?? 0, dailyRates?.history ?? []);
-    return { ...data, ...ctx, ...(totals ?? {}) };
+  /* Custom-renderer forms (customForms registry) own their data shape and recompute
+     their own money server-side. The context still overrides, so the client cannot
+     state its own rate. ponytail: the entry_field sniff is the legacy fallback for a
+     caller that does not pass component_type — 交通費精算 schemas carry entry_field. */
+  const mod: CustomFormModule | undefined = customFormFor(componentType)
+    ?? (flatFields.some((field) => field.entry_field === true) ? customFormFor('transportation') : undefined);
+  if (mod) {
+    const own = mod.compute({ ...data, ...ctx }, {
+      fields: flatFields,
+      dailyRates: { base: dailyRates?.base ?? 0, history: dailyRates?.history ?? [] },
+      settings: schema.custom_settings,
+      phase,
+    });
+    /* Header fields go through the normal engine (whitelist, formulas, context);
+       the module's keys win on any overlap (grand_total is the module's money). */
+    return mod.headerFields ? { ...applyComputedFormData(schema, data, context, null), ...own } : own;
   }
 
   const computedTargets = new Set(

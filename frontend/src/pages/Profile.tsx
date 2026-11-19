@@ -26,6 +26,15 @@ export default function Profile() {
 
   const [name, setName] = useState(user?.full_name ?? '');
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
+  /* 定期区間 — pre-fills 外出届 legs; same value an admin edits in ユーザー管理. */
+  const serverPass = user?.commuter_pass ?? null;
+  const [passFrom, setPassFrom] = useState(serverPass?.from ?? '');
+  const [passTo, setPassTo] = useState(serverPass?.to ?? '');
+  /* Follow the server's copy (an admin edit arrives via /auth/me), like the
+     notification settings below. */
+  useEffect(() => {
+    setPassFrom(serverPass?.from ?? ''); setPassTo(serverPass?.to ?? '');
+  }, [serverPass?.from, serverPass?.to]);
 
   /* Notification settings.
      These are SEEDED, not derived, so they must be seeded from a user object that
@@ -99,11 +108,18 @@ export default function Profile() {
   const [avatarPreview, setAvatarPreview] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const nameChanged = !!name.trim() && name.trim() !== user?.full_name;
+  const passChanged = passFrom.trim() !== (serverPass?.from ?? '') || passTo.trim() !== (serverPass?.to ?? '');
+  const passHalf = (!!passFrom.trim()) !== (!!passTo.trim());
   const mutation = useMutation({
-    mutationFn: async (full_name: string) =>
-      (await apiClient.patch('/auth/me', { full_name })).data,
+    mutationFn: async () => {
+      const out: { full_name?: string; commuter_pass?: { from: string; to: string } | null } = {};
+      if (nameChanged) out.full_name = (await apiClient.patch('/auth/me', { full_name: name.trim() })).data.user.full_name;
+      if (passChanged) out.commuter_pass = (await apiClient.patch('/auth/me/commuter-pass', { from: passFrom, to: passTo })).data.commuter_pass;
+      return out;
+    },
     onSuccess: (data) => {
-      setUser((prev) => prev ? { ...prev, full_name: data.user.full_name } : prev);
+      setUser((prev) => prev ? { ...prev, ...data } : prev);
       setSaveStatus('saved');
       setTimeout(() => setSaveStatus('idle'), 3000);
     },
@@ -285,11 +301,11 @@ export default function Profile() {
           </p>
         </div>
 
-        {/* Edit name */}
+        {/* 基本設定 — 表示名 and 定期区間, one card, one 保存. */}
         <div className="card animate-fade-up space-y-4">
           <div>
-            <p className="section-title mb-0">{t('profile_name_label')}</p>
-            <h3 className="text-base font-bold text-warmgray-800 mt-0.5">表示名の変更</h3>
+            <p className="section-title mb-0">{lang === 'en' ? 'General' : '基本設定'}</p>
+            <h3 className="text-base font-bold text-warmgray-800 mt-0.5">{lang === 'en' ? 'Name & commuter pass' : '表示名・定期区間'}</h3>
           </div>
           <div>
             <label className="label">{t('profile_name_label')}</label>
@@ -302,6 +318,23 @@ export default function Profile() {
               maxLength={64}
             />
           </div>
+          <div>
+            <label className="label">{lang === 'en' ? 'Commuter pass' : '定期区間'}</label>
+            <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+              <input type="text" className="input min-w-0" maxLength={50} value={passFrom}
+                onChange={(e) => { setPassFrom(e.target.value); setSaveStatus('idle'); }}
+                placeholder={lang === 'en' ? 'From' : '乗車駅'} aria-label={lang === 'en' ? 'Pass from' : '定期の乗車駅'} />
+              <span className="text-warmgray-400">→</span>
+              <input type="text" className="input min-w-0" maxLength={50} value={passTo}
+                onChange={(e) => { setPassTo(e.target.value); setSaveStatus('idle'); }}
+                placeholder={lang === 'en' ? 'To' : '降車駅'} aria-label={lang === 'en' ? 'Pass to' : '定期の降車駅'} />
+            </div>
+            <p className={`text-[11px] mt-1 ${passHalf ? 'text-red-600' : 'text-warmgray-400'}`}>
+              {passHalf
+                ? (lang === 'en' ? 'Enter both stations (or leave both empty).' : '乗車駅と降車駅の両方を入力してください（未設定は両方空欄）。')
+                : (lang === 'en' ? 'Pre-fills the pass section on outing legs.' : '外出届の「定期 一部区間」に自動入力されます。')}
+            </p>
+          </div>
           <div className="flex items-center justify-between pt-1">
             <span className={`text-xs font-semibold transition-all ${
               saveStatus === 'saved' ? 'text-emerald-600' :
@@ -312,8 +345,8 @@ export default function Profile() {
             </span>
             <button
               className="btn-primary"
-              disabled={mutation.isPending || !name.trim() || name.trim() === user?.full_name}
-              onClick={() => mutation.mutate(name.trim())}
+              disabled={mutation.isPending || !name.trim() || passHalf || (!nameChanged && !passChanged)}
+              onClick={() => mutation.mutate()}
             >
               {mutation.isPending ? (
                 <span className="flex items-center gap-2">

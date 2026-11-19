@@ -28,7 +28,7 @@ import { useLang } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
 import { useScrollLock } from '../../hooks/useScrollLock';
 import DetailFieldGrid from '../forms/DetailFieldGrid';
-import TransportationDetail from '../forms/TransportationDetail';
+import { customFormFor, type CustomDetailProps } from '../forms/custom/registry';
 import DuplicateList, { type DuplicateHit } from '../common/DuplicateList';
 import UserAvatar from '../common/UserAvatar';
 
@@ -241,15 +241,20 @@ function SubmitPreviewDialog({ result, opts, settlement, onBack, onConfirm }: {
           {/* Content (dense, as in the approval modal) │ route (one line per step) */}
           <div className={hasRoute ? 'grid gap-3 lg:grid-cols-[minmax(0,1fr)_15rem] lg:items-start' : ''}>
             <div className="rounded-xl bg-white/80 border border-warmgray-100 px-4 py-3 min-w-0">
-              {result.component_type === 'transportation' ? (
-                <TransportationDetail
+              {customFormFor(result.component_type)?.Form ? (
+                <CustomDetail type={result.component_type}
                   formData={result.form_data as never}
                   dailyAllowanceRate={user?.daily_allowance_rate ?? undefined}
                   schema={(result.schema ?? undefined) as never}
                   compact
                 />
               ) : (
-                <DetailFieldGrid schemaFields={fields} data={result.form_data} settlement={settlement} dense />
+                <>
+                  <DetailFieldGrid schemaFields={fields} data={result.form_data} settlement={settlement} dense />
+                  {customFormFor(result.component_type)?.Body && (
+                    <div className="mt-3"><CustomDetail type={result.component_type} formData={result.form_data} phase={settlement ? 'settlement' : 'ringi'} compact /></div>
+                  )}
+                </>
               )}
             </div>
             {hasRoute && (
@@ -286,4 +291,10 @@ function SubmitPreviewDialog({ result, opts, settlement, onBack, onConfirm }: {
     </div>,
     document.body,
   );
+}
+
+/** A custom-renderer form's own read view (custom/registry). */
+function CustomDetail({ type, ...props }: { type: string | null } & CustomDetailProps) {
+  const Detail = customFormFor(type)!.Detail;
+  return <Detail {...props} />;
 }

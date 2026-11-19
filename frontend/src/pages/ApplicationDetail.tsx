@@ -10,9 +10,7 @@ import ConfirmDialog from '../components/common/ConfirmDialog';
 import CalendarPicker from '../components/forms/CalendarPicker';
 import { useDelayedLoading } from '../hooks/useDelayedLoading';
 import DynamicForm from '../components/forms/DynamicForm';
-import TransportationForm from '../components/forms/TransportationForm';
-import TransportationDetail from '../components/forms/TransportationDetail';
-import type { TransportFormData } from '../components/forms/TransportationForm';
+import { customFormFor } from '../components/forms/custom/registry';
 import Toast, { useToast } from '../components/common/Toast';
 import CancelApplicationDialog, { canCancel } from '../components/applications/CancelApplicationDialog';
 import SettlementEndDialog, { type SettlementEndMode } from '../components/applications/SettlementEndDialogs';
@@ -33,6 +31,7 @@ import CollapsibleComment from '../components/common/CollapsibleComment';
 import DuplicateList, { type DuplicateHit } from '../components/common/DuplicateList';
 import { useSubmitPreview } from '../components/applications/SubmitPreview';
 import KotAttendance from '../components/common/KotAttendance';
+import PhaseTabs from '../components/applications/PhaseTabs';
 import { visibleRoundHeaders, roundOf, ordinalOf, rewindTargetOrder } from '../utils/timelineRounds';
 import { settlementDiff, diffCounts } from '../utils/settlementDiff';
 import UserAvatar from '../components/common/UserAvatar';
@@ -308,6 +307,8 @@ function EditorShell({ top, aside, children }: { top?: React.ReactNode; aside: R
         {children}
       </div>
       <aside className="space-y-4 lg:min-h-0 lg:overflow-y-auto ringo-scroll lg:pr-1">
+        {/* Custom forms' summary rail (外出届) portals in here — forms/outing/outingAdapters. */}
+        <div id="form-aside-slot" className="empty:hidden" />
         {aside}
       </aside>
     </div>
@@ -459,7 +460,7 @@ function SettlementReturnEditor({ app, onSuccess, top, asideExtra }: { app: Appl
     );
   };
 
-  const isTransport       = app.component_type === 'transportation';
+  const custom            = customFormFor(app.component_type);
   // pattern_id=2 (direct settlement, transport OR admin-built) stores data in form_data,
   // not settlement_data. Editor must default to form_data so user can edit what they sent.
   const isDirectSettlement = app.pattern_id === 2;
@@ -476,7 +477,7 @@ function SettlementReturnEditor({ app, onSuccess, top, asideExtra }: { app: Appl
   };
 
   const settlementDefaults = isDirectSettlement
-    ? (app.form_data as unknown as Partial<TransportFormData>)
+    ? (app.form_data as Record<string, unknown>)
     : (app.settlement_data ?? {}) as Record<string, unknown>;
 
   // Injected externally so DynamicForm always has the fresh role-based rate
@@ -505,8 +506,8 @@ function SettlementReturnEditor({ app, onSuccess, top, asideExtra }: { app: Appl
       {toast && <Toast {...toast} onDismiss={dismiss} />}
       {settlePreview.dialog}
 
-      {isTransport ? (
-        <TransportationForm
+      {custom?.Form ? (
+        <custom.Form
           template={template}
           defaultValues={settlementDefaults}
           onSubmit={handleSubmit}
@@ -629,7 +630,7 @@ function DraftEditor({
     }
   };
 
-  const isDraftTransport = app.component_type === 'transportation';
+  const custom = customFormFor(app.component_type);
 
   const template = {
     id: app.template_id,
@@ -656,10 +657,10 @@ function DraftEditor({
       {toast && <Toast {...toast} onDismiss={dismiss} />}
       {preview.dialog}
 
-      {isDraftTransport ? (
-        <TransportationForm
+      {custom?.Form ? (
+        <custom.Form
           template={template}
-          defaultValues={app.form_data as unknown as Partial<TransportFormData>}
+          defaultValues={app.form_data}
           onSubmit={handleFormSubmit}
           onDraft={mode === 'draft' ? handleDraftSave : undefined}
           disabled={routePreview?.department_has_route === false}
@@ -811,6 +812,8 @@ export default function ApplicationDetail() {
      name — and the preference is only worth having if it is the SAME key on both screens. */
   const { mode: viewMode, setMode: setViewMode, available: tableViewAvailable } =
     useDetailViewMode(app?.schema_definition, app?.template_name);
+  /* Custom-renderer form (custom/registry): its own read view replaces the field grid. */
+  const customDetail = customFormFor(app?.component_type);
 
   /* 申請内容 / 精算内容 — one pane at a time. They used to be two stacked cards with the
      approval panel BETWEEN them, so comparing them meant scrolling past the decision you
@@ -1643,37 +1646,15 @@ export default function ApplicationDetail() {
                 {/* One tab is not a tab: before 精算 exists this is the plain 申請内容
                     heading it has always been. */}
                 {showPhaseTabs ? (
-                  <div role="tablist" className="no-print inline-flex items-center gap-1 rounded-xl bg-white/50 border border-white/70 p-1">
-                    {([
-                      { v: 'ringi' as const,      label: t('detail_content'),           dot: 'bg-ringo-400' },
-                      { v: 'settlement' as const, label: t('detail_settle_data_title'), dot: 'bg-teal-500'  },
-                    ]).map((o) => {
-                      const on = activePhase === o.v;
-                      return (
-                        <button
-                          key={o.v}
-                          type="button"
-                          role="tab"
-                          aria-selected={on}
-                          onClick={() => setPhase(o.v)}
-                          className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-colors ${
-                            on ? 'bg-warmgray-800 text-white shadow-sm'
-                               : 'text-warmgray-500 hover:text-warmgray-800 hover:bg-white/60'
-                          }`}
-                        >
-                          <span className={`w-1.5 h-1.5 rounded-full ${on ? 'bg-white/70' : o.dot}`} />
-                          {o.label}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <PhaseTabs value={activePhase} onChange={setPhase}
+                    ringiLabel={t('detail_content')} settlementLabel={t('detail_settle_data_title')} />
                 ) : (
                   <p className="section-title mb-0">{t('detail_content')}</p>
                 )}
-                {/* Custom-rendered forms (transportation) own their whole layout, so the switch
+                {/* Custom-rendered forms (custom/registry) own their whole layout, so the switch
                     would promise something it cannot deliver — not offered there.
                     One 表示形式 for both panes: they must never disagree about how a field reads. */}
-                {tableViewAvailable && (activePhase === 'settlement' || app.component_type !== 'transportation') && (
+                {tableViewAvailable && (activePhase === 'settlement' || !customDetail?.Form) && (
                   <div className="no-print">
                     <ViewModeToggle mode={viewMode} onChange={setViewMode} />
                   </div>
@@ -1689,14 +1670,18 @@ export default function ApplicationDetail() {
                   {showPhaseTabs && (
                     <p className="hidden print:block section-title">{t('detail_content')}</p>
                   )}
-                  {app.component_type === 'transportation' ? (
-                    <TransportationDetail
+                  {customDetail?.Form ? (
+                    <customDetail.Detail
                       formData={app.form_data}
                       dailyAllowanceRate={app.applicant_daily_rate}
                       schema={app.schema_definition ?? undefined}
                     />
                   ) : (
-                    <FormDataViewer app={app} view={viewMode} />
+                    <>
+                      <FormDataViewer app={app} view={viewMode} />
+                      {/* A hosted custom body (外出届) reads below its header fields. */}
+                      {customDetail?.Body && <div className="mt-4"><customDetail.Detail formData={app.form_data} phase="ringi" applicationId={app.id} /></div>}
+                    </>
                   )}
                 </div>
                 {showPhaseTabs && app.settlement_schema && (
@@ -1706,6 +1691,9 @@ export default function ApplicationDetail() {
                       app={app} t={t} view={viewMode}
                       diffOnly={diffOnly} onDiffOnly={setDiffOnly}
                     />
+                    {customDetail?.Body && app.settlement_data && (
+                      <div className="mt-4"><customDetail.Detail formData={app.settlement_data} phase="settlement" applicationId={app.id} /></div>
+                    )}
                   </div>
                 )}
               </div>

@@ -51,7 +51,7 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
              u.is_active, u.department_id,
              u.avatar_url,
              u.notify_email, u.notify_gchat, u.gchat_webhook_url,
-             u.daily_allowance_rate, u.nav_pages, u.kot_employee_code,
+             u.daily_allowance_rate, u.nav_pages, u.kot_employee_code, u.commuter_pass,
              d.name AS department_name,
              u.work_location_id, w.name AS work_location_name
       FROM users u
@@ -127,7 +127,7 @@ router.post('/users', validateBody(createUserSchema), async (req: Request, res: 
 router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, res: Response): Promise<void> => {
   const { id } = req.params;
   const { full_name, email, role, is_admin, department_id, work_location_id, password, is_active,
-          daily_allowance_rate, nav_pages, kot_employee_code } = req.body as UpdateUserBody;
+          daily_allowance_rate, nav_pages, kot_employee_code, commuter_pass } = req.body as UpdateUserBody;
   if (blockedAdminFlagChange(req, res, is_admin)) return;
 
   try {
@@ -203,6 +203,11 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
     if (kot_employee_code !== undefined) {
       params.push((kot_employee_code ?? '').trim() || null);
       q += `, kot_employee_code=$${params.length}`;
+    }
+    /* 定期区間: absent = leave alone, null = clear (same omission rule). */
+    if (commuter_pass !== undefined) {
+      params.push(commuter_pass ? JSON.stringify(commuter_pass) : null);
+      q += `, commuter_pass=$${params.length}::jsonb`;
     }
     if (passwordHash) {
       params.push(passwordHash);

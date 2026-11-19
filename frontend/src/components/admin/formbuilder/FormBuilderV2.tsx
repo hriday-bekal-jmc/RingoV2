@@ -29,6 +29,7 @@ import DynamicForm from '../../forms/DynamicForm';
 import { copyFieldToPhase } from './copyFieldToPhase';
 import { catalogFor, fieldGlyph } from './fieldCatalog';
 import { tableViewMode, type TableViewMode } from '../../forms/detailView';
+import CustomSettingsPanel, { type CustomSettings } from './CustomSettingsPanel';
 import {
   DEFAULT_REPEAT_MAX_ROWS, mirrorFields, genCode,
   type FormField, type TemplateDetail, type Department,
@@ -142,6 +143,8 @@ export default function FormBuilderV2({
      which view they open in. Lives in schema_definition.view (beside "fields") so it is
      version-locked with the schema: an application keeps the layout it was submitted under. */
   const [tableView, setTableView] = useState<TableViewMode>('off');
+  /* Custom-renderer forms' builder knobs (schema.custom_settings) — CustomSettingsPanel. */
+  const [customSettings, setCustomSettings] = useState<CustomSettings>({});
   const [fields, setFields]                   = useState<FormField[]>([]);
   const [settleFields, setSettleFields]       = useState<FormField[]>([]);
   const [idsRingi, setIdsRingi]               = useState<string[]>([]);
@@ -183,6 +186,7 @@ export default function FormBuilderV2({
     setAppNumberDigits(detail.template.app_number_digits ?? 6);
     setAllowedDepts(detail.allowed_dept_ids ?? []);
     setTableView(tableViewMode(activeVersion?.schema_definition));
+    setCustomSettings((activeVersion?.schema_definition as { custom_settings?: CustomSettings } | undefined)?.custom_settings ?? {});
     const rfields = activeVersion?.schema_definition?.fields ?? [];
     const sfields = activeVersion?.settlement_schema?.fields ?? [];
     setFields(rfields);
@@ -194,7 +198,10 @@ export default function FormBuilderV2({
 
   const hasSettlement   = patternId === 2 || patternId === 3;
   const hasRingi        = patternId === 1 || patternId === 3;
-  const isCustomRenderer = !!(detail?.template?.component_type);
+  /* 交通費精算 (entries[]) is the only renderer whose builder fields are split into
+     ヘッダー / 明細. Other custom forms (外出届) use the builder for their header
+     fields exactly like any 稟議 → 精算 form. */
+  const isCustomRenderer = detail?.template?.component_type === 'transportation';
 
   // Force schema mode for single-schema patterns (same rules as legacy).
   if (patternId === 2 && !isCustomRenderer && !editingSettle) setEditingSettle(true);
@@ -560,8 +567,11 @@ export default function FormBuilderV2({
         // Carried explicitly: this payload is rebuilt from scratch, so a key that is not named
         // here is deleted on save. That is how a schema-level setting silently disappears.
         ...(tableView === 'off' ? {} : { view: { table: tableView } }),
+        ...(Object.keys(customSettings).length ? { custom_settings: customSettings } : {}),
       },
-      settlement_schema: hasSettlement ? { fields: mirrorFields(settleFields) } : null,
+      settlement_schema: hasSettlement
+        ? { fields: mirrorFields(settleFields), ...(Object.keys(customSettings).length ? { custom_settings: customSettings } : {}) }
+        : null,
       notes: notes || 'Initial version',
     })).data,
     onSuccess: () => {
@@ -580,8 +590,11 @@ export default function FormBuilderV2({
         // Carried explicitly: this payload is rebuilt from scratch, so a key that is not named
         // here is deleted on save. That is how a schema-level setting silently disappears.
         ...(tableView === 'off' ? {} : { view: { table: tableView } }),
+        ...(Object.keys(customSettings).length ? { custom_settings: customSettings } : {}),
       },
-      settlement_schema: hasSettlement ? { fields: mirrorFields(settleFields) } : null,
+      settlement_schema: hasSettlement
+        ? { fields: mirrorFields(settleFields), ...(Object.keys(customSettings).length ? { custom_settings: customSettings } : {}) }
+        : null,
       notes,
     })).data,
     onSuccess: () => {
@@ -767,6 +780,10 @@ export default function FormBuilderV2({
                   appNumberDigits, setAppNumberDigits, departments, allowedDepts, setAllowedDepts,
                   tableView, setTableView }}
               />
+              <div className="px-4 sm:px-6 pb-4">
+                <CustomSettingsPanel componentType={detail?.template?.component_type} value={customSettings}
+                  onChange={setCustomSettings} en={lang === 'en'} />
+              </div>
             </div>
           ) : (
             <DndContext sensors={sensors} collisionDetection={collisionDetection} onDragStart={onDragStart} onDragEnd={onDragEnd}>

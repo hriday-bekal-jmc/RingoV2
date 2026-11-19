@@ -60,7 +60,7 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
 
       const app = appRes.rows[0] as { template_id: string; template_version_id: string | null };
       const schemaRes = await client.query(
-        `SELECT COALESCE(v.settlement_schema, active_v.settlement_schema) AS settlement_schema
+        `SELECT COALESCE(v.settlement_schema, active_v.settlement_schema) AS settlement_schema, t.component_type
          FROM form_templates t
          LEFT JOIN form_template_versions v ON v.id = $2
          LEFT JOIN LATERAL (
@@ -79,10 +79,11 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
          point can drift apart from the others again. */
       const settleCtx = await buildComputeContext(client, applicant_id, settlement_data);
       const normalizedSettlementData = applyComputedFormData(
-        settlementSchema, settlement_data, settleCtx,
+        settlementSchema, settlement_data, settleCtx, schemaRes.rows[0]?.component_type, 'settlement',
       );
       if (settlementSchema) {
-        const errors = validateFormData(settlementSchema, normalizedSettlementData);
+        const errors = validateFormData(settlementSchema, normalizedSettlementData,
+          { componentType: schemaRes.rows[0]?.component_type, phase: 'settlement' });
         if (errors.length > 0) {
           throw validationFailure(errors);
         }

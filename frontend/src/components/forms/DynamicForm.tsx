@@ -11,6 +11,8 @@ import { fieldColSpanClass, flattenFieldGroups } from './fieldLayout';
 import { seedFrom } from './seedFrom';
 import { conditionMet } from './fieldVisibility';
 import { CellErrorContext, FIELD_ERRORS_EVENT, errorText, topField, type ServerFieldError } from '../../utils/fieldErrors';
+import { customFormFor } from './custom/registry';
+import { useAuth } from '../../context/AuthContext';
 
 interface FormField {
   name: string;
@@ -62,8 +64,10 @@ interface Template {
   code?: string;
   title?: string | null;
   title_ja: string;
-  schema_definition: { fields: FormField[] };
-  settlement_schema: { fields: FormField[] };
+  schema_definition: { fields: FormField[]; custom_settings?: Record<string, unknown> };
+  settlement_schema: { fields: FormField[]; custom_settings?: Record<string, unknown> };
+  /** Custom-renderer form hosted below the header fields (forms/custom/registry). */
+  component_type?: string | null;
 }
 
 interface SumSource {
@@ -181,6 +185,15 @@ export default function DynamicForm({
   // conditional, sums, validation). The original allFields drives layout/render.
   const allLeaves: FormField[] = useMemo(() => flattenFieldGroups(allFields), [allFields]);
 
+  /* Custom body (外出届 …): rendered below the builder's header fields, owns its keys
+     of form_data; everything else here — submit, draft, errors, amount — is shared. */
+  const custom = customFormFor(template.component_type);
+  const Body = custom?.Body;
+  const customPhase = isSettlementPhase ? 'settlement' as const : 'ringi' as const;
+  const customSettings = activeSchema?.custom_settings;
+  const [showBodyProblems, setShowBodyProblems] = useState(false);
+  const { user: authUser } = useAuth();
+
   const resolvedDefaults = useMemo(() => {
     const today = new Date().toISOString().slice(0, 10);
     const schema: Record<string, unknown> = {};
@@ -191,7 +204,9 @@ export default function DynamicForm({
     // Merge initialValues (e.g. copied-from-ringi) at MOUNT so every input —
     // including repeat_group/route_entry that init from their value once — starts
     // with the copied data. A post-mount reset can't reliably re-seed those.
-    return { ...schema, ...defaultValues, ...(initialValues ?? {}) };
+    const merged = { ...schema, ...defaultValues, ...(initialValues ?? {}) };
+    /* A new 外出届 starts with one empty day; a draft / copy brings its own. */
+    return Body && custom?.empty && !Array.isArray(merged.days) ? { ...merged, ...custom.empty() } : merged;
   }, []); // intentionally static — only used as initial form values
 
   const resolvedDefaultsRef = useRef(resolvedDefaults);
@@ -399,6 +414,23 @@ export default function DynamicForm({
     [allLeaves],
   );
   const watchedAmount = useWatch({ control, name: amountFieldName ?? '__noop_amount__' });
+
+  const ownKeys = custom?.ownKeys ?? [];
+  const watchedOwn = useWatch({ control, name: ownKeys.length ? [...ownKeys] : ['__noop_own__'] }) as unknown[];
+  const ownValue = useMemo(
+    () => Object.fromEntries(ownKeys.map((k, i) => [k, watchedOwn[i]])) as Record<string, unknown>,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(watchedOwn)],
+  );
+  const onBodyChange = (patch: Record<string, unknown>) => {
+    Object.entries(patch).forEach(([k, v]) => setValue(k as never, v as never, { shouldDirty: true }));
+    /* The headline amount (route preview, amount chip) follows the body live. The
+       server recomputes it on submit. */
+    if (custom?.amount && amountFieldName) {
+      const next = custom.amount({ ...ownValue, ...patch }, customPhase, customSettings, authUser?.daily_allowance_rate ?? null);
+      setValue(amountFieldName as never, next as never, { shouldDirty: false });
+    }
+  };
   const lastSentAmountRef = useRef<number | null | undefined>(undefined);
   useEffect(() => {
     if (!onAmountChange || !amountFieldName) return;
@@ -527,13 +559,16 @@ export default function DynamicForm({
      are hidden computed fields with no box of their own. An edit clears that field's
      mark; the next submit clears the rest. */
   const [serverCells, setServerCells] = useState<Record<string, string>>({});
-  const leafNames = useMemo(() => new Set(allLeaves.map((f) => f.name)), [allLeaves]);
+  const leafNames = useMemo(() => new Set([...allLeaves.map((f) => f.name), ...(custom?.ownKeys ?? [])]), [allLeaves, custom]);
 
   const scrollToFirstError = () => requestAnimationFrame(() => {
-    const el = document.querySelector<HTMLElement>('[data-field-error="true"]');
+    /* Innermost marked element: a custom body nests problems (外出 card ⊃ leg), and the
+       card's first input is not the thing to fix. Focus only real field errors. */
+    const all = [...document.querySelectorAll<HTMLElement>('[data-field-error="true"], [data-problem="true"]')];
+    const el = all.find((e) => !e.querySelector('[data-problem="true"]')) ?? all[0];
     if (!el) return;
     el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    el.querySelector<HTMLElement>('input, textarea, select')?.focus({ preventScroll: true });
+    if (el.dataset.fieldError) el.querySelector<HTMLElement>('input, textarea, select')?.focus({ preventScroll: true });
   });
 
   useEffect(() => {
@@ -551,6 +586,7 @@ export default function DynamicForm({
       }
       byTop.forEach((msgs, top) => setError(top, { type: 'server', message: msgs.join(' / ') }));
       setServerCells(cells);
+      if (mine.some((x) => custom?.ownKeys?.includes(topField(x.field)))) setShowBodyProblems(true);
       setValidationMsg([
         lang === 'en' ? 'Please fix the highlighted fields:' : '次の項目を修正してください：',
         ...mine.map((x) => `・${errorText(x, lang)}`),
@@ -584,6 +620,18 @@ export default function DynamicForm({
     submittingRef.current = true;
     setValidationMsg(null);
     setServerCells({});
+    const bodyProblems = custom?.problems?.(ownValue, customPhase, customSettings) ?? [];
+    if (bodyProblems.length > 0) {
+      submittingRef.current = false;
+      setShowBodyProblems(true);
+      setValidationMsg([
+        lang === 'en' ? 'Please fix the highlighted items:' : '次の項目を修正してください：',
+        ...bodyProblems.slice(0, 8).map((p) => `・${lang === 'en' ? p.en : p.ja}`),
+        ...(bodyProblems.length > 8 ? [lang === 'en' ? `…and ${bodyProblems.length - 8} more` : `…ほか${bodyProblems.length - 8}件`] : []),
+      ].join('\n'));
+      scrollToFirstError();
+      return;
+    }
     try {
       await onSubmit({
         template_id: template.id,
@@ -728,6 +776,11 @@ export default function DynamicForm({
           return renderLeaf(field);
         })}
       </div>
+
+      {Body && (
+        <Body value={ownValue} onChange={onBodyChange} phase={customPhase} settings={customSettings as never}
+          showProblems={showBodyProblems} onShowProblems={() => setShowBodyProblems(true)} />
+      )}
 
       {sumSources.length > 0 && (
         <SumWatcher
