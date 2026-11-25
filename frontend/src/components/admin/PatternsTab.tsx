@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
@@ -286,6 +287,7 @@ function SlotToggleGroup({ title, slotType, slots, active, onToggle, onNewSlot, 
   onNewSlot: (slotType: string, label: string) => Promise<void>;
   onDeleteSlot: (slot: ApprovalSlot) => void;
 }) {
+  const canDelete = useAuth().isAdmin;   // slot delete is full-admin only
   const [adding, setAdding] = useState(false);
   const [newLabel, setNewLabel] = useState('');
   const [saving, setSaving] = useState(false);
@@ -329,7 +331,7 @@ function SlotToggleGroup({ title, slotType, slots, active, onToggle, onNewSlot, 
               >
                 {on ? '✓ ' : ''}{s.label_ja}
               </button>
-              {!isSystem && hovered && (
+              {!isSystem && hovered && canDelete && (
                 <button
                   type="button"
                   onClick={e => { e.stopPropagation(); onDeleteSlot(s); }}

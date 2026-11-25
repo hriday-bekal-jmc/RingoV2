@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireAuth, requireAdmin } from '../middlewares/authMiddleware';
+import { requireAuth, requireAdmin, blockDelegatedDeletes } from '../middlewares/authMiddleware';
 import { mutationLimiter } from '../middlewares/rateLimit';
 import usersRouter from './admin/usersRouter';
 import departmentsRouter from './admin/departmentsRouter';
@@ -19,6 +19,7 @@ const router = Router();
 // Auth + rate limit applied once here; sub-routers carry no middleware.
 router.use(requireAuth);
 router.use(requireAdmin);
+router.use(blockDelegatedDeletes);   // 管理者パネルアクセス: view + edit, no deletes
 router.use(mutationLimiter);
 
 router.use('/', usersRouter);

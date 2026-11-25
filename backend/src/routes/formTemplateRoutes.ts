@@ -10,7 +10,7 @@
 
 import { Router, Request, Response } from 'express';
 import { query, withTransaction } from '../config/db';
-import { requireAdmin, requireAuth } from '../middlewares/authMiddleware';
+import { requireAdmin, requireAuth, blockDelegatedDeletes } from '../middlewares/authMiddleware';
 import { mutationLimiter } from '../middlewares/rateLimit';
 import { invalidateTemplatesCache } from './templateRoutes';
 import { invalidateAdminReferenceCache } from '../services/adminReferenceCache';
@@ -20,6 +20,7 @@ import type pg from 'pg';
 const router = Router();
 router.use(requireAuth);
 router.use(requireAdmin);
+router.use(blockDelegatedDeletes);
 router.use(mutationLimiter);
 
 /**

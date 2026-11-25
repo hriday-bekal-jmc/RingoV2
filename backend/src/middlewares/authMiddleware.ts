@@ -50,9 +50,36 @@ const USER_STATE_TTL_SEC = 60;
 export const AUTH_PROFILE_PREFIX = 'auth_profile:v2';
 const userStateInflight = new Map<string, Promise<UserState | null>>();
 
-export async function cacheUserState(userId: string, state: UserState): Promise<void> {
+/* ── Per-user cache generation ────────────────────────────────────────────────
+   Classic cache-aside race: a request misses, reads the DB, and is still in flight
+   when an admin changes that user's permissions and invalidates. The stale load then
+   lands in Redis AFTER the delete and is served for the whole TTL — "the grant only
+   works after a while".
+
+   Fix: every invalidation bumps `user_cache_gen:<id>`. A loader notes the generation
+   BEFORE it reads the DB and writes back only if it is unchanged, checked and set
+   atomically in one Lua script, so nothing can slip in between. Used for both
+   user_state (server authz) and auth_profile (/auth/me, the client's menus). */
+const GEN_TTL_SEC = 24 * 60 * 60; // far longer than any load; expiry only makes writes skip (safe side)
+const genKey = (userId: string) => `user_cache_gen:${userId}`;
+const SET_IF_GEN = `
+if (redis.call('GET', KEYS[1]) or '0') == ARGV[1] then
+  redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
+  return 1
+end
+return 0`;
+
+/** Snapshot of the user's cache generation; take it BEFORE reading the DB. */
+export async function userCacheGen(userId: string): Promise<string> {
+  try { return (await redis.get(genKey(userId))) ?? '0'; } catch { return '0'; }
+}
+
+/** Write `value` under `key` only if no invalidation happened since `gen`. */
+export async function setUserCacheIfCurrent(
+  userId: string, gen: string, key: string, value: unknown, ttlSec: number,
+): Promise<void> {
   try {
-    await redis.set(`user_state:${userId}`, JSON.stringify(state), 'EX', USER_STATE_TTL_SEC);
+    await redis.eval(SET_IF_GEN, 2, genKey(userId), key, gen, JSON.stringify(value), ttlSec);
   } catch {
     // Cache write failure should not block auth.
   }
@@ -74,6 +101,7 @@ export async function loadUserState(userId: string): Promise<UserState | null> {
   if (inflight) return inflight;
 
   const loadPromise = (async (): Promise<UserState | null> => {
+    const gen = await userCacheGen(userId);
     const [userRes, overridesRes] = await Promise.all([
       query(`SELECT is_active, token_version, role, is_admin, email FROM users WHERE id = $1`, [userId]),
       query(`SELECT capability, effect FROM user_capability_overrides WHERE user_id = $1`, [userId]),
@@ -88,7 +116,7 @@ export async function loadUserState(userId: string): Promise<UserState | null> {
       cap_overrides: overridesRes.rows.filter((r: any) => r.effect !== 'DENY').map((r: any) => r.capability as string),
       cap_denies:    overridesRes.rows.filter((r: any) => r.effect === 'DENY').map((r: any) => r.capability as string),
     };
-    await cacheUserState(userId, state);
+    await setUserCacheIfCurrent(userId, gen, key, state, USER_STATE_TTL_SEC);
     return state;
   })();
 
@@ -100,9 +128,15 @@ export async function loadUserState(userId: string): Promise<UserState | null> {
   }
 }
 
-export function invalidateUserStateCache(userId: string): Promise<number> {
+export function invalidateUserStateCache(userId: string): Promise<unknown> {
   userStateInflight.delete(userId);
-  return redis.del(`user_state:${userId}`, `${AUTH_PROFILE_PREFIX}:${userId}`).catch(() => 0);
+  /* Bump first (same MULTI): a load that started before this can no longer write back. */
+  return redis.multi()
+    .incr(genKey(userId))
+    .expire(genKey(userId), GEN_TTL_SEC)
+    .del(`user_state:${userId}`, `${AUTH_PROFILE_PREFIX}:${userId}`)
+    .exec()
+    .catch(() => null);
 }
 
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -181,6 +215,21 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
       if (isAdminUser(req.user)) { next(); return; }
       res.status(403).json({ error: 'Admin permissions required' });
     });
+}
+
+/**
+ * 管理者パネルアクセス (can_admin) = view everything + day-to-day edits. Deleting is for a
+ * true admin only: every DELETE, and the one delete that is a POST (bulk-delete). Mounted
+ * right after requireAdmin on both /api/admin routers, so a new delete endpoint is covered
+ * without anyone remembering to guard it. Archive stays allowed — it is reversible.
+ */
+export function blockDelegatedDeletes(req: Request, res: Response, next: NextFunction): void {
+  if (isAdminUser(req.user)) { next(); return; }
+  if (req.method === 'DELETE' || /\/bulk-delete\/?$/.test(req.path)) {
+    res.status(403).json({ error: '削除は管理者のみ実行できます' });
+    return;
+  }
+  next();
 }
 
 /**

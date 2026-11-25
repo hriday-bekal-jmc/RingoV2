@@ -190,6 +190,7 @@ function RolesPanel({ roles, onClose, showToast }: {
   const [editJa, setEditJa] = useState('');
   const [newJa, setNewJa] = useState('');
   const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
+  const canDelete = useAuth().isAdmin;   // deletes are full-admin only (server: blockDelegatedDeletes)
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ['admin', 'roles'] });
@@ -302,7 +303,7 @@ function RolesPanel({ roles, onClose, showToast }: {
                       <div className="flex items-center gap-2 justify-end">
                         <ReorderArrows i={i} n={roles.length} disabled={reorderMutation.isPending} onMove={(dir) => move(i, dir)} />
                         <button onClick={() => startEdit(r)} className="text-xs text-warmgray-400 hover:text-ringo-500 transition-colors">編集</button>
-                        {!r.is_system && (
+                        {!r.is_system && canDelete && (
                           <button onClick={() => setConfirmDeleteCode(r.code)} className="text-xs text-warmgray-300 hover:text-red-500 transition-colors">削除</button>
                         )}
                       </div>
@@ -449,6 +450,10 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
   const isNew = !user;
   const { user: authUser } = useAuth();
   const isSuperAdmin = Boolean(authUser?.is_admin);
+  /* 管理者パネルアクセス only: the server refuses permission / admin / 有効 changes, and any
+     change to a full admin's account. Lock those controls instead of failing on save. */
+  const locked = !isSuperAdmin;
+  const targetLocked = locked && Boolean(user?.is_admin);
   const queryClient = useQueryClient();
   const [showSlots, setShowSlots] = useState(false);
   const [slotsOpened, setSlotsOpened] = useState(false);   // mount editor once, keep mounted so edits survive collapse
@@ -799,7 +804,9 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
               role="switch"
               aria-checked={form.is_admin}
               onClick={() => set('is_admin', !form.is_admin)}
-              className={`relative h-6 w-11 rounded-full transition-colors ${form.is_admin ? 'bg-ringo-500' : 'bg-warmgray-300'}`}
+              disabled={locked}
+              title={locked ? (lang === 'en' ? 'Admin only' : '管理者のみ変更できます') : undefined}
+              className={`relative h-6 w-11 rounded-full transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${form.is_admin ? 'bg-ringo-500' : 'bg-warmgray-300'}`}
             >
               <span
                 className={`absolute top-[3px] left-[3px] h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform duration-200 ${form.is_admin ? 'translate-x-[20px]' : 'translate-x-0'}`}
@@ -813,7 +820,8 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                 id="is_active"
                 checked={form.is_active}
                 onChange={(e) => set('is_active', e.target.checked)}
-                className="w-4 h-4 accent-ringo-500"
+                disabled={locked}
+                className="w-4 h-4 accent-ringo-500 disabled:opacity-50"
               />
               <label htmlFor="is_active" className="text-sm font-medium text-warmgray-700">{t('admin_field_active')}</label>
             </div>
@@ -946,7 +954,7 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
                 // A ROLE grant is only a default: the admin may switch it off for this
                 // one person, which is stored as an explicit DENY.
                 const viaAdmin = form.is_admin;
-                const implied  = viaAdmin;
+                const implied  = viaAdmin || locked;   // locked: delegated admins cannot grant
                 const on = viaAdmin || capOverrides.includes(cap);
                 return (
                   <label key={cap} className={`flex items-start gap-3 select-none group ${implied ? 'opacity-60' : 'cursor-pointer'}`}>
@@ -1027,12 +1035,17 @@ function UserModal({ user, departments, allUsers, onClose, onSave, isSaving, sho
           </div>
         )}
 
+        {targetLocked && (
+          <p className="text-xs text-amber-700 text-right">
+            {lang === 'en' ? 'Admin accounts can only be changed by an admin.' : '管理者アカウントは管理者のみ変更できます。'}
+          </p>
+        )}
         <div className="flex justify-end gap-3 pt-2">
           <button className="btn-outline" onClick={requestClose}>{t('btn_cancel')}</button>
           <button
             className="btn-primary"
             onClick={handleSave}
-            disabled={isSaving || flushing || !form.full_name || !form.email
+            disabled={isSaving || flushing || targetLocked || !form.full_name || !form.email
               /* 定期区間 half-filled would silently clear it — the red hint says why. */
               || (!!form.pass_from.trim()) !== (!!form.pass_to.trim())}
           >
@@ -1211,6 +1224,7 @@ export default function UsersTab({ showToast }: {
     ),
   });
 
+  const authIsAdmin = useAuth().isAdmin;   // 削除 / 無効化 are full-admin only
   const deleteUser = useMutation({
     mutationFn: async ({ id, hard }: { id: string; hard: boolean }) =>
       (await apiClient.delete(`/admin/users/${id}${hard ? '?hard=true' : ''}`)).data,
@@ -1546,7 +1560,7 @@ export default function UsersTab({ showToast }: {
                       >
                         編集
                       </button>
-                      <InlineConfirm
+                      {authIsAdmin && <InlineConfirm
                         isActive={confirmingId === u.id}
                         onTrigger={() => setConfirmingId(u.id)}
                         onConfirm={() => deleteUser.mutate({ id: u.id, hard: true })}
@@ -1566,7 +1580,7 @@ export default function UsersTab({ showToast }: {
                             {t('admin_disable_only')}
                           </button>
                         }
-                      />
+                      />}
                     </div>
                   </td>
                 </tr>

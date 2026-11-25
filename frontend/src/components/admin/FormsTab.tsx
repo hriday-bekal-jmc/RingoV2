@@ -4,6 +4,7 @@
 // original schema reference, so editing never breaks existing data.
 
 import { useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import apiClient from '../../services/apiClient';
 import { useLang } from '../../context/LanguageContext';
@@ -240,6 +241,7 @@ interface TemplateVersion {
 // Main tab — list of templates
 // ─────────────────────────────────────────────────────────────────────────────
 export default function FormsTab({ showToast }: { showToast: (m: string, t?: 'success' | 'error' | 'info') => void }) {
+  const canDelete = useAuth().isAdmin;   // deletes are full-admin only
   const { lang } = useLang();
   const queryClient = useQueryClient();
   const [confirmingDeleteId, setConfirmingDeleteId] = useState<string | null>(null);
@@ -379,7 +381,7 @@ export default function FormsTab({ showToast }: { showToast: (m: string, t?: 'su
                   {t.is_active ? (lang === 'en' ? 'Deactivate' : '無効化') : (lang === 'en' ? 'Activate' : '有効化')}
                 </button>
                 {/* Hard delete only when zero apps reference this template AND not protected */}
-                {t.application_count === 0 && !t.is_protected && (
+                {canDelete && t.application_count === 0 && !t.is_protected && (
                   <InlineConfirm
                     isActive={confirmingDeleteId === t.id}
                     onTrigger={() => setConfirmingDeleteId(t.id)}

@@ -6,8 +6,9 @@ import { OAuth2Client } from 'google-auth-library';
 import { query, withTransaction } from '../config/db';
 import {
   AUTH_PROFILE_PREFIX,
-  cacheUserState,
   invalidateUserStateCache,
+  userCacheGen,
+  setUserCacheIfCurrent,
   loadUserState,
   requireAuth,
   type JwtPayload, TokenPayload,
@@ -15,10 +16,17 @@ import {
 import { authLimiter } from '../middlewares/rateLimit';
 import { env, SUPER_ADMIN_EMAILS, MASTER_ADMIN_EMAILS } from '../config/env';
 import { downloadGoogleAvatar } from './avatarRoutes';
-import { getJsonCache, setJsonCache } from '../services/cache';
+import { getJsonCache } from '../services/cache';
 import { isValidGChatWebhook, sendGChat } from '../services/gchatService';
 import { invalidateAdminReferenceCache } from '../services/adminReferenceCache';
 import { insertOutboxEvent } from '../services/eventOutbox';
+import { writeAudit } from '../services/auditLog';
+
+/* Auth events never block the response: a failed audit write is only logged. */
+const auditAuth = (req: Request, action: string, userId: string | null, metadata: Record<string, unknown>): void => {
+  writeAudit({ action, entityType: 'user', entityId: userId, actorId: action === 'LOGIN_FAILED' ? null : userId, metadata }, req)
+    .catch((e) => console.error(`[audit] ${action} log failed:`, e));
+};
 
 const router = Router();
 const AUTH_PROFILE_TTL_SEC = 5 * 60;
@@ -88,7 +96,12 @@ async function issueToken(
     department_id: user.department_id,
     tv,
   };
-  await cacheUserState(user.id, { is_active: true, token_version: tv, role: user.role, is_admin: isAdmin });
+  /* Do NOT write user_state here. It used to be seeded with a PARTIAL state (no
+     cap_overrides), so for the 60s TTL after every login the server treated the user
+     as having no per-user grants: a 管理者パネルアクセス / 精算管理 user got 403 on
+     every admin / accounting call until the entry expired ("works after a while").
+     Drop both cached entries instead; the first request loads the full state. */
+  await invalidateUserStateCache(user.id);
   return jwt.sign(payload, process.env.JWT_SECRET as string, { expiresIn: '7d' });
 }
 
@@ -101,6 +114,7 @@ async function loadAuthProfile(userId: string): Promise<Record<string, unknown> 
   if (inflight) return inflight;
 
   const loadPromise = (async (): Promise<Record<string, unknown> | null> => {
+    const gen = await userCacheGen(userId);
     const [profileRes, overridesRes] = await Promise.all([
       query(
         `SELECT u.id, u.full_name, u.email, u.role, u.is_admin, u.department_id, u.avatar_url,
@@ -124,7 +138,7 @@ async function loadAuthProfile(userId: string): Promise<Record<string, unknown> 
     // Split by effect so the client mirrors the server's precedence (deny wins).
     user.cap_overrides = overridesRes.rows.filter((r: any) => r.effect !== 'DENY').map((r: any) => r.capability as string);
     user.cap_denies    = overridesRes.rows.filter((r: any) => r.effect === 'DENY').map((r: any) => r.capability as string);
-    await setJsonCache(key, user, AUTH_PROFILE_TTL_SEC);
+    await setUserCacheIfCurrent(userId, gen, key, user, AUTH_PROFILE_TTL_SEC);
     return user;
   })();
 
@@ -179,6 +193,7 @@ router.post('/login', authLimiter, async (req: Request, res: Response): Promise<
     );
 
     if (result.rows.length === 0) {
+      auditAuth(req, 'LOGIN_FAILED', null, { method: 'password', email: email.toLowerCase().trim().slice(0, 200), reason: 'unknown_email' });
       res.status(401).json({ error: 'メールアドレスまたはパスワードが正しくありません' }); return;
     }
 
@@ -186,18 +201,24 @@ router.post('/login', authLimiter, async (req: Request, res: Response): Promise<
 
     // Account exists but is disabled or hard-deleted — tell the user so they can contact admin.
     if (!user.is_active || user.deleted_at) {
+      auditAuth(req, 'LOGIN_FAILED', user.id, { method: 'password', email: user.email, reason: 'account_disabled' });
       res.status(401).json({ error: 'このアカウントは無効化されています。管理者にお問い合わせください。' }); return;
     }
 
     if (!user.password_hash) {
+      auditAuth(req, 'LOGIN_FAILED', user.id, { method: 'password', email: user.email, reason: 'google_only' });
       res.status(401).json({ error: 'このアカウントはGoogleログインのみ対応しています' }); return;
     }
 
     const valid = await argon2.verify(user.password_hash, password);
-    if (!valid) { res.status(401).json({ error: 'メールアドレスまたはパスワードが正しくありません' }); return; }
+    if (!valid) {
+      auditAuth(req, 'LOGIN_FAILED', user.id, { method: 'password', email: user.email, reason: 'wrong_password' });
+      res.status(401).json({ error: 'メールアドレスまたはパスワードが正しくありません' }); return;
+    }
 
     const token = await issueToken(user);
     notifyMasterLogin(user, req, 'password');
+    auditAuth(req, 'LOGIN', user.id, { method: 'password' });
     /* Return the SAME shape /auth/me does — this used to hand-assemble six fields and
        omit department_name, nav_pages, daily_allowance_rate and the capability lists.
        Anything reading those was wrong until the next /auth/me: the 参加者 picker lost
@@ -227,6 +248,7 @@ router.patch('/me', requireAuth, async (req: Request, res: Response): Promise<vo
   if (!full_name?.trim()) { res.status(400).json({ error: '名前を入力してください' }); return; }
   try {
     const userId = req.user!.id;
+    const prev = await query(`SELECT full_name FROM users WHERE id = $1`, [userId]);
     const result = await query(
       `UPDATE users SET full_name = $1, updated_at = CURRENT_TIMESTAMP
        WHERE id = $2 AND is_active = TRUE
@@ -235,6 +257,10 @@ router.patch('/me', requireAuth, async (req: Request, res: Response): Promise<vo
     );
     if (result.rows.length === 0) { res.status(404).json({ error: 'ユーザーが見つかりません' }); return; }
     await invalidateUserStateCache(userId);
+    void invalidateAdminReferenceCache('users'); // open ユーザー管理 pages refresh live
+    if (prev.rows[0]?.full_name !== full_name.trim()) {
+      auditAuth(req, 'PROFILE_UPDATE', userId, { changes: { full_name: { from: prev.rows[0]?.full_name ?? null, to: full_name.trim() } } });
+    }
     res.json({ user: result.rows[0] });
   } catch {
     res.status(500).json({ error: '更新に失敗しました' });
@@ -260,6 +286,8 @@ router.patch('/me/commuter-pass', requireAuth, async (req: Request, res: Respons
     );
     if (r.rows.length === 0) { res.status(404).json({ error: 'ユーザーが見つかりません' }); return; }
     await invalidateUserStateCache(req.user!.id);
+    void invalidateAdminReferenceCache('users'); // open ユーザー管理 pages refresh live
+    auditAuth(req, 'PROFILE_UPDATE', req.user!.id, { changes: { commuter_pass: { from: null, to: pass } } });
     res.json({ commuter_pass: r.rows[0].commuter_pass });
   } catch {
     res.status(500).json({ error: '更新に失敗しました' });
@@ -335,7 +363,12 @@ router.patch('/me/notifications', requireAuth, async (req: Request, res: Respons
 // Avatar endpoints moved to /api/avatars/ (avatarRoutes.ts)
 
 // POST /auth/logout
-router.post('/logout', (_req: Request, res: Response): void => {
+router.post('/logout', (req: Request, res: Response): void => {
+  try {
+    const t = req.cookies?.token as string | undefined;
+    const id = t ? (jwt.verify(t, process.env.JWT_SECRET as string) as { id?: string }).id : undefined;
+    if (id) auditAuth(req, 'LOGOUT', id, {});
+  } catch { /* expired / invalid cookie: nothing to attribute */ }
   res.clearCookie('token', { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'strict' });
   res.json({ message: 'ログアウトしました' });
 });
@@ -434,6 +467,7 @@ router.get('/google/callback', authLimiter, async (req: Request, res: Response):
       const tokenHd = (hd ?? '').toLowerCase();
       const emailDomain = normalizedEmail.split('@')[1]?.toLowerCase() ?? '';
       if (tokenHd !== allowed || emailDomain !== allowed) {
+        auditAuth(req, 'LOGIN_FAILED', null, { method: 'google', email: normalizedEmail.slice(0, 200), reason: 'domain_not_allowed' });
         res.redirect(`${FRONTEND}/login?error=domain_not_allowed`);
         return;
       }
@@ -453,8 +487,10 @@ router.get('/google/callback', authLimiter, async (req: Request, res: Response):
       );
     }
 
+    let createdUser = false;
     if (userRes.rows.length === 0) {
       // New user — no avatar yet; will be downloaded below
+      createdUser = true;
       userRes = await query(
         `INSERT INTO users (full_name, email, google_oauth_sub, google_picture_url, role, is_active)
          VALUES ($1, $2, $3, $4, 'MEMBER', TRUE)
@@ -502,11 +538,18 @@ router.get('/google/callback', authLimiter, async (req: Request, res: Response):
     }
 
     const user = userRes.rows[0] as UserRow;
-    if (!user.is_active) { res.redirect(`${FRONTEND}/login?error=account_disabled`); return; }
+    if (!user.is_active) {
+      auditAuth(req, 'LOGIN_FAILED', user.id, { method: 'google', email: user.email, reason: 'account_disabled' });
+      res.redirect(`${FRONTEND}/login?error=account_disabled`); return;
+    }
 
     await invalidateUserStateCache(user.id);
+    /* First Google login auto-creates the account: without this, admins only saw the
+       new user after reloading ユーザー管理. */
+    if (createdUser) void invalidateAdminReferenceCache('users');
     const token = await issueToken(user);
     notifyMasterLogin(user, req, 'google');
+    auditAuth(req, 'LOGIN', user.id, { method: 'google', ...(createdUser ? { first_login: true } : {}) });
     await loadAuthProfile(user.id);
     res.cookie('token', token, COOKIE_OPTS);
     const next = safeNext(req.cookies?.oauth_next);

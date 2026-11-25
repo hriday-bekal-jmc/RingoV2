@@ -3,7 +3,8 @@ import argon2 from 'argon2';
 import { query, withTransaction, pool } from '../../config/db';
 import { invalidateUserStateCache, requireSuperAdmin, isAdminUser } from '../../middlewares/authMiddleware';
 import { insertOutboxEvent } from '../../services/eventOutbox';
-import { SUPER_ADMIN_EMAILS } from '../../config/env';
+import { writeAudit, diffFields } from '../../services/auditLog';
+import { SUPER_ADMIN_EMAILS, MASTER_ADMIN_EMAILS } from '../../config/env';
 import { invalidateAdminReferenceCache } from '../../services/adminReferenceCache';
 import { validateBody } from '../../middlewares/validate';
 import { isValidGChatWebhook } from '../../services/gchatService';
@@ -68,6 +69,25 @@ router.get('/users', async (_req: Request, res: Response): Promise<void> => {
 });
 
 /**
+ * A delegated admin (管理者パネルアクセス) must not modify an account that holds MORE
+ * privilege than they do — otherwise they could set a full admin's email or password and
+ * sign in as them. Covers every write under /users/:id (profile, slots, 日当, notifications).
+ */
+router.use('/users/:id', async (req: Request, res: Response, next) => {
+  if (req.method === 'GET' || isAdminUser(req.user)) { next(); return; }
+  try {
+    const t = await query(`SELECT email, is_admin FROM users WHERE id = $1`, [req.params.id]);
+    const row = t.rows[0] as { email: string; is_admin: boolean } | undefined;
+    const email = String(row?.email ?? '').toLowerCase();
+    if (row && (row.is_admin || SUPER_ADMIN_EMAILS.has(email) || MASTER_ADMIN_EMAILS.has(email))) {
+      res.status(403).json({ error: '管理者アカウントの変更は管理者のみ実行できます' });
+      return;
+    }
+  } catch { /* malformed id etc.: the route itself answers */ }
+  next();
+});
+
+/**
  * Only a true admin may grant/revoke the admin flag. A delegated admin
  * (can_admin) can manage users but must not be able to mint admins — otherwise
  * the delegation boundary is decorative. Returns true if the request was rejected.
@@ -113,6 +133,10 @@ router.post('/users', validateBody(createUserSchema), async (req: Request, res: 
        is_active ?? true, dailyRate, nav_pages ?? ['/dashboard'], work_location_id ?? null,
        (kot_employee_code ?? '').trim() || null],
     );
+    await writeAudit({
+      action: 'USER_CREATE', entityType: 'user', entityId: created.rows[0].id as string,
+      metadata: { full_name, email: email.toLowerCase().trim(), is_admin: is_admin ?? false, nav_pages: nav_pages ?? ['/dashboard'] },
+    }, req);
     void invalidateAdminReferenceCache('users', 'routes');
     res.status(201).json({ id: created.rows[0].id as string, message: 'ユーザーを作成しました' });
   } catch (err: unknown) {
@@ -128,7 +152,6 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
   const { id } = req.params;
   const { full_name, email, role, is_admin, department_id, work_location_id, password, is_active,
           daily_allowance_rate, nav_pages, kot_employee_code, commuter_pass } = req.body as UpdateUserBody;
-  if (blockedAdminFlagChange(req, res, is_admin)) return;
 
   try {
     // ─── SUPER ADMIN SAFEGUARD ───
@@ -148,7 +171,9 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
     }
 
     const beforeRes = await query(
-      `SELECT full_name, email, role, is_admin, department_id, is_active FROM users WHERE id = $1`,
+      `SELECT full_name, email, role, is_admin, department_id, is_active,
+              daily_allowance_rate, work_location_id, nav_pages, kot_employee_code, commuter_pass
+         FROM users WHERE id = $1`,
       [id],
     );
     const before = beforeRes.rows[0] as {
@@ -157,6 +182,14 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
     } | undefined;
     if (!before) {
       res.status(404).json({ error: 'User not found' });
+      return;
+    }
+    /* The edit modal always sends is_admin / is_active. Compare with the current value:
+       an unchanged flag is not a change, and rejecting it used to make every save by a
+       delegated admin fail. 有効/無効 is a delete in disguise, so it is admin-only too. */
+    if (is_admin !== undefined && is_admin !== before.is_admin && blockedAdminFlagChange(req, res, is_admin)) return;
+    if (is_active !== undefined && is_active !== before.is_active && !isAdminUser(req.user)) {
+      res.status(403).json({ error: '有効・無効の切り替えは管理者のみ実行できます' });
       return;
     }
     const roleChanged       = before && role !== undefined && before.role !== role;
@@ -232,6 +265,20 @@ router.patch('/users/:id', validateBody(updateUserSchema), async (req: Request, 
           }
         }
         await client.query(q, params);
+        /* 監査ログ, in the same transaction as the change. Password: the fact, never the value. */
+        const changes: Record<string, unknown> = diffFields(before as unknown as Record<string, unknown>, {
+          full_name, email: email?.toLowerCase().trim(), role, is_admin, department_id, is_active,
+          daily_allowance_rate, work_location_id, nav_pages,
+          kot_employee_code: kot_employee_code === undefined ? undefined : ((kot_employee_code ?? '').trim() || null),
+          commuter_pass,
+        });
+        if (passwordChanged) changes.password = { from: '•••', to: '変更' };
+        if (adminChanged) {
+          await writeAudit({ action: is_admin ? 'ADMIN_GRANTED' : 'ADMIN_REVOKED', entityType: 'user', entityId: String(id), metadata: {} }, req, client);
+        }
+        if (Object.keys(changes).length > 0) {
+          await writeAudit({ action: 'USER_UPDATE', entityType: 'user', entityId: String(id), metadata: { changes } }, req, client);
+        }
         /* A role change used to overwrite daily_allowance_rate from allowance_rates,
            which silently threw away a per-user 日当 the admin had just set. Now that
            the rate is edited per user, the role has no say in it. */
@@ -333,6 +380,10 @@ router.delete('/users/:id', async (req: Request, res: Response): Promise<void> =
         [req.params.id],
       );
     }
+    await writeAudit({
+      action: 'USER_DELETE', entityType: 'user', entityId: String(req.params.id),
+      metadata: { hard: req.query.hard === 'true', email: targetRes.rows[0]?.email ?? null },
+    }, req);
     await invalidateUserStateCache(String(req.params.id));
     // Also refresh the ADMIN side: invalidateUserStateCache only reaches the affected user,
     // so another admin's open 権限 tab kept showing the pre-change toggles.
@@ -455,6 +506,10 @@ router.put('/users/:id/capability-overrides', requireSuperAdmin, async (req: Req
 
   try {
     await withTransaction(async (client) => {
+      const prev = await client.query(
+        `SELECT capability, effect FROM user_capability_overrides WHERE user_id = $1 ORDER BY capability`,
+        [req.params.id],
+      );
       await client.query(
         `DELETE FROM user_capability_overrides WHERE user_id = $1`,
         [req.params.id],
@@ -470,6 +525,17 @@ router.put('/users/:id/capability-overrides', requireSuperAdmin, async (req: Req
           [req.params.id, req.user!.id, ...parsed.flatMap((c) => [c.capability, c.effect])],
         );
       }
+      /* 監査ログ: per capability, from → to (none / ALLOW / DENY). */
+      const was = new Map<string, string>(prev.rows.map((r: any) => [r.capability, r.effect]));
+      const now = new Map<string, string>(parsed.map((c) => [c.capability, c.effect]));
+      const changes: Record<string, { from: string; to: string }> = {};
+      for (const cap of new Set([...was.keys(), ...now.keys()])) {
+        const f = was.get(cap) ?? 'NONE', t = now.get(cap) ?? 'NONE';
+        if (f !== t) changes[cap] = { from: f, to: t };
+      }
+      if (Object.keys(changes).length > 0) {
+        await writeAudit({ action: 'PERMISSION_CHANGE', entityType: 'user', entityId: String(req.params.id), metadata: { changes } }, req, client);
+      }
       /* These rows ARE the permissions now (the role tier is gone), so the client's
          menus, nav and buttons all derive from them via /auth/me. Push, or the user
          keeps the old UI until their next tab focus. Server-side is already correct:
@@ -483,6 +549,7 @@ router.put('/users/:id/capability-overrides', requireSuperAdmin, async (req: Req
       });
     });
     await invalidateUserStateCache(String(req.params.id));
+    void invalidateAdminReferenceCache('users'); // open ユーザー管理 pages refresh live
     res.json({ capabilities: parsed });
   } catch (err) {
     // 23514 = CHECK violation. The only way to hit it here is a capability the app
@@ -526,6 +593,8 @@ router.put('/users/:id/approval-slots', validateBody(upsertUserSlotsSchema), asy
   const { slots } = req.body as UpsertUserSlotsBody;
   try {
     await withTransaction(async (client) => {
+      const prev = await client.query(
+        `SELECT slot_id, approver_id FROM user_approval_slots WHERE user_id = $1`, [req.params.id]);
       await client.query(
         `INSERT INTO user_approval_slots (user_id, slot_id, approver_id, updated_by)
          SELECT $1, unnest($2::uuid[]), unnest($3::uuid[]), $4
@@ -534,6 +603,23 @@ router.put('/users/:id/approval-slots', validateBody(upsertUserSlotsSchema), asy
         [req.params.id, slots.map(s => s.slot_id), slots.map(s => s.approver_id), req.user!.id],
       );
       await emitRouteChangedOutbox(client, [String(req.params.id)]); // durable, in-tx
+      /* 監査ログ: slot label + approver names, so the row reads without lookups. */
+      const was = new Map<string, string | null>(prev.rows.map((r: any) => [String(r.slot_id), r.approver_id ?? null]));
+      const changed = slots.filter((s) => (was.get(s.slot_id) ?? null) !== (s.approver_id ?? null));
+      if (changed.length > 0) {
+        const names = await client.query(
+          `SELECT id::text, full_name AS name FROM users WHERE id = ANY($1::uuid[])
+           UNION ALL SELECT id::text, label_ja FROM approval_slots WHERE id = ANY($2::uuid[])`,
+          [changed.flatMap((s) => [s.approver_id, was.get(s.slot_id)]).filter(Boolean), changed.map((s) => s.slot_id)],
+        );
+        const n = new Map<string, string>(names.rows.map((r: any) => [r.id, r.name]));
+        const changes: Record<string, { from: string | null; to: string | null }> = {};
+        for (const s of changed) {
+          const from = was.get(s.slot_id) ?? null;
+          changes[n.get(s.slot_id) ?? s.slot_id] = { from: from ? (n.get(from) ?? from) : null, to: s.approver_id ? (n.get(s.approver_id) ?? s.approver_id) : null };
+        }
+        await writeAudit({ action: 'ROUTE_SLOTS_UPDATE', entityType: 'user', entityId: String(req.params.id), metadata: { changes } }, req, client);
+      }
     });
     void invalidateUserChainPreviews(String(req.params.id));
     res.json({ message: 'スロットを更新しました' });
@@ -607,6 +693,7 @@ router.post('/users/:id/daily-rates', async (req: Request, res: Response): Promi
        VALUES ($1, 'DAILY_RATE_SCHEDULED', 'user', $2, $3::jsonb)`,
       [req.user!.id, req.params.id, JSON.stringify({ effective_from, amount })],
     );
+    void invalidateAdminReferenceCache('users'); // open ユーザー管理 pages refresh live
     res.json({ ok: true });
   } catch (err) {
     console.error('[admin] daily-rate save failed:', err);
@@ -631,6 +718,7 @@ router.delete('/users/:id/daily-rates/:date', async (req: Request, res: Response
          VALUES ($1, 'DAILY_RATE_UNSCHEDULED', 'user', $2, $3::jsonb)`,
         [req.user!.id, req.params.id, JSON.stringify({ effective_from: date })],
       );
+      void invalidateAdminReferenceCache('users'); // open ユーザー管理 pages refresh live
     }
     res.json({ ok: true });
   } catch (err) {

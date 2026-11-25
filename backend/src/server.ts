@@ -45,6 +45,7 @@ import devRoutes from './routes/devRoutes';
 // TEMP diagnostic — remove with src/middlewares/requestTiming.ts
 import { requestTiming, instrumentRedis } from './middlewares/requestTiming';
 import { referenceRevalidation } from './middlewares/referenceRevalidation';
+import { auditAdminChanges } from './middlewares/auditAdminChanges';
 
 const app: Application = express();
 const PORT = env.PORT;
@@ -146,6 +147,7 @@ app.use('/api/templates',    templateRoutes);
 app.use('/api/applications', applicationRoutes);
 app.use('/api/approvals',    approvalRoutes);
 app.use('/api/settlements',  settlementRoutes);
+app.use('/api/admin',        auditAdminChanges);     // 監査ログ safety net: every successful admin write
 app.use('/api/admin',        adminRoutes);
 app.use('/api/admin',        formTemplateRoutes);    // form-templates CRUD + versioning
 app.use('/api',              permissionsRoutes);     // GET /api/permissions

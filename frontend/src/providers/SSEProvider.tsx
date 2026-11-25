@@ -154,7 +154,7 @@ function keysForPermissionsUpdated(): KeyList {
 const ADMIN_REF_KEYS: Record<string, KeyList> = {
   // ['admin','user-overrides'] = per-user capability grants, edited in the same tab as the
   // user itself, so a change to either must refresh both.
-  users:         [['admin', 'users'], ['admin', 'user-overrides']],
+  users:         [['admin', 'users'], ['admin', 'user-overrides'], ['userDailyRates']],
   // Two separate department queries exist (the editor and a lighter picker list). Missing the
   // second is what left ["admin","departments-list"] uncovered in the diagnostics report —
   // a reminder that "I mapped departments" is not the same as "I mapped every department key".
@@ -247,6 +247,17 @@ export const ALL_INVALIDATED_KEYS: string[] = [
   ...keysForRouteChanged(),
 ].map((k) => JSON.stringify(k));
 
+/* Reconnect policy. EventSource retries on its own after a dropped connection, but if
+   the server ever answers with a non-200 (503 "busy", 401 during a deploy restart...)
+   the browser closes the stream FOR GOOD: the tab then stays silent until a reload,
+   the "I only see changes after logging out and in" symptom. We take over from there
+   with capped exponential backoff + jitter, and reconnect at once when the tab is
+   shown again or the network returns. */
+const RETRY_BASE_MS = 1_000;
+const RETRY_MAX_MS  = 30_000;
+const backoffMs = (attempt: number): number =>
+  Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** attempt) * (0.5 + Math.random() / 2);
+
 // ─── Batched invalidation ────────────────────────────────────────────────────
 //
 // Coalesce all invalidation requests in a 50ms window so a burst of events
@@ -293,9 +304,6 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     if (!isAuthenticated) return;
     if (esRef.current) return; // StrictMode double-invoke guard
 
-    const es = new EventSource(SSE_URL, { withCredentials: true });
-    esRef.current = es;
-
     const debounced = createDebouncedInvalidator(queryClient);
     // Dev diagnostics (no-ops unless /dev/diagnostics is opened).
     registerCoveredKeys(ALL_INVALIDATED_KEYS);
@@ -340,15 +348,6 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
       enqueue('ROUTE_CHANGED', keysForRouteChanged());
     };
 
-    es.addEventListener('APPROVAL_ACTION',       onApprovalAction);
-    es.addEventListener('APPLICATION_SUBMITTED', onAppSubmitted);
-    es.addEventListener('APPLICATION_CHANGED',   onAppChanged);
-    es.addEventListener('SETTLEMENT_ACTION',     onSettlementAction);
-    es.addEventListener('CSV_EXPORT_READY',      onCsvReady);
-    es.addEventListener('PERMISSIONS_UPDATED',   onPermissionsUpdated);
-    es.addEventListener('ADMIN_REF_UPDATED',     onAdminRefUpdated);
-    es.addEventListener('TEMPLATE_UPDATED',      onTemplateUpdated);
-    es.addEventListener('ROUTE_CHANGED',         onRouteChanged);
 
     // ── Admin changed THIS user's profile (role / dept / active / password) ─
     // Backend emits via outbox → emitToUsers([userId], 'user-state-changed').
@@ -357,29 +356,93 @@ export function SSEProvider({ children }: { children: React.ReactNode }) {
     const onUserStateChanged = (): void => {
       window.dispatchEvent(new CustomEvent('ringo:user-state-changed'));
     };
-    es.addEventListener('user-state-changed', onUserStateChanged);
+
+    const LISTENERS: Array<[string, (e: MessageEvent) => void]> = [
+      ['APPROVAL_ACTION',       onApprovalAction],
+      ['APPLICATION_SUBMITTED', onAppSubmitted],
+      ['APPLICATION_CHANGED',   onAppChanged],
+      ['SETTLEMENT_ACTION',     onSettlementAction],
+      ['CSV_EXPORT_READY',      onCsvReady],
+      ['PERMISSIONS_UPDATED',   onPermissionsUpdated],
+      ['ADMIN_REF_UPDATED',     onAdminRefUpdated],
+      ['TEMPLATE_UPDATED',      onTemplateUpdated],
+      ['ROUTE_CHANGED',         onRouteChanged],
+      ['user-state-changed',    onUserStateChanged],
+    ];
+
+    /* After any gap, refetch everything SSE would have refreshed. Per-user outbox events
+       are replayed via Last-Event-ID, but broadcasts (ADMIN_REF_UPDATED, TEMPLATE_UPDATED...)
+       are not, so whatever happened while we were offline would otherwise stay stale.
+       invalidateQueries only refetches queries that are on screen; the rest are just
+       marked stale. */
+    const resync = (): void => {
+      enqueue('SSE_RESYNC', ALL_INVALIDATED_KEYS.map((k) => JSON.parse(k) as unknown[]));
+      onUserStateChanged(); // own permissions / nav pages too
+    };
+
+    let disposed = false;
+    let attempt = 0;
+    let hadGap = false;
+    let retryTimer: number | null = null;
+
+    const detach = (es: EventSource): void => {
+      for (const [name, fn] of LISTENERS) es.removeEventListener(name, fn as EventListener);
+      es.onopen = null;
+      es.onerror = null;
+      es.close();
+    };
+    const connect = (): void => {
+      const es = new EventSource(SSE_URL, { withCredentials: true });
+      esRef.current = es;
+      for (const [name, fn] of LISTENERS) es.addEventListener(name, fn as EventListener);
+      es.onopen = (): void => {
+        attempt = 0;
+        if (hadGap) { hadGap = false; resync(); }
+      };
+      es.onerror = (): void => {
+        hadGap = true;
+        // CONNECTING = the browser is retrying by itself; CLOSED = it gave up.
+        const closed = es.readyState === EventSource.CLOSED;
+        if (closed) scheduleReconnect();
+        if (import.meta.env.DEV) {
+          // eslint-disable-next-line no-console
+          console.warn('[SSE] connection lost:', closed ? 'reconnecting with backoff' : 'browser retrying');
+        }
+      };
+    };
+    const reconnectNow = (): void => {
+      if (disposed) return;
+      if (retryTimer !== null) { window.clearTimeout(retryTimer); retryTimer = null; }
+      if (esRef.current) detach(esRef.current);
+      connect();
+    };
+    const scheduleReconnect = (): void => {
+      if (disposed || retryTimer !== null) return;
+      retryTimer = window.setTimeout(() => { retryTimer = null; reconnectNow(); }, backoffMs(attempt++));
+    };
+    /* Tab shown again / network back: skip the remaining backoff. */
+    const onWake = (): void => {
+      if (document.visibilityState !== 'visible') return;
+      if (esRef.current?.readyState === EventSource.CLOSED) { attempt = 0; reconnectNow(); }
+    };
+
+    connect();
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('online', onWake);
 
     // On page hide / tab close, flush any pending invalidations so cached
     // state stays consistent if the user returns later.
     const onPageHide = (): void => debounced.flush();
     window.addEventListener('pagehide', onPageHide);
 
-    es.onerror = (): void => {
-      // EventSource auto-reconnects (Last-Event-ID carries cursor server-side).
-      if (import.meta.env.DEV) {
-        // eslint-disable-next-line no-console
-        console.warn('[SSE] connection lost — browser will retry automatically');
-      }
-    };
-
     return () => {
+      disposed = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       debounced.flush();
       window.removeEventListener('pagehide', onPageHide);
-      es.removeEventListener('PERMISSIONS_UPDATED', onPermissionsUpdated);
-      es.removeEventListener('ADMIN_REF_UPDATED', onAdminRefUpdated);
-      es.removeEventListener('TEMPLATE_UPDATED', onTemplateUpdated);
-      es.removeEventListener('ROUTE_CHANGED', onRouteChanged);
-      es.close();
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('online', onWake);
+      if (esRef.current) detach(esRef.current);
       esRef.current = null;
     };
   }, [isAuthenticated, queryClient]);

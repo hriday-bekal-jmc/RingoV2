@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { useAuth } from '../../context/AuthContext';
 import { useQuery, useInfiniteQuery, useMutation, useQueryClient, keepPreviousData } from '@tanstack/react-query';
 import { useScrollEnd } from '../../hooks/useScrollEnd';
 import { useDelayedLoading } from '../../hooks/useDelayedLoading';
@@ -31,6 +32,7 @@ const PAGE_APPS = 30;
 const ARCHIVABLE_STATUSES = new Set(['COMPLETED', 'REJECTED', 'CANCELLED']);
 
 export default function ApplicationsTab({ showToast }: { showToast: (m: string, t?: 'success' | 'error' | 'info') => void }) {
+  const canDelete = useAuth().isAdmin;   // 完全削除 is full-admin only (archive stays available)
   const queryClient = useQueryClient();
   const { t } = useLang();
   const [search, setSearch] = useState('');
@@ -272,13 +274,13 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
               <button onClick={() => setSelected(new Set())} className="btn-ghost text-xs">
                 選択解除
               </button>
-              <button
+              {canDelete && <button
                 onClick={() => setConfirmBulk(true)}
                 disabled={bulkDelete.isPending}
                 className="btn-danger text-xs"
               >
                 {bulkDelete.isPending ? '削除中…' : '完全に削除'}
-              </button>
+              </button>}
             </div>
           </div>
         )}
@@ -404,7 +406,7 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
                           アーカイブ
                         </button>
                       ) : null}
-                      {confirmingDeleteId === a.id ? (
+                      {!canDelete ? null : confirmingDeleteId === a.id ? (
                         <div className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1">
                           <span className="text-[10px] font-semibold text-red-700 whitespace-nowrap">削除?</span>
                           <button

@@ -20,6 +20,7 @@ import http from 'http';
 import { query } from '../config/db';
 import { requireAuth } from '../middlewares/authMiddleware';
 import { invalidateUserStateCache } from '../middlewares/authMiddleware';
+import { invalidateAdminReferenceCache } from '../services/adminReferenceCache';
 
 const router = Router();
 
@@ -166,6 +167,7 @@ router.post('/me', requireAuth, async (req: Request, res: Response): Promise<voi
 
     const newAvatarUrl = (result.rows[0] as { avatar_url?: string } | undefined)?.avatar_url;
     await invalidateUserStateCache(userId);
+    void invalidateAdminReferenceCache('users'); // open ユーザー管理 pages refresh live
     res.json({ avatar_url: newAvatarUrl });
   } catch {
     res.status(500).json({ error: 'アバターの保存に失敗しました' });
@@ -222,6 +224,7 @@ router.delete('/me', requireAuth, async (req: Request, res: Response): Promise<v
     }
 
     await invalidateUserStateCache(userId);
+    void invalidateAdminReferenceCache('users'); // open ユーザー管理 pages refresh live
     res.json({ avatar_url: newAvatarUrl });
   } catch {
     res.status(500).json({ error: 'アバターの削除に失敗しました' });

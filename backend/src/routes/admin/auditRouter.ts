@@ -38,7 +38,11 @@ router.get('/audit-logs/actions', async (_req: Request, res: Response): Promise<
   }
 });
 
-// GET /admin/audit-logs?action=&actor=&entity_id=&from=&to=&limit=&before_id=
+/* 申請 vs システム: what a row is ABOUT. Application trail = the record, its steps and its
+   files; everything else (logins, users, permissions, settings) is システム. */
+const APP_ENTITY_TYPES = ['application', 'approval_step', 'file'];
+
+// GET /admin/audit-logs?category=&action=&actor=&entity_id=&from=&to=&limit=&before_id=
 //
 // Keyset pagination on the bigserial id: it is monotonic with created_at, so `id < before_id`
 // is the same page boundary as a timestamp cursor without the tie-breaking.
@@ -49,6 +53,7 @@ router.get('/audit-logs', async (req: Request, res: Response): Promise<void> => 
   const from     = ((req.query.from      as string | undefined) ?? '').trim();
   const to       = ((req.query.to        as string | undefined) ?? '').trim();
   const beforeId = ((req.query.before_id as string | undefined) ?? '').trim();
+  const category = ((req.query.category  as string | undefined) ?? '').trim();
   const limit    = parsePageLimit(req.query.limit, 50, 200);
 
   try {
@@ -57,6 +62,10 @@ router.get('/audit-logs', async (req: Request, res: Response): Promise<void> => 
     let idx = 1;
 
     if (action)   { conditions.push(`l.action = $${idx++}`);                params.push(action); }
+    if (category === 'application' || category === 'system') {
+      conditions.push(`${category === 'system' ? 'NOT ' : ''}(l.entity_type = ANY($${idx++}::text[]))`);
+      params.push(APP_ENTITY_TYPES);
+    }
 
     // 実行者 takes a name or a user id; 申請 takes an app id, an id prefix, or a 申請番号.
     // Both shapes live in services/adminSearch so the branch is unit-tested — 申請 used to be
@@ -97,12 +106,16 @@ router.get('/audit-logs', async (req: Request, res: Response): Promise<void> => 
          -- Context, NOT a guess at the actor: rows with no recorded actor stay unattributed.
          applicant.full_name AS applicant_name,
          -- Who the route had asked for, when the metadata names an override
-         asg.full_name AS assigned_name
+         asg.full_name AS assigned_name,
+         -- The user a システム row is about (login / user edit / permission change).
+         target.full_name AS target_name,
+         host(l.ip_address) AS ip_address
        FROM audit_logs l
        LEFT JOIN users actor ON actor.id = ${ACTOR_EXPR}
        LEFT JOIN applications app ON l.entity_type = 'application' AND app.id = l.entity_id
        LEFT JOIN form_templates tmpl ON tmpl.id = app.template_id
        LEFT JOIN users applicant ON applicant.id = app.applicant_id
+       LEFT JOIN users target ON l.entity_type = 'user' AND target.id = l.entity_id
        LEFT JOIN users asg ON l.metadata->>'assigned_to' ~ '^[0-9a-fA-F-]{36}$'
                           AND asg.id = (l.metadata->>'assigned_to')::uuid
        ${whereSql}

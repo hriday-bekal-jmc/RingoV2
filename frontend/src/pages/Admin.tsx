@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import Layout from '../components/common/Layout';
 import Toast, { useToast } from '../components/common/Toast';
 import { useLang } from '../context/LanguageContext';
+import { useAuth } from '../context/AuthContext';
 import FormsTab                    from '../components/admin/FormsTab';
 import CommuteTab from '../components/admin/CommuteTab';
 import NotificationTemplatesTab   from '../components/admin/NotificationTemplatesTab';
@@ -36,6 +37,7 @@ export default function Admin() {
   }, [searchParams]);
   const { t, lang } = useLang();
   const { toast, show: showToast, dismiss } = useToast();
+  const { isAdmin } = useAuth();
 
   const TAB_CONFIG: { key: Tab; label: string; icon: string }[] = [
     { key: 'users',        label: t('admin_users_tab'),   icon: '👥' },
@@ -71,6 +73,16 @@ export default function Admin() {
             ))}
           </div>
         </div>
+
+        {/* 管理者パネルアクセス (not a full admin): server refuses deletes and permission
+            changes; say so once instead of letting buttons fail. */}
+        {!isAdmin && (
+          <p className="text-xs text-warmgray-500 bg-white/60 border border-white/70 rounded-xl px-3 py-2">
+            {lang === 'ja'
+              ? '閲覧・編集のみ — 削除、権限・管理者の付与、有効/無効の切り替え、管理者アカウントの変更は管理者のみ実行できます。'
+              : 'View & edit only — deleting, granting permissions or admin, enabling/disabling users and changing admin accounts are admin-only.'}
+          </p>
+        )}
 
         <div key={tab} className="animate-fade-up min-h-[60vh]">
           {tab === 'patterns'     && <PatternsTab showToast={showToast} />}
