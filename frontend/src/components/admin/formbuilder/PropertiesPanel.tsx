@@ -865,6 +865,44 @@ export default function PropertiesPanel({
               </Box>
             )}
 
+            {/* 件名の自動作成 — text field built by the server from the entered data
+                (backend services/subjectTemplate.ts); hidden from the input form. */}
+            {field.type === 'text' && !isChild && formLeaves && (
+              <Box tone="violet" title={en ? 'Build automatically' : '件名の自動作成'}>
+                <Field label={en ? 'Template' : 'テンプレート'}
+                       hint={en
+                         ? 'The field stays a normal input, but becomes optional: if the applicant leaves it empty, the detail page, lists and PDF show a 件名 built from this template. A typed 件名 always wins. {field} is replaced by that field’s value (choices show their label, dates as 12/5).'
+                         : '入力欄はそのまま表示されますが、任意入力になります。申請者が空欄のまま申請すると、詳細画面・一覧・PDFにはこのテンプレートで作成した件名が表示されます（入力した件名が常に優先）。{項目} の部分がその入力値に置き換わります（選択肢はラベル、日付は 12/5 形式）。'}>
+                  <input className="input text-xs w-full font-mono" value={field.subject_template ?? ''}
+                    placeholder={en ? 'e.g. Entertainment {client_name}' : '例：接待交際 {client_name}（{planned_date}）'}
+                    onChange={(e) => onUpdate({ subject_template: e.target.value || undefined })} />
+                </Field>
+                {(() => {
+                  const usable = formLeaves.filter((f) => f.name !== field.name
+                    && !['header', 'spacer', 'paragraph', 'repeat_group', 'file', 'map_link', 'user_picker'].includes(f.type));
+                  const labelOf = (f: FormField) => (en ? f.label_en || f.label : f.label) || f.name;
+                  const sample = (field.subject_template ?? '').replace(/\{([A-Za-z0-9_]+)\}/g, (_m, n: string) => {
+                    const f = usable.find((x) => x.name === n);
+                    return f ? `〈${labelOf(f)}〉` : `〈${en ? 'unknown' : '不明'}: ${n}〉`;
+                  });
+                  return (
+                    <>
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {usable.map((f) => (
+                          <button key={f.name} type="button"
+                            onClick={() => onUpdate({ subject_template: `${field.subject_template ?? ''}{${f.name}}` })}
+                            className="rounded-md border border-violet-200 bg-white px-1.5 py-0.5 text-[11px] text-violet-700 hover:bg-violet-50">
+                            ＋{labelOf(f)}
+                          </button>
+                        ))}
+                      </div>
+                      {sample && <p className="mt-2 text-[11px] text-warmgray-600 break-words">{en ? 'Preview: ' : '表示イメージ：'}<span className="font-semibold">{sample}</span></p>}
+                    </>
+                  );
+                })()}
+              </Box>
+            )}
+
             {/* 重複チェック — which date on this form is the 利用日 */}
             {isDate && (
               <Box tone="violet" title={en ? 'Duplicate check' : '重複チェック'}>

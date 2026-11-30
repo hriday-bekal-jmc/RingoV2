@@ -1554,7 +1554,7 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
          AND (
            $8::text IS NULL
            OR a.application_number ILIKE '%' || $8 || '%'
-           OR (a.form_data->>'subject') ILIKE '%' || $8 || '%'
+           OR COALESCE(NULLIF(a.form_data->>'subject', ''), a.form_data->'_subject_auto'->>'subject') ILIKE '%' || $8 || '%'
            OR t.title_ja ILIKE '%' || $8 || '%'
            OR t.title ILIKE '%' || $8 || '%'
          )

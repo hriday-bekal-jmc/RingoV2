@@ -40,6 +40,7 @@ import { badgeClass, statusLabelKey } from '../utils/statusStyles';
 import { ReceiptNumberContext } from '../components/forms/receiptNumberContext';
 import ApplicationPrint from '../components/print/ApplicationPrint';
 import { numericInputMode } from '../utils/numericInputMode';
+import { withAutoSubject } from '../utils/subjectAuto';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -130,7 +131,7 @@ interface ApplicationDetail {
 // the first list-shown text field, else a subject/title key. Shown as the detail
 // header's hero (the template name is demoted to a small pill).
 function extractSubject(app: ApplicationDetail): string | null {
-  const fd = app.form_data ?? {};
+  const fd = withAutoSubject(app.form_data ?? {});
   const flat = flattenFieldGroups(app.schema_definition?.fields ?? []);
   const subj = flat.find((f: any) => f.row_role === 'subject')
     ?? flat.find((f: any) => f.show_in_row && ['text', 'textarea'].includes(f.type));

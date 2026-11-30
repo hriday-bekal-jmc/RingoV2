@@ -57,6 +57,7 @@ Field props that drive behaviour (set in the form builder, stored in the schema 
 | `copy_keep` | whether the value carries over on "copy as new application" |
 | `count_field` | user_picker auto-fills a sibling count (参加人数) |
 | `formula` / `sum_target` / `computed` | auto-calculated numbers (also recomputed server-side — client values are untrusted) |
+| `subject_template` | 件名の自動作成: the input stays but is optional; if left empty the server builds a 件名 from `{field}` placeholders into `form_data._subject_auto` (never into the field). Read views use `withAutoSubject` (detail grid/header, lists, search, PDF). `services/subjectTemplate.ts` + `utils/subjectAuto.ts`. Builder: 件名の自動作成 box. Migration 151 set it on 7 forms |
 
 ### 2. Approval routes = slots × patterns
 - `approval_slots` — the catalog, in **4 phases** (`slot_type`).

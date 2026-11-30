@@ -7,6 +7,7 @@ import { payPeriodLabel } from './payPeriod';
 import { countDays, EMPTY_CALENDAR, type Calendar, type DayExclusion } from './workingDays';
 import { type RateRow } from './dailyRates';
 import { customFormFor, type CustomFormModule, type CustomPhase } from './customForms';
+import { applySubjectTemplates, SUBJECT_AUTO_KEY } from './subjectTemplate';
 //
 // Honours:
 //   - required (skipped when field is hidden via conditional_on)
@@ -25,6 +26,9 @@ export interface FormField {
   required?: boolean;
   computed?: boolean;
   hidden?: boolean;
+  /** 件名の自動作成 — when left empty, built from the entered data
+   *  (services/subjectTemplate.ts). A typed value is kept. */
+  subject_template?: string;
   /** 自動採番 column — and whether the SERVER owns it (receipt numbers, migration 143). */
   auto_number?: boolean;
   auto_number_locked?: boolean;
@@ -334,11 +338,13 @@ export function applyComputedFormData(
   );
   // date fields that auto-fill a sibling with their 給与月度 (通勤変更届's 変更月度)
   const periodFields = flatFields.filter((field) => !!field.pay_period_field);
+  const subjectFields = flatFields.filter((field) => !!field.subject_template?.trim());
 
   // Whitelist: only keep keys that exist in the schema + internal _seed marker.
   // Drops any unknown keys the client sends (prevents JSONB bloat / injection).
   const allowedKeys = new Set(flatFields.map((f) => f.name));
   allowedKeys.add('_seed'); // internal test-data marker — preserve if present
+  allowedKeys.add(SUBJECT_AUTO_KEY); // which 件名 the server wrote (subjectTemplate.ts)
   const sanitised: Record<string, unknown> = {};
   for (const key of Object.keys(data)) {
     if (allowedKeys.has(key)) sanitised[key] = data[key];
@@ -348,7 +354,7 @@ export function applyComputedFormData(
   Object.assign(sanitised, ctx);
 
   if (computedTargets.size === 0 && formulaFields.length === 0
-      && countFields.length === 0 && periodFields.length === 0) return sanitised;
+      && countFields.length === 0 && periodFields.length === 0 && subjectFields.length === 0) return sanitised;
 
   const next: Record<string, unknown> = { ...sanitised };
   const totals = new Map<string, number>();
@@ -501,6 +507,10 @@ export function applyComputedFormData(
     if (label) next[field.pay_period_field] = label;
   }
 
+  /* 件名の自動作成 — last, so it reads the final computed values. Only fills a 件名
+     the applicant left empty (or one that is still the text the server wrote). */
+  applySubjectTemplates(subjectFields, flatFields, next);
+
   return next;
 }
 
@@ -530,7 +540,8 @@ function validateFieldList(
 
     /* A locked 自動採番 value is assigned by the server AFTER validation (receiptNumbers
        stamps it once the 申請番号 exists), so an empty one is never the applicant's fault. */
-    if (field.required && empty && !field.auto_number_locked) {
+    /* subject_template: an empty 件名 is allowed — the generated one stands in (subjectTemplate.ts). */
+    if (field.required && empty && !field.auto_number_locked && !field.subject_template?.trim()) {
       push(`${w.ja}は必須です`, `${w.en} is required`);
       continue;
     }

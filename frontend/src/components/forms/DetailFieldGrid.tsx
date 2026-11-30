@@ -14,6 +14,7 @@ import DetailTableView from './DetailTableView';
 import type { DetailViewMode } from './detailView';
 import type { FieldDiff } from '../../utils/settlementDiff';
 import { DiffBadge, RingiBaseline, changedValueClass, filterToDiff } from './DiffMarks';
+import { withAutoSubject } from '../../utils/subjectAuto';
 
 // ── The grid ───────────────────────────────────────────────────────────────────
 export default function DetailFieldGrid({
@@ -46,7 +47,8 @@ export default function DetailFieldGrid({
   diffOnly?: boolean;
 }) {
   const { lang } = useLang();
-  const record = data ?? {};
+  /* 件名の自動作成: an empty templated 件名 shows its generated text (utils/subjectAuto.ts). */
+  const record = withAutoSubject(data ?? {});
   /* Pruned on the SCHEMA, before either view reads it, so 通常 and 表形式 filter
      identically — the table view re-reads this tree to keep a repeat_group whole. */
   const schema = diffOnly && diff ? filterToDiff(schemaFields ?? [], diff) : (schemaFields ?? []);

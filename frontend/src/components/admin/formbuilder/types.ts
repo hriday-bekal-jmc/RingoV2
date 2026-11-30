@@ -167,6 +167,8 @@ export interface FormField {
   count_external_field?: string;
   /** date: sibling TEXT field to auto-fill with this date's 給与月度 (前月21日〜当月20日). */
   pay_period_field?: string;
+  /** text: 件名の自動作成 — built by the server from `{field}` placeholders; hidden from the input form. */
+  subject_template?: string;
   /** number: safe math formula using sibling field names; implies computed=true */
   formula?: string;
   /** repeat_group sum target: child field name whose values are summed */

@@ -13,6 +13,7 @@
 // Cross-schema comparison: a number field may set row_compare_with =
 // '<field_name_in_other_schema>'; the two values are paired and is_different
 // flags a mismatch (drives the amber before→after display).
+import { withAutoSubject } from './subjectTemplate';
 
 export interface RowTextPreview {
   label:    string;
@@ -197,8 +198,9 @@ export function extractRowPreview(
 ): RowPreview {
   const ringiFields  = flattenGroups(ringiSchema?.fields  ?? []);
   const settleFields = flattenGroups(settlementSchema?.fields ?? []);
-  const ringiData    = formData      ?? {};
-  const settleData   = settlementData ?? {};
+  /* 件名の自動作成: an empty templated 件名 shows its generated text (subjectTemplate.ts). */
+  const ringiData    = withAutoSubject(formData      ?? {});
+  const settleData   = withAutoSubject(settlementData ?? {});
 
   const out: Buckets = { subjects: [], notes: [], numbers: [] };
 

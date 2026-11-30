@@ -54,6 +54,8 @@ interface FormField {
   };
   col_span?: string;
   hidden?: boolean;
+  /** 件名の自動作成 — empty → the server builds it from the entered data. */
+  subject_template?: string;
   show_date?: boolean;
   date_diff_from?: string;
   date_diff_to?: string;
@@ -185,7 +187,18 @@ export default function DynamicForm({
   const submittingRef = useRef(false); // prevent double-submit on rapid click
 
   const activeSchema = isSettlementPhase ? template.settlement_schema : template.schema_definition;
-  const allFields: FormField[] = useMemo(() => activeSchema?.fields ?? [], [activeSchema]);
+  /* 件名の自動作成 (subject_template): the field stays a normal, editable input, but
+     leaving it empty is allowed — the server then builds it from the entered data
+     (backend services/subjectTemplate.ts). So: not required here, and no 初期値 (a
+     pre-filled value would mean it is never empty, so never built). */
+  const allFields: FormField[] = useMemo(() => {
+    const autoSubject = (f: FormField): FormField => (f.subject_template?.trim()
+      ? { ...f, required: false, default_value: undefined,
+          placeholder: lang === 'en' ? 'Leave empty to fill in automatically' : '空欄の場合は自動で作成されます' }
+      : f);
+    return (activeSchema?.fields ?? []).map((f) => (f.type === 'field_group'
+      ? { ...f, fields: (f.fields ?? []).map(autoSubject) } : autoSubject(f)));
+  }, [activeSchema, lang]);
   // field_group is visual-only; flatten to a leaf list for all logic (defaults,
   // conditional, sums, validation). The original allFields drives layout/render.
   const allLeaves: FormField[] = useMemo(() => flattenFieldGroups(allFields), [allFields]);
