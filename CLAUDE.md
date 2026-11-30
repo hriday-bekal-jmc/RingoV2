@@ -138,6 +138,13 @@ stores only differences from the role.
 >   `PATCH /role-permissions/:role`. Otherwise a delegated admin self-promotes.
 > - `is_admin` is absolute; a DENY cannot create a half-admin.
 > - Files are gated by `assertCanReadApp` and **never** redirect to a Drive URL.
+>   Downloads (`?download=1`) and the 一括ダウンロード ZIP use the same gate; the ZIP only
+>   includes files whose `uploaded_files.application_id` is that application, so a
+>   pasted file URL in form_data cannot pull in someone else's file.
+> - **差し戻し一時保存 (`applications.pending_edit`, migration 150) is the applicant's
+>   private work copy.** The detail SELECT returns it only when `applicant_id = $user`;
+>   approvers keep seeing exactly what they returned. Both resubmits clear it inside
+>   their transaction. Never read it into form_data/settlement_data anywhere else.
 
 ### 4. Freshness — four layers
 | Layer | Covers |
@@ -166,7 +173,7 @@ org metadata. Application/settlement data must never sit in a browser disk cache
 
 ## Conventions & gotchas
 
-- **Migrations are numbered and run manually** (`backend/migrations/NNN_*.sql`, 90 so far).
+- **Migrations are numbered and run manually** (`backend/migrations/NNN_*.sql`, 150 so far).
   **Run migrations before/with the code deploy** — shipping code that expects a column
   produces "production-only" bugs (hit twice: `roles.sort_order`, capability CHECK).
   Verify every migration with a `BEGIN; \i migration; <assertions>; ROLLBACK;` dry-run
@@ -184,6 +191,14 @@ org metadata. Application/settlement data must never sit in a browser disk cache
   admin modal) so all read views agree. `dense` mode = 2-column approval modal.
 - Amounts recomputed server-side in `applyComputedFormData` — client values untrusted.
 - Files stream through the API (`fileRoutes`) for authz; Drive thumbnails are Redis-cached.
+  The ZIP (`services/attachmentZip.ts`) is streamed, uncompressed, one Drive file at a
+  time, max 2 jobs server-wide / 1 per user (in-process — fine for the single pm2 fork;
+  move the slot counter to Redis if the API ever runs >1 process), capped at 200 files /
+  500 MB, with `X-Accel-Buffering: no` so nginx doesn't spool it to the small prod disk.
+- **PDF (`components/print/ApplicationPrint.tsx`)**: 決裁結果 = final outcome only
+  (`finalDecision` in `utils/printApprovals.ts`) — 却下 with who/when/理由, 取り消し,
+  承認, 完了 + 振込日. Never print 差し戻し rounds or any comment other than the final
+  却下理由 / 取り消し理由.
 - **精算管理一覧 defaults 最終承認日 to 先月 — that is the requirement, not a bug.** It
   means a just-approved settlement is not in the default view until the range is changed.
   Do not "fix" it.

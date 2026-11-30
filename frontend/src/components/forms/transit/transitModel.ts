@@ -111,13 +111,23 @@ export const newId = () => (globalThis.crypto?.randomUUID?.() ?? `id-${Math.rand
 export const blankLeg = (mode: Mode | '' = '', from = '', to = ''): Leg =>
   ({ id: newId(), mode, from, to, fare: '', pass: { use: 'none' } });
 
-/** 逆方向 — same mode, ends swapped, a new leg (amount and evidence carried over). */
-export const reversedLeg = (l: Leg): Leg => ({
+/* Every copy — 逆方向, 複製, 帰路を自動作成, 外出の別の日へのコピー — goes through one of the
+   two functions below, so this is the one place that decides what a copy carries.
+   証左 is NEVER copied: a receipt / route screenshot proves ONE journey, and a copied leg
+   that already looks "evidenced" is how the wrong file reaches the approver. The amount
+   is kept — a return or repeat trip usually costs the same, and it stays editable. */
+const withoutEvidence = ({ evidence: _drop, ...rest }: Leg): Leg => rest;
+
+/** 逆方向 — same mode, ends swapped, a new leg (amount kept, 証左 not). */
+export const reversedLeg = (l: Leg): Leg => withoutEvidence({
   ...l, id: newId(), from: singleEnd(l) ? l.from : l.to, to: singleEnd(l) ? '' : l.from,
   ic_in: l.ic_out, ic_out: l.ic_in,
   pass: { ...l.pass, from: l.pass.to, to: l.pass.from },
 });
-export const clonedLeg = (l: Leg): Leg => ({ ...l, id: newId(), pass: { ...l.pass } });
+export const clonedLeg = (l: Leg): Leg => withoutEvidence({ ...l, id: newId(), pass: { ...l.pass } });
+/** 区間をクリア — empty the leg but keep its place (and id, so it stays open in the editor).
+ *  A route needs at least one leg, so the last one cannot be deleted; this is its undo. */
+export const clearedLeg = (l: Leg): Leg => ({ ...blankLeg(), id: l.id });
 
 /** Problem keys for one leg — the same rules the server applies (customForms/transit.ts). */
 export function legProblems(l: Leg, phase: Phase, s?: TransitSettings): string[] {

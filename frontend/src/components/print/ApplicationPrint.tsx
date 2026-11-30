@@ -4,8 +4,12 @@
  * else on paper, so the screen layout and the paper layout can never fight.
  *
  * Contents, by requirement:
+ *   · 決裁結果 — how it ended (承認 / 却下 / 取り消し / 完了): who, which step, when, and
+ *     for 却下 / 取り消し the reason. Final outcome only, never a 差し戻し round; no box
+ *     while the application is still in progress (utils/printApprovals.ts finalDecision);
  *   · 承認欄 per phase — final round only, approver + 承認日時 only, no 差し戻し, no
- *     comments (utils/printApprovals.ts, pinned by its test), each with a 日付印-style seal;
+ *     comments (utils/printApprovals.ts, pinned by its test), each with a 日付印-style seal
+ *     (the step that rejected it is stamped 却下);
  *   · 申請内容 / 精算内容 as 項目・内容 tables, through the same DetailFieldGrid every read
  *     view uses, so the PDF cannot show a field the detail page hides (or vice versa);
  *   · 添付ファイル一覧 — paper cannot open a file, so the names are listed;
@@ -19,8 +23,8 @@ import QRCode from 'qrcode';
 import DetailFieldGrid from '../forms/DetailFieldGrid';
 import { customFormFor } from '../forms/custom/registry';
 import {
-  printApprovals, sealName, collectAttachments,
-  type PrintBox, type PrintStep, type PrintFile, type Attachment,
+  printApprovals, sealName, collectAttachments, finalDecision,
+  type PrintBox, type PrintStep, type PrintFile, type Attachment, type FinalDecision,
 } from '../../utils/printApprovals';
 
 export interface PrintableApp {
@@ -40,6 +44,13 @@ export interface PrintableApp {
   steps: PrintStep[];
   transfer_date?: string | null;
   files?: PrintFile[];
+  completed_at?: string | null;
+  cancelled_at?: string | null;
+  cancel_reason?: string | null;
+  cancelled_by_name?: string | null;
+  settlement_waived_at?: string | null;
+  settlement_waive_reason?: string | null;
+  settlement_waived_by_name?: string | null;
 }
 
 const OVERRIDE_LABEL: Record<string, { ja: string; en: string }> = {
@@ -49,6 +60,59 @@ const OVERRIDE_LABEL: Record<string, { ja: string; en: string }> = {
 };
 
 const SEAL_RED = '#ED3A33'; // ringo-500
+
+const DECISION: Record<FinalDecision['kind'], { ja: string; en: string; tone: string }> = {
+  APPROVED:            { ja: '承認',       en: 'Approved',            tone: 'text-emerald-700 border-emerald-600' },
+  SETTLEMENT_APPROVED: { ja: '精算承認',   en: 'Settlement approved', tone: 'text-emerald-700 border-emerald-600' },
+  COMPLETED:           { ja: '完了',       en: 'Completed',           tone: 'text-emerald-700 border-emerald-600' },
+  REJECTED:            { ja: '却下',       en: 'Rejected',            tone: 'text-red-700 border-red-600' },
+  CANCELLED:           { ja: '取り消し',   en: 'Cancelled',           tone: 'text-warmgray-600 border-warmgray-500' },
+};
+
+/** 決裁結果 — the outcome in one framed box, under the masthead. */
+function DecisionBox({ d, en, locale }: { d: FinalDecision; en: boolean; locale: string }) {
+  const k = DECISION[d.kind];
+  const outcome = d.waived ? (en ? 'Closed without settlement' : '未精算のまま完了') : en ? k.en : k.ja;
+  const when = d.at ? new Date(d.at) : null;
+  const stage = d.stage === 'RINGI' ? (en ? 'Approval' : '稟議') : d.stage === 'SETTLEMENT' ? (en ? 'Settlement' : '精算') : null;
+  const override = d.override ? (en ? OVERRIDE_LABEL[d.override]?.en : OVERRIDE_LABEL[d.override]?.ja) ?? d.override : null;
+  const reasonLabel = d.kind === 'REJECTED' ? (en ? 'Reason for rejection' : '却下理由')
+    : d.kind === 'CANCELLED' ? (en ? 'Reason for cancellation' : '取り消し理由') : (en ? 'Reason' : '理由');
+  const byLabel = d.kind === 'CANCELLED' ? (en ? 'Cancelled by' : '取り消した人')
+    : d.kind === 'REJECTED' ? (en ? 'Rejected by' : '却下した人') : (en ? 'Decided by' : '決裁者');
+  const rows: Array<[string, string]> = [
+    ...(d.by ? [[byLabel, [d.by, override && `（${override}）`].filter(Boolean).join('')] as [string, string]] : []),
+    ...(stage || d.step ? [[en ? 'Step' : '決裁段階', [stage, d.step].filter(Boolean).join(' · ')] as [string, string]] : []),
+    ...(when ? [[en ? 'Date' : '決裁日時', `${when.toLocaleDateString(locale, { year: 'numeric', month: '2-digit', day: '2-digit' })} ${when.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })}`] as [string, string]] : []),
+    ...(d.transfer_date ? [[en ? 'Transfer date' : '振込日', d.transfer_date.replace(/-/g, '/')] as [string, string]] : []),
+  ];
+  return (
+    <section className="mt-4 break-inside-avoid">
+      <h2 className="print-section">{en ? 'Final decision' : '決裁結果'}</h2>
+      <div className="flex items-stretch border border-warmgray-300">
+        <div className={`flex items-center justify-center px-4 border-r border-warmgray-300 bg-mustard-50`}>
+          <span className={`border-2 rounded px-2 py-0.5 text-[14px] font-bold tracking-wider ${k.tone}`}>{outcome}</span>
+        </div>
+        <div className="flex-1 min-w-0 px-3 py-2 text-[9.5px]">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+            {rows.map(([dt, dd]) => (
+              <div key={dt} className="contents">
+                <dt className="text-warmgray-500">{dt}</dt>
+                <dd className="font-semibold tabular-nums">{dd}</dd>
+              </div>
+            ))}
+            {(d.kind === 'REJECTED' || d.kind === 'CANCELLED' || d.waived) && (
+              <div className="contents">
+                <dt className="text-warmgray-500">{reasonLabel}</dt>
+                <dd className="whitespace-pre-wrap break-words">{d.reason ?? (en ? '(none given)' : '（記載なし）')}</dd>
+              </div>
+            )}
+          </dl>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 /**
  * 日付印 — the round date seal a paper 稟議書 is stamped with: role on top, date across
@@ -128,7 +192,7 @@ function ApprovalRow({ title, boxes, applicant, en, locale }: {
           <StampBox
             key={b.key}
             head={b.ack ? `${b.label}（${en ? 'Ack' : '確認'}）` : b.label}
-            role={b.ack ? (en ? 'ACK' : '確認') : (en ? 'OK' : '承認')}
+            role={b.rejected ? (en ? 'NG' : '却下') : b.ack ? (en ? 'ACK' : '確認') : (en ? 'OK' : '承認')}
             name={b.name}
             dept={b.department}
             at={b.at}
@@ -210,6 +274,7 @@ export default function ApplicationPrint({ app, statusLabel, printedAt, lang }: 
   const ringi = printApprovals(app.steps ?? [], 'RINGI');
   const settle = printApprovals(app.steps ?? [], 'SETTLEMENT');
   const hasSettlement = !!app.settlement_data && !!app.settlement_schema?.fields?.length;
+  const decision = finalDecision(app);
 
   const label = (f: any) => (en ? f?.label_en || f?.label : f?.label) || f?.name || '';
   const rowLabel = (g: string, r: number) => (en ? `${g} — row ${r}` : `${g} ${r}行目`);
@@ -259,8 +324,11 @@ export default function ApplicationPrint({ app, statusLabel, printedAt, lang }: 
         </div>
       </header>
 
+      {decision && <DecisionBox d={decision} en={en} locale={locale} />}
+
       <ApprovalRow
         title={en ? 'Approval' : '承認欄'}
+
         boxes={ringi}
         applicant={{ name: app.applicant_name, dept: app.applicant_department, at: app.created_at }}
         en={en}

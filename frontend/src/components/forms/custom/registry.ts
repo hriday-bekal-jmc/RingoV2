@@ -18,7 +18,7 @@ import TransportationDetail from '../TransportationDetail';
 import { sanitizeCopiedTransportData } from '../../../utils/copyApplication';
 import type { TransportFormData } from '../TransportationForm';
 import {
-  OutingBody, OutingView, OUTING_KEYS, emptyOuting, outingAmount, outingProblems, seedOutingSettlement, copyOuting,
+  OutingBody, OutingView, OUTING_KEYS, emptyOuting, outingAmount, outingProblems, seedOutingSettlement, copyOuting, diffOuting,
   type OutingBodyProps,
 } from '../outing/outingAdapters';
 
@@ -30,6 +30,8 @@ export interface CustomFormProps {
   template: { id: string; title_ja: string; code?: string; schema_definition?: { fields: any[] } | null; [k: string]: unknown };
   onSubmit: SubmitFn;
   onDraft?: SubmitFn;
+  /** Label of the onDraft button (「一時保存」 on a returned application). */
+  draftLabel?: string;
   disabled?: boolean;
   defaultValues?: Data;
 }
@@ -44,6 +46,10 @@ export interface CustomDetailProps {
   phase?: CustomPhase;
   /** Saved application (detail page) — lets the read view join shared caches (KOT). */
   applicationId?: string;
+  /** The entry's own `diff(...).data` — 申請／精算の差分 marks on the 精算 view. */
+  diff?: unknown;
+  /** 差分のみ表示 */
+  diffOnly?: boolean;
 }
 
 export type CustomBodyProps = OutingBodyProps;
@@ -63,6 +69,9 @@ export interface CustomFormEntry {
   problems?(value: Data, phase: CustomPhase, settings: any): { path: string; ja: string; en: string }[];
   /** 稟議 → 精算 copy of the own keys. */
   seedSettlement?(ringi: Data): Data;
+  /** 申請／精算の差分 of the own keys: counts join the page's 変更 / 新規 chip, `data` goes
+   *  back to Detail as its `diff` prop (opaque to the page). */
+  diff?(ringi: Data, settlement: Data): { changed: number; added: number; data: unknown };
   /** Read view. With Body, it is shown BELOW the header fields' normal view. */
   Detail: ComponentType<CustomDetailProps>;
   /** 「コピーして新規申請」: what carries over from the source application. */
@@ -83,6 +92,7 @@ const REGISTRY: Record<string, CustomFormEntry> = {
     amount: outingAmount,
     problems: outingProblems,
     seedSettlement: seedOutingSettlement,
+    diff: diffOuting,
     Detail: OutingView as ComponentType<CustomDetailProps>,
     copyDefaults: (source) => copyOuting(source),
   },

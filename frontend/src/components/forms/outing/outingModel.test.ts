@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict';
 import {
-  blankOuting, insertVisit, removeVisit, syncSegments, autoReturn, reversedLeg,
+  blankOuting, insertVisit, removeVisit, syncSegments, autoReturn, reversedLeg, clonedLeg, clearedLeg, clonedOuting, isBlankOuting, withOuting,
   legFare, outingTotal, totals, category, needsSpecialConfirm, problems, dayLabel,
   upgradeLeg, isSpecialLeg,
   type Leg, type OutingData,
@@ -94,3 +94,89 @@ console.log('outingModel: ok');
   assert.deepEqual([t.transport, t.allowance, t.grand], [fixture.expect.transport, fixture.expect.allowance, fixture.expect.grand]);
 }
 console.log('outing fixture ok');
+
+// ── 証左 is never copied (逆方向 / 複製 / 帰路 / 外出コピー); クリア empties in place ──
+{
+  const src = leg({ from: '天王寺', to: '新大阪', fare: 240, evidence: '/api/files/abc' });
+  assert.equal(reversedLeg(src).evidence, undefined, '逆方向 must not copy 証左');
+  assert.equal(reversedLeg(src).fare, 240, '逆方向 keeps the amount');
+  assert.equal(clonedLeg(src).evidence, undefined, '複製 must not copy 証左');
+  const o = blankOuting();
+  o.segments[0].legs = [src];
+  o.segments[1].legs = [];
+  assert.ok(autoReturn(o).segments[1].legs.every((l) => l.evidence === undefined), '帰路 must not copy 証左');
+  assert.ok(clonedOuting(o).segments[0].legs.every((l) => l.evidence === undefined), '外出コピー must not copy 証左');
+  // 別の日にコピー: an untouched blank 外出 is replaced, anything entered is kept
+  assert.ok(isBlankOuting(blankOuting()), 'fresh 外出 is blank');
+  const typed = blankOuting(); typed.visits[0].name = 'X社';
+  const leggy = blankOuting(); leggy.segments[0].legs[0].mode = 'train';
+  assert.ok(!isBlankOuting(typed) && !isBlankOuting(leggy), 'any input = not blank');
+  assert.equal(withOuting([blankOuting()], o).length, 1, 'blank target dropped');
+  assert.equal(withOuting([typed, blankOuting(), leggy], o).length, 3, 'entered kept, blank dropped, copy added');
+  assert.equal(withOuting([typed], o)[0], typed, 'existing 外出 untouched');
+  assert.equal(src.evidence, '/api/files/abc', 'the original keeps its 証左');
+  const c = clearedLeg(src);
+  assert.equal(c.id, src.id, 'クリア keeps the id (stays open)');
+  assert.ok(c.from === '' && c.to === '' && c.fare === '' && c.mode === '' && c.evidence === undefined, 'クリア empties it');
+}
+console.log('evidence/clear checks ok');
+
+// ── 申請／精算の差分 (outingDiff) ──
+{
+  const { outingDiff } = await import('./outingDiff');
+  const base = (): OutingData => {
+    const o1 = blankOuting();
+    o1.visits[0] = { ...o1.visits[0], name: 'A市役所', purpose: '打合せ' };
+    o1.segments[0].legs = [leg({ id: 'L1', from: '天王寺', to: '新大阪', fare: 240 })];
+    o1.segments[1].legs = [leg({ id: 'L2', from: '新大阪', to: '天王寺', fare: '' })];
+    return { v: 1, days: [{ id: 'D1', date: '2026-11-20', outings: [o1] }] };
+  };
+  const ringi = base();
+  const seeded = () => structuredClone(ringi);          // = seedOutingSettlement (ids kept)
+
+  let s = seeded();
+  let df = outingDiff(ringi, s);
+  assert.equal(df.changed + df.added + df.removed.length, 0, 'unchanged copy → no marks');
+
+  s = seeded(); s.days[0].outings[0].segments[1].legs[0].fare = 240;
+  assert.equal(outingDiff(ringi, s).changed, 0, 'filling a blank 申請 amount is not a change');
+
+  s = seeded(); s.days[0].outings[0].segments[0].legs[0].fare = 300;
+  df = outingDiff(ringi, s);
+  assert.equal(df.legs.get('L1')?.mark, 'changed');
+  assert.equal(df.legs.get('L1')?.was?.fare, '240円');
+
+  s = seeded(); s.days[0].outings[0].segments[0].legs[0].to = '梅田';
+  assert.equal(outingDiff(ringi, s).legs.get('L1')?.was?.route, '天王寺 → 新大阪', 'route change shows the 稟議 route');
+
+  s = seeded(); s.days.push({ ...structuredClone(ringi.days[0]), id: 'D2', date: '2026-11-21' });
+  df = outingDiff(ringi, s);
+  assert.equal(df.days.get('D2')?.mark, 'new', 'added 外出日 is 新規');
+  assert.equal(df.added, 1, 'a new day counts once, not once per leg inside it');
+
+  s = seeded(); s.days[0].outings.push({ ...blankOuting(), id: 'O2' });
+  assert.equal(outingDiff(ringi, s).outings.get('O2')?.mark, 'new', 'added 外出 is 新規');
+
+  s = seeded(); s.days[0].outings[0].visits[0].name = 'B市役所';
+  assert.equal(outingDiff(ringi, s).visits.get(ringi.days[0].outings[0].visits[0].id)?.was, 'A市役所 ／ 打合せ', '外出先 change');
+
+  s = seeded(); s.days[0].outings[0].segments[0].legs = [leg({ id: 'L9', from: '天王寺', to: '難波', fare: 200 })];
+  df = outingDiff(ringi, s);
+  assert.equal(df.legs.get('L9')?.mark, 'new', 'replaced leg = 新規 …');
+  assert.equal(df.removed.length, 1, '… + the old one listed as 削除, never a fake 変更');
+
+  s = seeded(); s.days = [];
+  assert.equal(outingDiff(ringi, s).removed[0].ja.startsWith('訪問日'), true, 'removed day listed');
+
+  // legacy settlement (seeded before ids were kept): matched by date, then position
+  s = seeded();
+  s.days[0].id = 'X1'; s.days[0].outings[0].id = 'X2';
+  s.days[0].outings[0].segments.forEach((sg) => sg.legs.forEach((l, i) => { l.id = `X-leg-${i}-${sg.id}`; }));
+  s.days[0].outings[0].segments[0].legs[0].fare = 500;
+  s.days.push({ ...structuredClone(ringi.days[0]), id: 'X3', date: '2026-11-22' });
+  df = outingDiff(ringi, s);
+  assert.equal(df.days.get('X1'), undefined, 'legacy: same date → same day');
+  assert.equal(df.days.get('X3')?.mark, 'new', 'legacy: new date → 新規');
+  assert.equal([...df.legs.values()].filter((v) => v.mark === 'changed').length, 1, 'legacy: fare change found by position');
+}
+console.log('outingDiff checks ok');

@@ -56,6 +56,17 @@ export const kotLimiter = rateLimit({
   message: { error: '勤怠の取得が多すぎます。1分後に再度お試しください。' },
 });
 
+// 添付ファイル一括ダウンロード (ZIP) — a heavy request (every file of an application
+// through the server). Concurrency is capped separately (services/attachmentZip.ts);
+// this only stops a click-loop.
+export const zipLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit:    10,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: '一括ダウンロードが多すぎます。しばらくしてから再度お試しください。' },
+});
+
 // AI読み取り（Gemini）— billed per call (two model calls per read). A user reads one
 // receipt at a time; 20/min allows re-reads without letting a loop run up a bill.
 export const ocrLimiter = rateLimit({

@@ -25,7 +25,12 @@ import type { FieldDiff } from '../../utils/settlementDiff';
 /** 変更 / 新規, or nothing. */
 export function DiffBadge({ diff, lang }: { diff?: FieldDiff; lang: string }) {
   const kind = diff?.changed ? 'changed' : diff?.origin === 'new' ? 'new' : null;
-  if (!kind) return null;
+  return kind ? <MarkBadge kind={kind} lang={lang} /> : null;
+}
+
+/** The 変更 / 新規 pill itself — also used by structured bodies (外出届's outingDiff), so a
+ *  changed leg and a changed field look identical. */
+export function MarkBadge({ kind, lang }: { kind: 'changed' | 'new'; lang: string }) {
   const changed = kind === 'changed';
   return (
     <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold leading-none tracking-normal normal-case ${

@@ -178,8 +178,8 @@ function rules(d: OutingData, phase: CustomPhase, s: OutingSettings): Validation
 
   if (phase === 'ringi' && needsSpecialConfirm(d) && !d.confirm_no_special) {
     out.push(err('confirm_no_special',
-      '経路が未入力、または特急・新幹線・飛行機・高速を利用する外出があります。確認欄にチェックしてください',
-      'Some routes are missing or use express / shinkansen / air / highway. Tick the confirmation'));
+      '事前承認が必要な交通手段（新幹線・特急・飛行機・高速バス・高速道路）の利用はありませんか。確認欄にチェックしてください',
+      'Is there no use of transport that needs prior approval (shinkansen, limited express, airplane, highway bus, expressway)? Tick the confirmation'));
   }
   return out;
 }

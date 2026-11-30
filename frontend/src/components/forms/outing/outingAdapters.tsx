@@ -17,9 +17,10 @@ import OutingForm from './OutingForm';
 import OutingDetail from './OutingDetail';
 import OutingSummary from './OutingSummary';
 import {
-  blankDay, newId, totals, problems, upgradeLeg, type OutingData, type OutingSettings, type Phase, type Day,
+  blankDay, totals, problems, upgradeLeg, type OutingData, type OutingSettings, type Phase, type Day,
 } from './outingModel';
 import { useKotAttendance } from '../../common/useKotAttendance';
+import { outingDiff, type OutingDiff } from './outingDiff';
 
 type Data = Record<string, unknown>;
 
@@ -75,13 +76,12 @@ export function outingProblems(value: Data, phase: Phase, settings?: OutingSetti
   return problems(asOuting(value), phase, settings);
 }
 
-/** 稟議 → 精算: the 精算 starts as a copy of what was applied for (fresh ids). */
+/** 稟議 → 精算: the 精算 starts as a copy of what was applied for. */
 export function seedOutingSettlement(ringi: Data): Data {
+  /* Ids are KEPT: each 精算 item then knows which 稟議 item it was copied from, which is
+     what the 申請／精算 差分 matches on (outingDiff.ts). Ids only need to be unique within
+     one blob, and 稟議 and 精算 are separate blobs. */
   const o = structuredClone(asOuting(ringi));
-  for (const d of o.days) {
-    d.id = newId();
-    for (const x of d.outings) { x.id = newId(); for (const s of x.segments) { s.id = newId(); for (const l of s.legs) l.id = newId(); } }
-  }
   return { v: 1, days: o.days };
 }
 
@@ -99,13 +99,20 @@ export function copyOuting(source: Data): Data {
   return { v: 1, days: o.days };
 }
 
-export function OutingView({ formData, phase = 'ringi', compact, applicationId }: {
-  formData: Data; phase?: Phase; compact?: boolean; applicationId?: string;
+/** 申請／精算の差分 for the registry: counts for the page's chip + the marks for OutingView. */
+export function diffOuting(ringi: Data, settlement: Data) {
+  const data = outingDiff(asOuting(ringi), asOuting(settlement));
+  return { changed: data.changed, added: data.added, data };
+}
+
+export function OutingView({ formData, phase = 'ringi', compact, applicationId, diff, diffOnly }: {
+  formData: Data; phase?: Phase; compact?: boolean; applicationId?: string; diff?: unknown; diffOnly?: boolean;
 }) {
   const data = asOuting(formData);
   /* Subscribes only — the approval panel's 「KOTから取得」 does the fetching, so each
      訪問日 shows its KOT line exactly when (and to whom) that panel has data. */
   const kot = useKotAttendance(applicationId).byDate;
   const rates = new Map(data.days.map((d) => [d.date, (d as Day & { allowance_rate?: number }).allowance_rate ?? null]));
-  return <OutingDetail data={data} phase={phase} rateFor={(date) => rates.get(date) ?? null} compact={compact} kot={applicationId ? kot : undefined} />;
+  return <OutingDetail data={data} phase={phase} rateFor={(date) => rates.get(date) ?? null} compact={compact} kot={applicationId ? kot : undefined}
+    diff={diff as OutingDiff | undefined} diffOnly={diffOnly} />;
 }

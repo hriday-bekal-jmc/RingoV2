@@ -18,6 +18,7 @@ import ActionMenu, { type ActionMenuItem } from '../components/common/ActionMenu
 import Icon from '../components/common/Icon';
 import { useLang } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
+import { downloadAllAsZip } from '../components/common/FileDownload';
 import PatternBadge from '../components/common/PatternBadge';
 import CustomSelect from '../components/forms/CustomSelect';
 import RouteTimeline from '../components/common/RouteTimeline';
@@ -93,6 +94,9 @@ interface ApplicationDetail {
   pattern_id?: number;
   form_data: Record<string, any>;
   settlement_data: Record<string, any> | null;
+  /** 差し戻し中の一時保存 — returned to the applicant only (migration 150). */
+  pending_edit?: { phase: 'ringi' | 'settlement'; data: Record<string, any> } | null;
+  pending_edit_at?: string | null;
   schema_definition: { fields: any[] };
   settlement_schema: { fields: any[] } | null;
   steps: Step[];
@@ -178,7 +182,16 @@ function SettlementDataViewer({ app, t, view, diffOnly, onDiffOnly }: {
     return diffCounts(diff, (n) => visible.has(n));
   }, [diff, app.settlement_schema, app.settlement_data]);
 
-  const hasDiff = counts.changed > 0 || counts.added > 0;
+  /* A hosted custom body (外出届) has its own structured 差分 — days / 外出 / legs — which
+     the field diff above cannot see. It joins the same chip and the same 差分のみ表示. */
+  const custom = customFormFor(app.component_type);
+  const bodyDiff = useMemo(
+    () => (custom?.Body && custom.diff && app.settlement_data ? custom.diff(app.form_data ?? {}, app.settlement_data) : null),
+    [custom, app.form_data, app.settlement_data],
+  );
+  const changedTotal = counts.changed + (bodyDiff?.changed ?? 0);
+  const addedTotal   = counts.added + (bodyDiff?.added ?? 0);
+  const hasDiff = changedTotal > 0 || addedTotal > 0;
 
   return (
     <div className="space-y-4">
@@ -188,16 +201,16 @@ function SettlementDataViewer({ app, t, view, diffOnly, onDiffOnly }: {
       {hasDiff && (
         <div className="no-print flex items-center justify-between gap-3 flex-wrap rounded-xl border border-white/80 bg-white/60 px-3 py-2">
           <div className="flex items-center gap-3 text-[11px] font-bold">
-            {counts.changed > 0 && (
+            {changedTotal > 0 && (
               <span className="inline-flex items-center gap-1 text-amber-700">
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                {lang === 'en' ? `${counts.changed} changed` : `変更 ${counts.changed}件`}
+                {lang === 'en' ? `${changedTotal} changed` : `変更 ${changedTotal}件`}
               </span>
             )}
-            {counts.added > 0 && (
+            {addedTotal > 0 && (
               <span className="inline-flex items-center gap-1 text-warmgray-500">
                 <span className="w-1.5 h-1.5 rounded-full bg-warmgray-300" />
-                {lang === 'en' ? `${counts.added} new` : `新規 ${counts.added}件`}
+                {lang === 'en' ? `${addedTotal} new` : `新規 ${addedTotal}件`}
               </span>
             )}
           </div>
@@ -217,6 +230,10 @@ function SettlementDataViewer({ app, t, view, diffOnly, onDiffOnly }: {
       )}
 
       <DetailFieldGrid schemaFields={app.settlement_schema?.fields} data={app.settlement_data} settlement view={view} diff={diff} diffOnly={diffOnly} />
+      {custom?.Body && app.settlement_data && (
+        <custom.Detail formData={app.settlement_data} phase="settlement" applicationId={app.id}
+          diff={bodyDiff?.data} diffOnly={diffOnly} />
+      )}
 
       {/* Amount adjustment notice — accounting corrected the final total */}
       {app.adjusted_amount != null && (
@@ -487,6 +504,16 @@ function SettlementReturnEditor({ app, onSuccess, top, asideExtra }: { app: Appl
   const settlementExternalValues = isDirectSettlement ? undefined
     : { _daily_rate: authUser?.daily_allowance_rate ?? app.applicant_daily_rate ?? 3000 };
 
+  const pending = usePendingEdit(app, 'settlement', settlementDefaults);
+  const handlePendingSave = async (payload: any) => {
+    try { await pending.save(payload); show(t('pending_saved'), 'success'); }
+    catch (err: any) { show(err?.data?.error ?? err?.message ?? t('error_load'), 'error'); }
+  };
+  const handlePendingDiscard = async () => {
+    try { await pending.discard(); show(t('pending_discarded'), 'success'); }
+    catch (err: any) { show(err?.data?.error ?? err?.message ?? t('error_load'), 'error'); }
+  };
+
   return (
     <EditorShell
       top={top}
@@ -505,18 +532,26 @@ function SettlementReturnEditor({ app, onSuccess, top, asideExtra }: { app: Appl
     >
       {toast && <Toast {...toast} onDismiss={dismiss} />}
       {settlePreview.dialog}
+      <PendingEditNote savedAt={pending.savedAt} onDiscard={handlePendingDiscard} />
 
       {custom?.Form ? (
         <custom.Form
+          key={pending.formKey}
           template={template}
-          defaultValues={settlementDefaults}
+          defaultValues={pending.defaults}
           onSubmit={handleSubmit}
+          onDraft={handlePendingSave}
+          draftLabel={t('btn_pending_save')}
           disabled={resubmitSettlement.isPending}
         />
       ) : (
         <DynamicForm
+          key={pending.formKey}
           template={template}
-          defaultValues={settlementDefaults}
+          defaultValues={pending.defaults}
+          onDraft={handlePendingSave}
+          draftLabel={t('btn_pending_save')}
+          draftHint={t('pending_hint')}
           externalValues={settlementExternalValues}
           isSettlementPhase={true}
           onSubmit={handleSubmit}
@@ -526,6 +561,69 @@ function SettlementReturnEditor({ app, onSuccess, top, asideExtra }: { app: Appl
         />
       )}
     </EditorShell>
+  );
+}
+
+// ── 差し戻し中の一時保存 (option B: a private work copy) ───────────────────────────
+/* The returned record stays exactly what the approver returned; 一時保存 writes the
+   applicant's edits to pending_edit instead (PUT /applications/:id/pending-edit), the
+   editor opens on them next time, and 再提出 moves them in. One hook for both return
+   editors (稟議 / 精算), so they cannot drift.
+   After a save the application query is deliberately NOT refetched: the open form is
+   the source of truth, and a re-seed would clobber edits typed since. */
+function usePendingEdit(app: ApplicationDetail, phase: 'ringi' | 'settlement', fallback: Record<string, unknown>) {
+  const queryClient = useQueryClient();
+  const saved = app.pending_edit?.phase === phase ? app.pending_edit : null;
+  const [savedAt, setSavedAt] = useState<string | null>(saved ? (app.pending_edit_at ?? null) : null);
+  /* Bumped after 破棄 so the form remounts on the returned content. */
+  const [formKey, setFormKey] = useState(0);
+  const [useSaved, setUseSaved] = useState(!!saved);
+  const defaults = useSaved && saved ? saved.data : fallback;
+
+  const save = async (payload: any) => {
+    const data = (payload?.form_data ?? payload) as Record<string, unknown>;
+    const r = await apiClient.put(`/applications/${app.id}/pending-edit`, { phase, data });
+    setSavedAt(r.data?.pending_edit_at ?? new Date().toISOString());
+  };
+  const discard = async () => {
+    await apiClient.delete(`/applications/${app.id}/pending-edit`);
+    setSavedAt(null);
+    setUseSaved(false);
+    await queryClient.invalidateQueries({ queryKey: ['application', app.id] });
+    setFormKey((k) => k + 1);
+  };
+  return { defaults, savedAt, save, discard, formKey };
+}
+
+/** 「一時保存済み（日時）」 + 破棄, above the return editor's form. */
+function PendingEditNote({ savedAt, onDiscard }: { savedAt: string | null; onDiscard: () => Promise<void> }) {
+  const { lang } = useLang();
+  const en = lang === 'en';
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  if (!savedAt) return null;
+  const at = new Date(savedAt).toLocaleString(en ? 'en-US' : 'ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs text-sky-800">
+      <span className="font-semibold">{en ? `Showing your saved edits (${at})` : `一時保存した内容を表示しています（${at}）`}</span>
+      <span className="text-sky-600">{en ? 'Approvers still see the returned version until you resubmit.' : '再提出するまで、承認者には差し戻し時の内容が表示されます。'}</span>
+      <span className="ml-auto flex items-center gap-2">
+        {confirming ? (
+          <>
+            <span className="text-sky-700">{en ? 'Discard and go back to the returned version?' : '破棄して差し戻し時の内容に戻しますか？'}</span>
+            <button type="button" disabled={busy} className="font-bold text-red-600 hover:text-red-700 disabled:opacity-50"
+              onClick={async () => { setBusy(true); try { await onDiscard(); } finally { setBusy(false); setConfirming(false); } }}>
+              {en ? 'Discard' : '破棄する'}
+            </button>
+            <button type="button" className="text-sky-600 hover:text-sky-800" onClick={() => setConfirming(false)}>{en ? 'Cancel' : 'やめる'}</button>
+          </>
+        ) : (
+          <button type="button" className="font-semibold text-sky-700 underline-offset-2 hover:underline" onClick={() => setConfirming(true)}>
+            {en ? 'Discard saved edits' : '一時保存を破棄'}
+          </button>
+        )}
+      </span>
+    </div>
   );
 }
 
@@ -640,6 +738,19 @@ function DraftEditor({
     component_type: app.component_type,
   };
 
+  /* 差し戻し (resubmit): 一時保存 goes to the private work copy. A plain draft keeps
+     saving in place, as before. */
+  const pending = usePendingEdit(app, 'ringi', app.form_data);
+  const resubmitting = mode === 'resubmit';
+  const handlePendingSave = async (payload: any) => {
+    try { await pending.save(payload); show(t('pending_saved'), 'success'); }
+    catch (err: any) { show(err?.data?.error ?? err?.message ?? t('error_load'), 'error'); }
+  };
+  const handlePendingDiscard = async () => {
+    try { await pending.discard(); show(t('pending_discarded'), 'success'); }
+    catch (err: any) { show(err?.data?.error ?? err?.message ?? t('error_load'), 'error'); }
+  };
+
   return (
     <EditorShell
       top={top}
@@ -656,21 +767,27 @@ function DraftEditor({
     >
       {toast && <Toast {...toast} onDismiss={dismiss} />}
       {preview.dialog}
+      {resubmitting && <PendingEditNote savedAt={pending.savedAt} onDiscard={handlePendingDiscard} />}
 
       {custom?.Form ? (
         <custom.Form
+          key={resubmitting ? pending.formKey : 0}
           template={template}
-          defaultValues={app.form_data}
+          defaultValues={resubmitting ? pending.defaults : app.form_data}
           onSubmit={handleFormSubmit}
-          onDraft={mode === 'draft' ? handleDraftSave : undefined}
+          onDraft={resubmitting ? handlePendingSave : handleDraftSave}
+          draftLabel={resubmitting ? t('btn_pending_save') : undefined}
           disabled={routePreview?.department_has_route === false}
         />
       ) : (
         <DynamicForm
+          key={resubmitting ? pending.formKey : 0}
           template={template}
-          defaultValues={app.form_data}
+          defaultValues={resubmitting ? pending.defaults : app.form_data}
           onSubmit={handleFormSubmit}
-          onDraft={mode === 'draft' ? handleDraftSave : undefined}
+          onDraft={resubmitting ? handlePendingSave : handleDraftSave}
+          draftLabel={resubmitting ? t('btn_pending_save') : undefined}
+          draftHint={resubmitting ? t('pending_hint') : undefined}
           disabled={routePreview?.department_has_route === false}
           submitLabel={mode === 'resubmit' ? t('btn_resubmit') : undefined}
         />
@@ -1349,7 +1466,12 @@ export default function ApplicationDetail() {
   );
 
   // ── RETURNED: detect which phase was returned ────────────────────────────────
-  if (app.status === 'RETURNED') {
+  /* The editor (with 「修正して再提出」) is the APPLICANT's screen only. Everyone else who can
+     read a returned application — the approver who returned it, earlier approvers, admins,
+     全社閲覧 — gets the normal read-only page below (timeline + 差し戻し comment). They used
+     to get this editor too, and pressing 再提出 failed: the server only lets the applicant
+     resubmit. */
+  if (app.status === 'RETURNED' && isOwner) {
     // Settlement return: there are SETTLEMENT-stage steps with status = RETURNED
     const isSettlementReturned = settleStageSteps.some((s) => s.status === 'RETURNED');
 
@@ -1449,6 +1571,17 @@ export default function ApplicationDetail() {
     }] : []),
     /* No gating: this page is already behind assertCanReadApp and a print shows nothing the
        reader cannot see. window.print() — the browser holds the session and Japanese fonts. */
+    /* 添付ファイル一括ダウンロード — every file of this application in one ZIP (申請/ 精算/
+       folders). Whoever can read the application may download its files. */
+    ...((app.files?.length ?? 0) > 0 ? [{
+      icon: 'download' as const,
+      label: en ? `Download all attachments (${app.files!.length})` : `添付ファイルを一括ダウンロード（${app.files!.length}件）`,
+      hint: en ? 'One ZIP with every file' : 'すべてのファイルをZIPでまとめて保存します',
+      onClick: async () => {
+        const err = await downloadAllAsZip(app.id);
+        if (err) showToast(err, 'error');
+      },
+    }] : []),
     {
       icon: 'download' as const, label: en ? 'Save as PDF' : 'PDFで保存',
       hint: en ? 'Print or save this application' : '印刷・PDFで保存します',
@@ -1691,9 +1824,6 @@ export default function ApplicationDetail() {
                       app={app} t={t} view={viewMode}
                       diffOnly={diffOnly} onDiffOnly={setDiffOnly}
                     />
-                    {customDetail?.Body && app.settlement_data && (
-                      <div className="mt-4"><customDetail.Detail formData={app.settlement_data} phase="settlement" applicationId={app.id} /></div>
-                    )}
                   </div>
                 )}
               </div>

@@ -394,6 +394,84 @@ router.patch('/:id', validateBody(saveApplicationSchema), async (req: Request, r
   }
 });
 
+// ── 差し戻し中の一時保存 (migration 150) ──────────────────────────────────────────
+// PUT    /applications/:id/pending-edit  { phase, data }  save the applicant's work copy
+// DELETE /applications/:id/pending-edit                   「一時保存を破棄」
+//
+// Applicant only, RETURNED only, and only for the phase that was actually returned.
+// form_data / settlement_data are NOT touched — approvers keep seeing what they returned.
+// Values are recomputed like any save (client values are untrusted) but NOT validated:
+// a work copy is allowed to be half-finished; /resubmit* validates.
+router.put('/:id/pending-edit', async (req: Request, res: Response): Promise<void> => {
+  const body = (req.body ?? {}) as { phase?: unknown; data?: unknown };
+  const phase = body.phase === 'ringi' || body.phase === 'settlement' ? body.phase : null;
+  const data = body.data;
+  if (!phase || !data || typeof data !== 'object' || Array.isArray(data)) {
+    res.status(400).json({ error: 'phase と data を指定してください' }); return;
+  }
+  const applicant_id = req.user!.id;
+  try {
+    const savedAt = await withTransaction(async (client: pg.PoolClient) => {
+      const r = await client.query(
+        `SELECT t.pattern_id, t.component_type,
+                COALESCE(v.schema_definition, t.schema_definition)   AS schema_definition,
+                COALESCE(v.settlement_schema, t.settlement_schema)   AS settlement_schema,
+                ${SETTLEMENT_RETURNED_SQL('a')}                      AS settlement_returned
+           FROM applications a
+           JOIN form_templates t ON t.id = a.template_id
+           LEFT JOIN form_template_versions v ON v.id = a.template_version_id
+          WHERE a.id = $1 AND a.applicant_id = $2 AND a.status = 'RETURNED'
+          FOR UPDATE OF a`,
+        [req.params.id, applicant_id],
+      );
+      const row = r.rows[0] as { pattern_id: number; component_type: string | null; schema_definition: unknown;
+                                 settlement_schema: unknown; settlement_returned: boolean } | undefined;
+      if (!row) throw Object.assign(new Error('差し戻し中の申請が見つかりません'), { status: 404 });
+      if ((phase === 'settlement') !== row.settlement_returned) {
+        throw Object.assign(new Error('差し戻されたフェーズと一時保存のフェーズが一致しません'), { status: 409 });
+      }
+      /* Same schema choice as /resubmit-settlement: direct settlement (pattern 2) keeps its
+         settlement fields in schema_definition. */
+      const schema = phase === 'settlement' && row.pattern_id !== 2 ? row.settlement_schema : row.schema_definition;
+      const ctx = await buildComputeContext(client, applicant_id, data as Record<string, unknown>);
+      const normalized = applyComputedFormData(schema as never, data as Record<string, unknown>, ctx, row.component_type, phase);
+      const u = await client.query(
+        `UPDATE applications
+            SET pending_edit = jsonb_build_object('phase', $2::text, 'data', $3::jsonb), pending_edit_at = NOW()
+          WHERE id = $1
+          RETURNING pending_edit_at`,
+        [req.params.id, phase, JSON.stringify(normalized)],
+      );
+      /* Files picked while editing must be linked now, or the hourly orphan sweep deletes
+         them before 再提出. */
+      await claimFilesForApplication(client, String(req.params.id), applicant_id, normalized);
+      return u.rows[0].pending_edit_at as string;
+    });
+    res.json({ message: '一時保存しました', pending_edit_at: savedAt });
+  } catch (err: unknown) {
+    const e = err as { status?: number; message?: string };
+    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    console.error('[applications] pending-edit save failed:', err);
+    res.status(500).json({ error: '一時保存に失敗しました' });
+  }
+});
+
+router.delete('/:id/pending-edit', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const r = await query(
+      `UPDATE applications SET pending_edit = NULL, pending_edit_at = NULL
+        WHERE id = $1 AND applicant_id = $2 AND status = 'RETURNED'
+        RETURNING id`,
+      [req.params.id, req.user!.id],
+    );
+    if (r.rows.length === 0) { res.status(404).json({ error: '差し戻し中の申請が見つかりません' }); return; }
+    res.json({ message: '一時保存を破棄しました' });
+  } catch (err) {
+    console.error('[applications] pending-edit discard failed:', err);
+    res.status(500).json({ error: '一時保存の破棄に失敗しました' });
+  }
+});
+
 // POST /applications/:id/resubmit — RETURNED → PENDING_APPROVAL (fresh approval steps)
 router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: Request, res: Response): Promise<void> => {
   const { form_data, pattern_id: chosen_pattern_id } = req.body as SubmitApplicationBody;
@@ -418,6 +496,9 @@ router.post('/:id/resubmit', validateBody(submitApplicationSchema), async (req: 
       const { template_id, pattern_id } = appRes.rows[0] as {
         template_id: string; pattern_id: number;
       };
+      /* 一時保存 (migration 150) has done its job once 再提出 goes through. Same transaction:
+         a failed resubmit rolls this back and the applicant's work copy survives. */
+      await client.query(`UPDATE applications SET pending_edit = NULL, pending_edit_at = NULL WHERE id = $1`, [req.params.id]);
       const schemaRes = await client.query(
         `SELECT COALESCE(v.schema_definition, active_v.schema_definition) AS schema_definition, t.component_type
          FROM applications a
@@ -891,6 +972,8 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
       if (appRes.rows.length === 0) {
         throw Object.assign(new Error('差し戻し済み申請が見つかりません'), { status: 404 });
       }
+      /* 一時保存 cleared with the resubmit (rolled back with it if anything below fails). */
+      await client.query(`UPDATE applications SET pending_edit = NULL, pending_edit_at = NULL WHERE id = $1`, [req.params.id]);
 
       // Confirm the returned step is from SETTLEMENT phase
       const returnedSettleStep = await client.query(
@@ -1549,7 +1632,14 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       `SELECT a.id, a.application_number, a.status, a.form_data, a.version, a.applicant_id,
               a.settlement_data, a.settlement_submitted_at, a.duplicate_note,
               a.settlement_waived_at, a.settlement_waive_reason,
+              /* 差し戻し中の一時保存 (migration 150): applicant only. Approvers keep seeing
+                 exactly what they returned; the work copy is private until 再提出. */
+              CASE WHEN a.applicant_id = $2 THEN a.pending_edit END    AS pending_edit,
+              CASE WHEN a.applicant_id = $2 THEN a.pending_edit_at END AS pending_edit_at,
               (SELECT full_name FROM users WHERE id = a.settlement_waived_by) AS settlement_waived_by_name,
+              /* 取り消し — PDF 決裁結果 (who / when / why). */
+              a.cancelled_at, a.cancel_reason,
+              (SELECT full_name FROM users WHERE id = a.cancelled_by) AS cancelled_by_name,
               ${SETTLEMENT_RETURNED_SQL('a')} AS settlement_returned,
               a.template_id, a.template_version_id,
               a.created_at, a.submitted_at, a.completed_at,
@@ -1591,7 +1681,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
        LEFT JOIN settlements s ON s.application_id = a.id
        LEFT JOIN users adj_u ON adj_u.id = s.adjusted_by
        WHERE a.id = $1`,
-      [req.params.id],
+      [req.params.id, req.user!.id],
     );
     if (appRes.rows.length === 0) { res.status(404).json({ error: 'Application not found' }); return; }
 

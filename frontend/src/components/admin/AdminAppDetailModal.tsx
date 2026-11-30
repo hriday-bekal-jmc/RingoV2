@@ -22,6 +22,7 @@ import RepeatGroupDisplay from '../forms/RepeatGroupDisplay';
 import { customFormFor } from '../forms/custom/registry';
 import { FieldValueContent, isLongField } from '../forms/FieldValueDisplay';
 import FileThumb from '../common/FileThumb';
+import { DownloadButton } from '../common/FileDownload';
 import { fieldColSpanClass, flattenFieldGroups } from '../forms/fieldLayout';
 import DetailTableView from '../forms/DetailTableView';
 import ViewModeToggle, { useDetailViewMode } from '../forms/ViewModeToggle';
@@ -742,6 +743,7 @@ function FilesCard({ files, lang }: { files: FileRow[]; lang: 'ja' | 'en' }) {
                   Drive
                 </span>
               )}
+              <DownloadButton url={`/api/files/${f.id}`} name={f.original_name} />
             </li>
           ))}
         </ul>

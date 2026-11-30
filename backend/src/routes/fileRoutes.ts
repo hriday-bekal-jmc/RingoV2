@@ -15,13 +15,16 @@ import { extractReceiptData, extractCustomFields, CustomFieldSpec } from '../ser
 import { env } from '../config/env';
 import { contentDisposition } from '../services/filenames';
 import { servingHeaders, isInlineSafe, isAiReadable, AI_MAX_BYTES } from '../services/fileSafety';
-import { ocrLimiter } from '../middlewares/rateLimit';
+import { ocrLimiter, zipLimiter } from '../middlewares/rateLimit';
+import { acquireZipSlot, streamZip, ZIP_LIMITS, type ZipFile } from '../services/attachmentZip';
+import { receiptNumbersForFiles } from '../services/receiptNumbers';
 
-/** Images/PDF render in-page; everything else downloads (fileSafety.servingHeaders). */
-function setFileHeaders(res: Response, mime: string, name: string): void {
+/** Images/PDF render in-page; everything else downloads (fileSafety.servingHeaders).
+ *  `download` (?download=1, the ⬇ button) forces a save under the original name. */
+function setFileHeaders(res: Response, mime: string, name: string, download = false): void {
   const h = servingHeaders(mime);
   res.setHeader('Content-Type', h.type);
-  res.setHeader('Content-Disposition', contentDisposition(name, h.disposition));
+  res.setHeader('Content-Disposition', contentDisposition(name, download ? 'attachment' : h.disposition));
   if (h.sandbox) res.setHeader('Content-Security-Policy', 'sandbox');
   res.setHeader('Cache-Control', 'private, max-age=3600');
 }
@@ -64,7 +67,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
     // keeps the Drive fully private — app authz above is the only gate.
     if (f.drive_file_id && isDriveEnabled()) {
       const stream = await getDriveDownloadStream(f.drive_file_id);
-      setFileHeaders(res, f.mime_type, f.original_name);
+      setFileHeaders(res, f.mime_type, f.original_name, req.query.download === '1');
       stream.pipe(res);
       return;
     }
@@ -83,13 +86,112 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
       return;
     }
 
-    setFileHeaders(res, f.mime_type, f.original_name);
+    setFileHeaders(res, f.mime_type, f.original_name, req.query.download === '1');
     fs.createReadStream(abs).pipe(res);
   } catch (err) {
     const e = err as { status?: number; message?: string };
     if (e.status) { res.status(e.status).json({ error: e.message }); return; }
     console.error('[files] serve failed:', err);
     res.status(500).json({ error: 'ファイル取得に失敗しました' });
+  }
+});
+
+// ── 添付ファイル一括ダウンロード (ZIP) ─────────────────────────────────────────────
+// GET /api/files/application/:appId/zip/check — can it be zipped right now? (count, size,
+//   or why not). The page calls this first so "too big" / "busy" shows as a message
+//   instead of navigating to a JSON error.
+// GET /api/files/application/:appId/zip       — the ZIP itself (services/attachmentZip.ts).
+// Same gate as a single file: whoever can read the application may download its files.
+
+/** The files THIS application's data references (申請 + 精算), claimed to it. */
+async function loadZipFiles(appId: string): Promise<{ number: string | null; files: ZipFile[]; bytes: number }> {
+  const a = await query(`SELECT application_number, form_data, settlement_data FROM applications WHERE id = $1`, [appId]);
+  if (a.rows.length === 0) throw Object.assign(new Error('申請が見つかりません'), { status: 404 });
+  const { application_number, form_data, settlement_data } = a.rows[0] as {
+    application_number: string | null; form_data: unknown; settlement_data: unknown;
+  };
+  const idsOf = (v: unknown) => [...new Set([...JSON.stringify(v ?? null).matchAll(/\/api\/files\/([0-9a-f-]{36})/gi)].map((m) => m[1].toLowerCase()))];
+  const ringiIds = idsOf(form_data);
+  const settleIds = idsOf(settlement_data).filter((id) => !ringiIds.includes(id));
+  const all = [...ringiIds, ...settleIds];
+  if (all.length === 0) return { number: application_number, files: [], bytes: 0 };
+  const rows = (await query(
+    `SELECT id::text, original_name, stored_path, drive_file_id, COALESCE(file_size, 0)::bigint AS file_size
+       FROM uploaded_files WHERE id = ANY($1::uuid[]) AND application_id = $2`,
+    [all, appId],
+  )).rows as { id: string; original_name: string; stored_path: string | null; drive_file_id: string | null; file_size: string }[];
+  const byId = new Map(rows.map((r) => [r.id.toLowerCase(), r]));
+  const nos = await receiptNumbersForFiles({ query } as never, appId, application_number);
+  const folders = ringiIds.length > 0 && settleIds.length > 0;
+  const files: ZipFile[] = [];
+  let bytes = 0;
+  for (const id of all) {
+    const r = byId.get(id);
+    if (!r) continue;
+    bytes += Number(r.file_size) || 0;
+    files.push({
+      id: r.id, original_name: r.original_name, stored_path: r.stored_path, drive_file_id: r.drive_file_id,
+      folder: folders ? (ringiIds.includes(id) ? '申請/' : '精算/') : '',
+      receipt_no: nos.get(id) ?? null,
+    });
+  }
+  return { number: application_number, files, bytes };
+}
+
+const zipTooBig = (n: number, bytes: number) =>
+  n > ZIP_LIMITS.maxFiles || bytes > ZIP_LIMITS.maxBytes
+    ? `ファイル数または容量が上限（${ZIP_LIMITS.maxFiles}件・${Math.round(ZIP_LIMITS.maxBytes / 1024 / 1024)}MB）を超えています。個別にダウンロードしてください。`
+    : null;
+
+router.get('/application/:appId/zip/check', async (req: Request, res: Response): Promise<void> => {
+  try {
+    await assertCanReadApp(req.user!, String(req.params.appId));
+    const { files, bytes } = await loadZipFiles(String(req.params.appId));
+    const tooBig = zipTooBig(files.length, bytes);
+    res.json({ count: files.length, bytes, ok: files.length > 0 && !tooBig, error: files.length === 0 ? '添付ファイルがありません' : tooBig });
+  } catch (err) {
+    const e = err as { status?: number; message?: string };
+    res.status(e.status ?? 500).json({ error: e.status ? e.message : '確認に失敗しました' });
+  }
+});
+
+router.get('/application/:appId/zip', zipLimiter, async (req: Request, res: Response): Promise<void> => {
+  const appId = String(req.params.appId);
+  let slot: { release: () => void } | null = null;
+  try {
+    await assertCanReadApp(req.user!, appId);
+    const { number, files, bytes } = await loadZipFiles(appId);
+    if (files.length === 0) { res.status(404).json({ error: '添付ファイルがありません' }); return; }
+    const tooBig = zipTooBig(files.length, bytes);
+    if (tooBig) { res.status(413).json({ error: tooBig }); return; }
+
+    const got = acquireZipSlot(req.user!.id);
+    if ('busy' in got) {
+      res.setHeader('Retry-After', '30');
+      res.status(429).json({ error: got.busy === 'user'
+        ? '別の一括ダウンロードが進行中です。完了してから再度お試しください。'
+        : '現在、一括ダウンロードが混み合っています。30秒ほどしてから再度お試しください。' });
+      return;
+    }
+    slot = got;
+    const started = Date.now();
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', contentDisposition(`${number ?? '申請'}_添付ファイル.zip`, 'attachment'));
+    res.setHeader('Cache-Control', 'no-store');
+    /* nginx buffers proxied responses to temp FILES by default; the prod disk is small, and
+       a 500 MB ZIP to a slow client would land there. Stream straight through instead. */
+    res.setHeader('X-Accel-Buffering', 'no');
+    const release = slot.release;
+    res.on('close', release);          // client gone, finished or errored — always frees the slot
+    const result = await streamZip(res, files, (cb) => res.on('close', () => { if (!res.writableFinished) cb(); }));
+    console.info('[zip] done', { appId, files: files.length, bytes, ok: result.ok, missing: result.missing, ms: Date.now() - started });
+  } catch (err) {
+    slot?.release();
+    const e = err as { status?: number; message?: string };
+    if (res.headersSent) { console.error('[zip] failed mid-stream:', err); res.destroy(); return; }
+    if (e.status) { res.status(e.status).json({ error: e.message }); return; }
+    console.error('[zip] failed:', err);
+    res.status(500).json({ error: '一括ダウンロードに失敗しました' });
   }
 });
 

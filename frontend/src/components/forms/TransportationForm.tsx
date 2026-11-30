@@ -110,6 +110,8 @@ interface TransportationFormProps {
   template: Template;
   onSubmit: (data: { template_id: string; stage: string; form_data: TransportFormData }) => Promise<void>;
   onDraft?: (data: { template_id: string; stage: string; form_data: TransportFormData }) => Promise<void>;
+  /** Label of the onDraft button — 「一時保存」 on a returned application. */
+  draftLabel?: string;
   disabled?: boolean;
   defaultValues?: Partial<TransportFormData>;
 }
@@ -244,6 +246,7 @@ export default function TransportationForm({
   template,
   onSubmit,
   onDraft,
+  draftLabel,
   disabled = false,
   defaultValues,
 }: TransportationFormProps) {
@@ -1163,7 +1166,7 @@ export default function TransportationForm({
                 {lang === 'ja' ? '保存中…' : 'Saving…'}
               </>
             ) : (
-              lang === 'ja' ? '下書き保存' : 'Save draft'
+              draftLabel ?? (lang === 'ja' ? '下書き保存' : 'Save draft')
             )}
           </button>
         )}

@@ -141,6 +141,9 @@ interface DynamicFormProps {
   template: Template;
   onSubmit: (data: Record<string, unknown>) => Promise<void>;
   onDraft?: (data: Record<string, unknown>) => Promise<void>;
+  /** Label / hint of the onDraft button — 「一時保存」 on a returned application. */
+  draftLabel?: string;
+  draftHint?: string;
   isSettlementPhase?: boolean;
   disabled?: boolean;
   defaultValues?: Record<string, unknown>;
@@ -166,6 +169,8 @@ export default function DynamicForm({
   template,
   onSubmit,
   onDraft,
+  draftLabel,
+  draftHint,
   isSettlementPhase = false,
   disabled = false,
   defaultValues,
@@ -808,7 +813,7 @@ export default function DynamicForm({
                 <path strokeLinecap="round" strokeLinejoin="round" d="M17 3H5a2 2 0 00-2 2v14l4-4h10a2 2 0 002-2V5a2 2 0 00-2-2z" />
               </svg>
             )}
-            {isDrafting ? `${t('btn_save')}...` : t('btn_draft')}
+            {isDrafting ? `${t('btn_save')}...` : (draftLabel ?? t('btn_draft'))}
           </button>
         ) : (
           <span />
@@ -816,7 +821,7 @@ export default function DynamicForm({
 
         <div className="flex items-center gap-3">
           <p className="text-[11px] text-warmgray-400 hidden sm:block">
-            {onDraft && t('draft_hint')}
+            {onDraft && (draftHint ?? t('draft_hint'))}
           </p>
           <button
             type="submit"

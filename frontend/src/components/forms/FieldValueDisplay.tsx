@@ -13,6 +13,7 @@ import { useOptionsSource } from '../../hooks/useOptionsSource';
 import { useReceiptNumbers, fileIdOf } from './receiptNumberContext';
 import { TRANSPORT_MODE_OPTIONS } from './TransportationForm';
 import FileThumb from '../common/FileThumb';
+import { DownloadButton } from '../common/FileDownload';
 import { parseEvidence } from '../../utils/evidenceValue';
 
 export interface DisplayField {
@@ -73,13 +74,16 @@ function FileLinks({ val }: { val: unknown }) {
         const id = fileIdOf(url);
         const receiptNo = id ? receiptNos.get(id) : undefined;
         return (
-          <a key={i} href={url} target="_blank" rel="noopener noreferrer"
-            className="inline-flex items-center gap-2 text-xs text-ringo-600 hover:text-ringo-700 bg-ringo-50/60 border border-ringo-200/60 pl-1.5 pr-2.5 py-1 rounded-lg font-medium transition-colors">
-            <FileThumb url={url} name={name} size={32} />
-            {receiptNo
-              ? <span className="tabular-nums">{receiptNo}</span>
-              : <>{lang === 'ja' ? 'ファイル' : 'File'} {i + 1}</>}
-          </a>
+          <span key={i} className="inline-flex items-center gap-1">
+            <a href={url} target="_blank" rel="noopener noreferrer"
+              className="inline-flex items-center gap-2 text-xs text-ringo-600 hover:text-ringo-700 bg-ringo-50/60 border border-ringo-200/60 pl-1.5 pr-2.5 py-1 rounded-lg font-medium transition-colors">
+              <FileThumb url={url} name={name} size={32} />
+              {receiptNo
+                ? <span className="tabular-nums">{receiptNo}</span>
+                : <>{lang === 'ja' ? 'ファイル' : 'File'} {i + 1}</>}
+            </a>
+            <DownloadButton url={url} name={receiptNo ?? name} />
+          </span>
         );
       })}
     </div>
@@ -169,6 +173,7 @@ function RouteEntryDisplay({ value, lang, options }: { value: unknown; lang: 'ja
                        className="text-[11px] text-ringo-600 hover:text-ringo-700 underline break-all">
                       {ev.label}
                     </a>
+                    {ev.kind === 'upload' && <DownloadButton url={ev.value} name={ev.label} className="!h-6 !w-6" />}
                     {/* An anchor is only text once printed, so paper needs the URL itself
                         or the proof is lost. */}
                     {ev.kind === 'url' && (
@@ -291,6 +296,7 @@ export function FieldValueContent({
                title={it.value}>
               {it.label}
             </a>
+            {it.kind === 'upload' && <DownloadButton url={it.value} name={it.label} className="!h-6 !w-6" />}
             {/* On paper an anchor is just text, so a bare host would lose the proof
                 entirely. The full URL is printed underneath, print-only. */}
             {it.kind === 'url' && (

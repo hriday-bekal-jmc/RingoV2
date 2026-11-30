@@ -49,7 +49,7 @@ function Toggle({ on, onClick, children }: { on: boolean; onClick: () => void; c
 }
 
 export default function LegEditor({
-  leg, phase, en, open, onToggle, onChange, onReverse, onDuplicate, onRemove, commuterPass, problems = [], settings, path,
+  leg, phase, en, open, onToggle, onChange, onReverse, onDuplicate, onClear, onRemove, commuterPass, problems = [], settings, path,
 }: {
   settings?: TransitSettings;
   /** Problem path of this leg (…legs[n]) — fields carry `${path}.route` etc. so a
@@ -63,6 +63,8 @@ export default function LegEditor({
   onChange: (next: Leg) => void;
   onReverse: () => void;
   onDuplicate: () => void;
+  /** 区間をクリア — empty this leg in place. */
+  onClear: () => void;
   onRemove?: () => void;
   commuterPass?: CommuterPass | null;
   /** Problem keys for this leg (transitModel.legProblems). */
@@ -96,21 +98,22 @@ export default function LegEditor({
   const bad = (k: string) => problems.includes(k);
   const badInput = 'border-red-300 bg-red-50/40';
   const summaryRoute = one ? leg.from : <>{leg.from || '—'} <span className="text-warmgray-400">→</span> {leg.to || '—'}</>;
+  const routeText = hasRoute ? summaryRoute : (en ? 'Route not entered' : '経路未入力');
+  const routeTone = hasRoute ? 'text-warmgray-800' : 'text-warmgray-400 italic';
 
   return (
     <div className={`rounded-xl border transition-colors ${open ? 'border-ringo-200 bg-white shadow-sm' : 'border-transparent hover:bg-white/60'}`}
       data-problem={problems.length ? 'true' : undefined} data-path={path}>
       {/* ── Summary line ── */}
-      <div className="flex items-center gap-2 px-2.5 py-2">
-        {/* Phone: route on its own second line (order-last + basis-full) — squeezed beside
-            the chips it collapsed to one character per line. */}
+      <div className="px-2 py-2 sm:px-2.5">
+      <div className="flex items-center gap-2">
+        {/* Phone: the route is its own full-width line below (sm:hidden button) — squeezed
+            beside mode / amount / ⋯ it wrapped one character per line. */}
         <button type="button" onClick={onToggle} aria-expanded={open}
           className="flex flex-1 min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-left">
           <Icon name={meta.icon} className="w-4 h-4 shrink-0 text-warmgray-500" />
           <span className={`text-xs font-semibold shrink-0 sm:w-14 ${leg.mode ? 'text-warmgray-500' : 'text-warmgray-400 italic'}`}>{en ? meta.en : meta.ja}</span>
-          <span className={`order-last basis-full pl-6 sm:order-none sm:basis-auto sm:pl-0 min-w-0 text-sm break-words ${hasRoute ? 'text-warmgray-800' : 'text-warmgray-400 italic'}`}>
-            {hasRoute ? summaryRoute : (en ? 'Route not entered' : '経路未入力')}
-          </span>
+          <span className={`sr-only sm:not-sr-only sm:inline min-w-0 text-sm break-words ${routeTone}`}>{routeText}</span>
           <span className="flex flex-wrap gap-1 shrink-0">
             {meta.pass && leg.pass.use === 'all' && <Chip tone="teal">{en ? 'Pass: all' : '定期 全区間'}</Chip>}
             {meta.pass && leg.pass.use === 'partial' && <Chip tone="teal">{en ? 'Pass: part' : '定期 一部'}</Chip>}
@@ -127,10 +130,15 @@ export default function LegEditor({
           {free ? '0円' : leg.fare === '' ? '—' : yen(legFare(leg))}
         </span>
         <ActionMenu title={en ? 'Leg actions' : '区間の操作'} items={[
-          { icon: 'arrow-back', label: en ? 'Add reverse leg' : '逆方向を追加', hint: en ? 'Same mode, from/to swapped' : '乗車・降車を入れ替えて追加', onClick: onReverse },
-          { icon: 'copy', label: en ? 'Duplicate' : '複製', onClick: onDuplicate },
+          { icon: 'arrow-back', label: en ? 'Add reverse leg' : '逆方向を追加',
+            hint: en ? 'Copies this leg with from/to swapped (not added to the return route)' : '発着を入れ替えて区間を複製（帰路には追加されません）', onClick: onReverse },
+          { icon: 'copy', label: en ? 'Duplicate' : '複製', hint: en ? 'Evidence is not copied' : '証左はコピーされません', onClick: onDuplicate },
+          { icon: 'x', label: en ? 'Clear this leg' : 'この区間をクリア', hint: en ? 'Empty every input of this leg' : '入力内容を消して空の区間に戻す', onClick: onClear },
           ...(onRemove ? [{ icon: 'trash' as const, label: en ? 'Delete leg' : 'この区間を削除', danger: true, divider: true, onClick: onRemove }] : []),
         ]} />
+      </div>
+      <button type="button" onClick={onToggle} tabIndex={-1} aria-hidden="true"
+        className={`sm:hidden block w-full pl-6 pt-0.5 text-left text-sm break-words ${routeTone}`}>{routeText}</button>
       </div>
 
       {/* ── Editor (only the open leg) ── */}
@@ -160,11 +168,11 @@ export default function LegEditor({
               </>}
               {leg.mode === 'bus' && <Toggle on={!!leg.highway_bus} onClick={() => set({ highway_bus: !leg.highway_bus || undefined })}>{en ? 'Highway bus' : '高速バスを利用'}</Toggle>}
               {leg.mode === 'car' && <Toggle on={!!leg.highway} onClick={() => set({ highway: !leg.highway || undefined, ...(leg.highway ? { ic_in: undefined, ic_out: undefined } : {}) })}>{en ? 'Expressway' : '高速道路を利用'}</Toggle>}
-              {isSpecialLeg(leg) && <span className="text-[11px] text-amber-700">{en ? 'Needs separate approval' : '別途承認が必要です'}</span>}
+              {isSpecialLeg(leg) && <span className="text-[11px] text-amber-700">{en ? 'Needs prior approval' : '事前承認が必要です'}</span>}
             </div>
           )}
           {leg.mode === 'airplane' && (
-            <p className="sm:col-span-2 -mt-1 text-[11px] text-amber-700">{en ? 'Air travel needs separate approval' : '飛行機の利用は別途承認が必要です'}</p>
+            <p className="sm:col-span-2 -mt-1 text-[11px] text-amber-700">{en ? 'Air travel needs prior approval' : '飛行機の利用は事前承認が必要です'}</p>
           )}
           {leg.mode === 'car' && leg.highway && (
             <>

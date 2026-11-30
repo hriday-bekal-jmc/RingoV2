@@ -14,6 +14,7 @@ const buttons = {
     btn_view_all:     '全申請履歴を見る →',
     btn_logout:       'ログアウト',
     btn_resubmit:     '修正して再提出する',
+    btn_pending_save: '一時保存',
     btn_correct_resend: '訂正して再送信',
   },
   en: {
@@ -31,6 +32,7 @@ const buttons = {
     btn_view_all:     'View all history →',
     btn_logout:       'Logout',
     btn_resubmit:     'Edit & Resubmit',
+    btn_pending_save: 'Save for later',
     btn_correct_resend: 'Correct & resend',
   },
 } as const;

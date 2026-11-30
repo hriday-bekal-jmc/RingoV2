@@ -13,11 +13,11 @@
  */
 
 import {
-  MODES, MODE_META, modeMeta, upgradeLeg, isSpecialLeg, legFare, legProblems, blankLeg, reversedLeg, clonedLeg, newId, yen, LEG_PROBLEM_TEXT,
+  MODES, MODE_META, modeMeta, upgradeLeg, isSpecialLeg, legFare, legProblems, blankLeg, reversedLeg, clonedLeg, clearedLeg, newId, yen, LEG_PROBLEM_TEXT,
   type Mode, type PassUse, type Leg, type Phase, type TransitSettings,
 } from '../transit/transitModel';
 export {
-  MODES, MODE_META, modeMeta, upgradeLeg, isSpecialLeg, legFare, blankLeg, reversedLeg, clonedLeg, newId, yen,
+  MODES, MODE_META, modeMeta, upgradeLeg, isSpecialLeg, legFare, blankLeg, reversedLeg, clonedLeg, clearedLeg, newId, yen,
   type Mode, type PassUse, type Leg, type Phase, type TransitSettings,
 };
 
@@ -119,6 +119,23 @@ export const clonedOuting = (o: Outing): Outing => ({
   visits: o.visits.map((v) => ({ ...v, id: newId() })),
   segments: o.segments.map((s) => ({ id: newId(), legs: s.legs.map(clonedLeg) })),
 });
+
+/** Nothing typed or chosen yet — what 「＋同じ日に外出を追加」 / a new day starts with. */
+export function isBlankOuting(o: Outing): boolean {
+  const blankPlace = (p: Place) => p.kind === 'office' && !p.name?.trim();
+  const blankLegOf = (l: Leg) => !l.mode && !l.from.trim() && !l.to.trim() && !Number(l.fare)
+    && !l.evidence && l.pass.use === 'none' && !l.shinkansen && !l.express && !l.highway_bus && !l.highway;
+  return blankPlace(o.start) && blankPlace(o.end)
+    && !Number(o.other_cost) && !o.receipt && !o.note?.trim()
+    && o.visits.every((v) => !v.name.trim() && !v.purpose.trim() && !v.appointment)
+    && o.segments.every((s) => s.legs.every(blankLegOf));
+}
+
+/** Add a copy of `o` to a day. Copying is additive — it never touches an entered 外出 —
+    but an untouched blank one is dropped, so the copy doesn't land next to an empty card
+    the user then has to delete. */
+export const withOuting = (outings: Outing[], o: Outing): Outing[] =>
+  [...outings.filter((x) => !isBlankOuting(x)), clonedOuting(o)];
 
 /** 帰路を自動作成 — fill the LAST segment with the first segment's legs, reversed. */
 export function autoReturn(o: Outing): Outing {

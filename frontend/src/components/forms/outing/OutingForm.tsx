@@ -11,7 +11,7 @@
  * Controlled: `value` in, `onChange(next)` out — the page owns the data (draft save,
  * preview, submit), exactly like DynamicForm's callers.
  */
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode, type KeyboardEvent } from 'react';
 import { GOTO_PROBLEM_EVENT } from '../../../utils/fieldErrors';
 import { useLang } from '../../../context/LanguageContext';
 import Icon from '../../common/Icon';
@@ -25,9 +25,9 @@ import Collapse from '../../common/Collapse';
 import LegEditor, { type CommuterPass } from '../transit/LegEditor';
 import { allowedModes } from '../transit/transitModel';
 import {
-  allowedPlaces, allowanceOn, placeKindLabel, stopNames, category, blankDay, blankOuting, blankLeg, clonedOuting,
-  insertVisit, removeVisit, reversedLeg, clonedLeg, autoReturn, outingTotal, dayTransport, dayAllowance,
-  needsSpecialConfirm, problems as findProblems, dayLabel, yen, isSpecialLeg,
+  allowedPlaces, allowanceOn, placeKindLabel, stopNames, category, blankDay, blankOuting, blankLeg, clonedOuting, withOuting,
+  insertVisit, removeVisit, reversedLeg, clonedLeg, clearedLeg, autoReturn, outingTotal, dayTransport, dayAllowance,
+  needsSpecialConfirm, problems as findProblems, dayLabel, yen,
   type OutingData, type Day, type Outing, type Leg, type Phase, type Place, type PlaceKind, type AllowanceDays, type OutingSettings,
 } from './outingModel';
 
@@ -135,11 +135,17 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
         const dayTotal = dayTransport(day) + dayAllowance(day, rateFor(day.date), phase, settings);
         const otherDays = value.days.filter((d) => d.id !== day.id);
         return (
-          <section key={day.id} id={`day-${day.id}`} data-path={`days[${di + 1}]`} className="space-y-3 scroll-mt-4" aria-label={dayLabel(day.date, en)}>
-            {/* ── Day band — ONE line, sticky. The date picker sits in its own row below it:
-                inside the band it wrapped to three lines on a phone and the pinned band ate
-                a third of the screen. ── */}
-            <div className="sticky top-0 z-10 -mx-1 flex items-center gap-2 rounded-2xl border border-ringo-100 bg-surface-50/95 px-4 py-2 shadow-sm backdrop-blur">
+          /* ── One 訪問日 = one panel. Everything that belongs to the day (date, its 外出 cards,
+             「同じ日に外出を追加」, 日当) sits inside one tinted border, so the group reads as a
+             unit; the 外出 cards stay white on top of it — two levels, day > 外出.
+             No overflow-hidden: the ⋯ menus inside must not be clipped. ── */
+          <section key={day.id} id={`day-${day.id}`} data-path={`days[${di + 1}]`}
+            className="rounded-3xl border border-ringo-100 bg-ringo-50/30 scroll-mt-4" aria-label={dayLabel(day.date, en)}>
+            {/* Panel header — ONE line, sticky. Sticky inside the panel: it pins while you
+                scroll this day and leaves with it, so the pinned date is always the day you
+                are looking at. The date picker sits below it: inside the band it wrapped to
+                three lines on a phone and the pinned band ate a third of the screen. */}
+            <div className="sticky top-0 z-10 flex items-center gap-2 rounded-t-3xl border-b border-ringo-100 bg-surface-50/95 px-4 py-2.5 backdrop-blur">
               <span className="badge-ringo shrink-0">{en ? 'Date' : '訪問日'}</span>
               <span className="min-w-0 truncate text-base font-bold text-warmgray-800">{dayLabel(day.date, en)}</span>
               <span className="ml-auto shrink-0 text-xs text-warmgray-500">{en ? 'Total' : '合計'}
@@ -151,6 +157,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                 ]} />
               )}
             </div>
+            <div className="space-y-3 p-2.5 sm:p-4">
             <div className="flex flex-wrap items-center gap-2 px-1" data-path={`days[${di + 1}].date`}>
               <span className="text-xs font-semibold text-warmgray-500">{en ? 'Visit date' : '訪問日'}</span>
               <div className="w-44"><CalendarPicker value={day.date} onChange={(v) => updateDay(di, (d) => ({ ...d, date: v }))} /></div>
@@ -166,7 +173,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                   className={`card !p-0 overflow-visible scroll-mt-20 ${cardBad ? 'ring-1 ring-red-300' : ''}`}
                   data-problem={cardBad ? 'true' : undefined}>
                   {/* Header — the whole 外出 in one line */}
-                  <div className="flex items-center gap-2 px-4 py-3">
+                  <div className="flex items-center gap-2 px-3 py-3 sm:px-4">
                     <button type="button" onClick={() => toggleCard(o.id)} aria-expanded={isOpen}
                       className="flex flex-1 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-left">
                       <span className="text-sm font-bold text-warmgray-800">{en ? `Outing ${oi + 1}` : `外出${'①②③④⑤⑥⑦⑧⑨⑩'[oi] ?? oi + 1}`}</span>
@@ -178,13 +185,13 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                       ...otherDays.map((d) => ({
                         icon: 'copy' as const,
                         label: en ? `Copy to ${dayLabel(d.date, true)}` : `${dayLabel(d.date, false)}にコピー`,
-                        onClick: () => setDays(value.days.map((x) => (x.id === d.id ? { ...x, outings: [...x.outings, clonedOuting(o)] } : x))),
+                        onClick: () => setDays(value.days.map((x) => (x.id === d.id ? { ...x, outings: withOuting(x.outings, o) } : x))),
                       })),
                       { icon: 'calendar' as const, label: en ? 'Copy to a new day' : '新しい訪問日にコピー', onClick: () => {
                         const last = value.days[value.days.length - 1]?.date ?? '';
                         setDays([...value.days, { ...blankDay(last ? nextDate(last) : ''), outings: [clonedOuting(o)] }]);
                       } },
-                      { icon: 'copy' as const, label: en ? 'Duplicate on this day' : 'この日に複製', onClick: () => updateDay(di, (d) => ({ ...d, outings: [...d.outings, clonedOuting(o)] })) },
+                      { icon: 'copy' as const, label: en ? 'Duplicate on this day' : 'この日に複製', onClick: () => updateDay(di, (d) => ({ ...d, outings: withOuting(d.outings, o) })) },
                       ...(day.outings.length > 1 ? [{ icon: 'trash' as const, label: en ? 'Delete outing' : 'この外出を削除', danger: true, divider: true,
                         onClick: () => updateDay(di, (d) => ({ ...d, outings: d.outings.filter((_, i) => i !== oi) })) }] : []),
                     ]} />
@@ -195,14 +202,14 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                   </div>
 
                   <Collapse open={isOpen}>
-                    <div className="border-t border-warmgray-100 px-4 pb-4 pt-3 space-y-4">
+                    <div className="border-t border-warmgray-100 px-3 pb-4 pt-3 space-y-4 sm:px-4">
                       <div className="grid gap-3 sm:grid-cols-2">
                         <PlacePicker path={`${op}.start`} label={en ? 'Start' : '出発地点'} value={o.start} en={en} kinds={places} bad={fieldBad(`${op}.start`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, start: p }))} />
                         <PlacePicker path={`${op}.end`} label={en ? 'End' : '終了地点'} value={o.end} en={en} kinds={places} bad={fieldBad(`${op}.end`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, end: p }))} />
                       </div>
 
                       {/* Journey timeline */}
-                      <ol className="relative ml-2 border-l-2 border-warmgray-200 pl-5 space-y-2">
+                      <ol className="relative ml-1 border-l-2 border-warmgray-200 pl-3 space-y-2 sm:ml-2 sm:pl-5">
                         <li className="list-none"><Stop kind="start" title={stopNames(o, en)[0]} sub={en ? 'Start' : '出発'} /></li>
                         {o.segments.map((seg, si) => {
                           const sp = `${op}.segments[${si + 1}]`;
@@ -220,6 +227,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                                     onChange={(next) => updateOuting(di, oi, (x) => setLeg(x, si, li, next))}
                                     onReverse={() => updateOuting(di, oi, (x) => addLeg(x, si, reversedLeg(leg)))}
                                     onDuplicate={() => updateOuting(di, oi, (x) => addLeg(x, si, clonedLeg(leg)))}
+                                    onClear={() => updateOuting(di, oi, (x) => setLeg(x, si, li, clearedLeg(leg)))}
                                     onRemove={seg.legs.length > 1 ? () => updateOuting(di, oi, (x) => dropLeg(x, si, li)) : undefined}
                                   />
                                 ))}
@@ -247,9 +255,14 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                       <OutingExtras en={en} o={o} onChange={(patch) => updateOuting(di, oi, (x) => ({ ...x, ...patch }))} />
 
                       {o.segments[o.segments.length - 1].legs.every((l) => !l.from && !l.to) && o.segments[0].legs.some((l) => l.from || l.to) && (
-                        <button type="button" className="btn-outline btn-sm" onClick={() => updateOuting(di, oi, autoReturn)}>
-                          <Icon name="arrow-back" className="w-3.5 h-3.5" />{en ? 'Fill the return route' : '帰路を自動作成'}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button type="button" className="btn-outline btn-sm" onClick={() => updateOuting(di, oi, autoReturn)}>
+                            <Icon name="arrow-back" className="w-3.5 h-3.5" />{en ? 'Fill the return route' : '帰路を自動作成'}
+                          </button>
+                          {/* Said next to it because 「逆方向を追加」 sounds the same: that one copies a
+                              single leg in place; this fills the whole way back. */}
+                          <span className="text-[11px] text-warmgray-500">{en ? 'Fills the way back automatically' : '帰りの経路を自動入力'}</span>
+                        </div>
                       )}
                     </div>
                   </Collapse>
@@ -277,6 +290,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                 <strong className="ml-auto text-sm text-teal-800 tabular-nums">{yen(dayAllowance(day, rateFor(day.date), phase, settings))}</strong>
               </div>
             )}
+            </div>
           </section>
         );
       })}
@@ -287,7 +301,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
       </button>
 
       {phase === 'ringi' && needsSpecialConfirm(value) && (
-        <ConfirmBox en={en} data={value} checked={!!value.confirm_no_special}
+        <ConfirmBox en={en} checked={!!value.confirm_no_special}
           onChange={(v) => onChange({ ...value, confirm_no_special: v })} bad={showProblems && !value.confirm_no_special} />
       )}
     </div>
@@ -337,9 +351,13 @@ function PlacePicker({ label, value, onChange, en, kinds, bad, path }: {
   );
 }
 
+const GROW = 'resize-none overflow-hidden [field-sizing:content]';
+const oneLine = (v: string) => v.replace(/\r?\n/g, ' ');
+const noEnter = (e: KeyboardEvent) => { if (e.key === 'Enter') e.preventDefault(); };
+
 function Dot({ tone }: { tone: 'start' | 'visit' | 'end' }) {
   const c = tone === 'visit' ? 'bg-ringo-500 ring-ringo-100' : 'bg-warmgray-400 ring-warmgray-100';
-  return <span className={`absolute -left-[27px] mt-1.5 h-3 w-3 rounded-full ring-4 ${c}`} aria-hidden="true" />;
+  return <span className={`absolute -left-[19px] sm:-left-[27px] mt-1.5 h-3 w-3 rounded-full ring-4 ${c}`} aria-hidden="true" />;
 }
 
 function Stop({ kind, title, sub }: { kind: 'start' | 'end'; title: string; sub: string }) {
@@ -374,33 +392,35 @@ function VisitStop({ en, index, path, name, purpose, appointment, badName, badPu
         </span>
       </div>
       <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_9.5rem]">
-        <input value={name} onChange={(e) => onChange({ name: e.target.value })} aria-label={en ? 'Visit' : '訪問先'} data-path={`${path}.name`}
+        {/* 訪問先 / 訪問目的: one-line textareas that grow with the text (field-sizing), so a
+            long name stays readable on a phone instead of scrolling inside a cut-off input.
+            Newlines are not part of the value — Enter is ignored, pasted breaks become spaces. */}
+        <textarea rows={1} value={name} onChange={(e) => onChange({ name: oneLine(e.target.value) })} onKeyDown={noEnter} aria-label={en ? 'Visit' : '訪問先'} data-path={`${path}.name`}
           placeholder={en ? 'Where (e.g. A City Hall)' : '訪問先（例：A市役所）'}
-          className={`input font-semibold ${badName ? 'border-red-300 bg-red-50/40' : ''}`} />
+          className={`input ${GROW} font-semibold ${badName ? 'border-red-300 bg-red-50/40' : ''}`} />
         {/* アポイント時刻 — optional; shown beside the visit in the approval table */}
         <div className="w-40 sm:w-auto" aria-label={en ? 'Appointment time' : 'アポイント時刻'} title={en ? 'Appointment time' : 'アポイント時刻'}>
           <TimePicker value={appointment} onChange={(v) => onChange({ appointment: v || undefined })} step={5} />
         </div>
-        <input value={purpose} onChange={(e) => onChange({ purpose: e.target.value })} aria-label={en ? 'Purpose' : '訪問目的'} data-path={`${path}.purpose`}
-          placeholder={en ? 'Purpose' : '訪問目的（例：健診事業の打合せ）'}
-          className={`input sm:col-span-2 ${badPurpose ? 'border-red-300 bg-red-50/40' : ''}`} />
+        <textarea rows={1} value={purpose} onChange={(e) => onChange({ purpose: oneLine(e.target.value) })} onKeyDown={noEnter} aria-label={en ? 'Purpose' : '訪問目的'} data-path={`${path}.purpose`}
+          placeholder={en ? 'Purpose' : '訪問目的（例：打合せ）'}
+          className={`input ${GROW} sm:col-span-2 ${badPurpose ? 'border-red-300 bg-red-50/40' : ''}`} />
       </div>
     </div>
   );
 }
 
-function ConfirmBox({ en, data, checked, onChange, bad }: { en: boolean; data: OutingData; checked: boolean; onChange: (v: boolean) => void; bad: boolean }) {
-  const missing = data.days.some((d) => d.outings.some((o) => o.segments.some((s) => s.legs.every((l) => !l.from && !l.to))));
-  const special = data.days.some((d) => d.outings.some((o) => o.segments.some((s) => s.legs.some(isSpecialLeg))));
+/* One sentence, whatever triggered it (a route not entered yet, or 新幹線 etc. used): the
+   approval itself happens on this route, so it is 事前承認, not a separate 別途承認. The
+   server's message (customForms/outing.ts) uses the same words. */
+function ConfirmBox({ en, checked, onChange, bad }: { en: boolean; checked: boolean; onChange: (v: boolean) => void; bad: boolean }) {
   return (
     <div className={`rounded-2xl border-2 px-4 py-3 space-y-2 ${bad ? 'border-red-300 bg-red-50/70' : 'border-amber-300 bg-amber-50/70'}`} data-problem={bad ? 'true' : undefined} data-path="confirm_no_special">
       <p className="text-sm font-bold text-amber-800">{en ? 'Please confirm before submitting' : '提出前の確認'}</p>
-      <ul className="list-disc pl-5 text-xs text-amber-900 space-y-0.5">
-        {missing && <li>{en ? 'Some legs have no route yet. Is there no use of airplane, shinkansen, highway bus, expressway or limited-express fares?'
-                             : '経路が未入力の区間があります。飛行機・新幹線・高速バス・高速道路・特急料金の利用はありませんか。'}</li>}
-        {special && <li>{en ? 'This application uses transport that needs separate approval (shinkansen, limited express, airplane, highway bus or expressway).'
-                             : '別途承認が必要な交通手段（新幹線・特急・飛行機・高速バス・高速道路）の利用があります。'}</li>}
-      </ul>
+      <p className="text-xs text-amber-900">
+        {en ? 'Is there no use of transport that needs prior approval (shinkansen, limited express, airplane, highway bus, expressway)?'
+            : '事前承認が必要な交通手段（新幹線・特急・飛行機・高速バス・高速道路）の利用はありませんか。'}
+      </p>
       <label className="flex items-center gap-2 text-sm font-semibold text-amber-900 cursor-pointer">
         <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="w-4 h-4 accent-amber-600" />
         {en ? 'I have checked this' : '確認しました'}
