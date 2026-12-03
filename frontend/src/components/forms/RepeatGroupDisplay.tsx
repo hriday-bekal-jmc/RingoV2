@@ -44,7 +44,7 @@ export function RepeatSubtotals({ field, rows }: { field: RepeatDisplayField; ro
       <p className="px-2 pt-2 text-[11px] font-bold text-teal-700">
         {lang === 'en' ? `Subtotal by ${labelFor(keyField, lang)}` : `${labelFor(keyField, lang)}ごとの小計`}
       </p>
-      <table className="w-full text-sm border-collapse">
+      <table className="form-zebra w-full text-sm border-collapse">
         <thead>
           <tr className="border-b border-teal-100">
             <th className={`${th} text-left`}>{labelFor(keyField, lang)}</th>
@@ -235,7 +235,7 @@ export default function RepeatGroupDisplay({
             its scrollbar under the last row. */}
         <TopScrollbar targetRef={tableRef} />
         <div ref={tableRef} className="overflow-x-auto scrollbar-none">
-        <table className="w-full text-sm border-collapse">
+        <table className="form-zebra w-full text-sm border-collapse">
           <thead>
             <tr className="border-b border-warmgray-100">
               {/* Sticky so the row number stays put while wide tables scroll sideways — losing

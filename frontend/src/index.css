@@ -43,10 +43,11 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
-  /* 行毎に背景色 — every table body alternates rows (detail 表形式, approval modal,
-     lists, admin). :where() = zero specificity, so any colour a row or cell sets itself
+  /* 行毎に背景色 — FORM tables only (`form-zebra`: detail 表形式, 明細, 小計 — so the
+     detail page, preview, approval/admin modals). Page lists (履歴, 承認一覧, admin) stay
+     plain by request. :where() = zero specificity, so any colour a row or cell sets itself
      (変更 amber, 計算 teal, open 明細 row, hover) still wins. */
-  :where(tbody > tr:nth-child(even), ul > li.list-virt:nth-child(even)) {   /* list-virt = 申請履歴's grid rows */
+  :where(table.form-zebra > tbody > tr:nth-child(even)) {
     background-color: theme('colors.warmgray.100');
   }
 }

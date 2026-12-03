@@ -61,7 +61,7 @@ export default function DetailTableView({
 
         return (
           <div key={bi} className="overflow-x-auto rounded-xl border border-white/80 bg-white/70">
-            <table className="w-full border-collapse text-sm">
+            <table className="form-zebra w-full border-collapse text-sm">
               <tbody>
                 {block.fields.map((f: any) => {
                   const d = diff?.get(f.name);
