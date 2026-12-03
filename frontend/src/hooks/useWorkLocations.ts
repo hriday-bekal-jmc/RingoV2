@@ -20,6 +20,8 @@ export interface WorkLocation {
   sort_order:     number;
   user_count:     number;
   bands:          CommuteBand[];
+  /** 住宅手当 for this rule version (migration 153). null values = 未設定. */
+  housing?:       { boundary_km: number | null; near_yen: number | null; far_yen: number | null };
 }
 
 /**

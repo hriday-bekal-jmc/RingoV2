@@ -17,7 +17,7 @@
  * marking it would light up every leg and bury the real changes.
  * 証左 and 日当 exist only at 精算 and are not compared.
  */
-import { modeMeta, placeLabel, legFare, dayLabel, yen, type OutingData, type Day, type Outing, type Visit, type Leg } from './outingModel';
+import { modeMeta, placeLabel, legFare, dayLabel, companionNames, yen, type OutingData, type Day, type Outing, type Visit, type Leg } from './outingModel';
 import { singleEnd } from '../transit/transitModel';
 
 export type Mark = 'new' | 'changed';
@@ -72,7 +72,11 @@ export function outingDiff(ringi: OutingData, settle: OutingData): OutingDiff {
   for (const sd of settle.days) {
     const rd = days.get(sd);
     if (!rd) { mark(d.days, sd.id, { mark: 'new' }); continue; }    // whole day added: its contents are implied
-    if (rd.date && rd.date !== sd.date) mark(d.days, sd.id, { mark: 'changed', was: dayLabel(rd.date, false) });
+    /* A moved date and a changed 同行者 are both day-level: one mark, both shown as 稟議's values. */
+    const dayWas: string[] = [];
+    if (rd.date && rd.date !== sd.date) dayWas.push(dayLabel(rd.date, false));
+    if (companionNames(rd) !== companionNames(sd)) dayWas.push(`同行者：${companionNames(rd) || 'なし'}`);
+    if (dayWas.length) mark(d.days, sd.id, { mark: 'changed', was: dayWas.join(' ／ ') });
 
     const outs = pair<Outing>(rd.outings, sd.outings, pos);
     for (const so of sd.outings) {

@@ -4,7 +4,7 @@ import { pool, query } from '../config/db';
 import { requireAuth } from '../middlewares/authMiddleware';
 import { distanceLimiter } from '../middlewares/rateLimit';
 import { validateBody } from '../middlewares/validate';
-import { getCommuteDistanceKm, isMapsEnabled, type TravelMode } from '../services/mapsService';
+import { getCommuteDistanceKm, getStraightDistanceKm, isMapsEnabled, type TravelMode } from '../services/mapsService';
 import { commuteMapUrl } from '../services/mapsUrl';
 import { payPeriodRange } from '../services/payPeriod';
 import { buildComputeContext } from '../services/computeContext';
@@ -28,6 +28,8 @@ router.use(requireAuth);
 const distanceSchema = z.object({
   address: z.string().trim().min(1).max(500),
   mode:    z.enum(['WALK', 'BICYCLE', 'DRIVE']).optional(),
+  /* 'STRAIGHT' = 直線距離 (住宅手当's エリア) — ignores mode and tolls. */
+  basis:   z.enum(['ROUTE', 'STRAIGHT']).optional(),
   /* 有料道路を利用しない (通勤変更届, migration 139). Ignored unless mode is DRIVE. */
   avoid_tolls: z.boolean().optional(),
   /* 変更後の勤務地 (migration 142) — measure to THAT office. Only a real 勤務地 is
@@ -55,8 +57,8 @@ router.get('/status', (_req: Request, res: Response): void => {
 });
 
 router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (req: Request, res: Response): Promise<void> => {
-  const { address, mode, avoid_tolls, location_id } = req.body as {
-    address: string; mode?: TravelMode; avoid_tolls?: boolean; location_id?: string;
+  const { address, mode, avoid_tolls, location_id, basis } = req.body as {
+    address: string; mode?: TravelMode; avoid_tolls?: boolean; location_id?: string; basis?: 'ROUTE' | 'STRAIGHT';
   };
 
   if (!isMapsEnabled()) {
@@ -90,7 +92,9 @@ router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (r
       return;
     }
 
-    const result = await getCommuteDistanceKm(address, officeAddress, mode ?? 'DRIVE', avoid_tolls === true);
+    const result = basis === 'STRAIGHT'
+      ? await getStraightDistanceKm(address, officeAddress)
+      : await getCommuteDistanceKm(address, officeAddress, mode ?? 'DRIVE', avoid_tolls === true);
     res.json({
       ...result,
       office_name: office.rows[0].name,

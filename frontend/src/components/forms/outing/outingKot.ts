@@ -6,7 +6,7 @@
  */
 import type { KotDay } from '../../common/KotAttendance';
 import { hhmm } from '../../../utils/kotFormat';
-import type { Day } from './outingModel';
+import { isDirectStart, isDirectEnd, type Day } from './outingModel';
 
 export interface KotHint { ja: string; en: string }
 export interface KotLine {
@@ -40,7 +40,7 @@ export function kotLine(day: Day, kot: KotDay | undefined, today = todayJst()): 
   const inRec  = records.find((r) => isIn(r.name, r.code)) ?? records[0];
   const outRec = [...records].reverse().find((r) => isOut(r.name, r.code));
 
-  const direct = day.outings.some((o) => o.start.kind === 'home' || o.end.kind === 'home');
+  const direct = day.outings.some((o) => isDirectStart(o) || isDirectEnd(o));
   if (direct && !/直行|直帰/.test(kot.schedule?.scheduleName ?? ''))
     hints.push({ ja: 'KOTに直行直帰の申請なし', en: 'No direct-travel request in KOT' });
   if (/休日/.test(kot.working?.workdayTypeName ?? '') || kot.working?.holidayName)

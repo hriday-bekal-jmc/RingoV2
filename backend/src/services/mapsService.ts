@@ -44,7 +44,7 @@ export function isMapsEnabled(): boolean {
 
 /* An address is personal data. The cache key is a hash, not the address, so a
    Redis dump does not become a list of where staff live. */
-function cacheKey(origin: string, destination: string, mode: TravelMode, avoidTolls: boolean): string {
+function cacheKey(origin: string, destination: string, mode: TravelMode | 'STRAIGHT', avoidTolls: boolean): string {
   /* The toll flag joins the hash only when set, so every existing toll-allowed entry
      keeps its key and stays valid — no version bump needed for an additive option. */
   const h = crypto.createHash('sha256')
@@ -143,6 +143,69 @@ async function fetchDistanceMeters(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Great-circle distance (haversine) between two points, in metres. */
+export function straightLineMeters(
+  a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number },
+): number {
+  const R = 6371008.8;                                   // mean Earth radius, metres
+  const rad = (d: number) => (d * Math.PI) / 180;
+  const dLat = rad(b.latitude - a.latitude);
+  const dLon = rad(b.longitude - a.longitude);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.latitude)) * Math.cos(rad(b.latitude)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/**
+ * 直線距離 — 住宅手当's エリア is decided by how far the home IS from the office, not how
+ * someone travels it, so it must not change with 通勤方法 (車 / 徒歩 / 自転車 routes all
+ * differ). The same Routes call, asking only for where the route starts and ends.
+ * ponytail: those points are the address snapped to the nearest road — tens of metres
+ * from the geocode, irrelevant against a km boundary. Geocoding API if that ever matters.
+ */
+async function fetchStraightMeters(origin: string, destination: string): Promise<number> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const res = await fetch('https://routes.googleapis.com/directions/v2:computeRoutes', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        'Content-Type':     'application/json',
+        'X-Goog-Api-Key':   env.GOOGLE_MAPS_API_KEY as string,
+        'X-Goog-FieldMask': 'routes.legs.startLocation,routes.legs.endLocation',
+      },
+      body: JSON.stringify({ origin: { address: origin }, destination: { address: destination }, travelMode: 'DRIVE' }),
+    });
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      throw new Error(`Routes API ${res.status}: ${detail.slice(0, 200)}`);
+    }
+    type LatLng = { latitude: number; longitude: number };
+    const body = await res.json() as { routes?: { legs?: { startLocation?: { latLng?: LatLng }; endLocation?: { latLng?: LatLng } }[] }[] };
+    const leg = body.routes?.[0]?.legs?.[0];
+    const a = leg?.startLocation?.latLng;
+    const b = leg?.endLocation?.latLng;
+    if (!a || !b) throw new Error('NO_ROUTE');
+    return straightLineMeters(a, b);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** 直線距離 between two addresses, cached like the route distance. */
+export async function getStraightDistanceKm(homeAddress: string, officeAddress: string): Promise<DistanceResult> {
+  if (!isMapsEnabled()) throw new Error('GOOGLE_MAPS_API_KEY not set');
+  const origin = normaliseAddress(homeAddress);
+  const dest   = normaliseAddress(officeAddress);
+  if (!origin || !dest) throw new Error('EMPTY_ADDRESS');
+  const key = cacheKey(origin, dest, 'STRAIGHT', false);
+  const hit = await getJsonCache<{ distance_km: number }>(key);
+  if (hit) return { distance_km: hit.distance_km, cached: true };
+  const distance_km = Math.round((await fetchStraightMeters(origin, dest)) / 100) / 10;
+  void setJsonCache(key, { distance_km }, CACHE_TTL_SEC);
+  return { distance_km, cached: false };
 }
 
 /**

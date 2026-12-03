@@ -27,13 +27,34 @@ export interface Place { kind: PlaceKind; name?: string }
 export interface Segment { id: string; legs: Leg[] }
 /** appointment: アポイント時刻 'HH:MM' (optional). */
 export interface Visit { id: string; name: string; purpose: string; appointment?: string }
-/** other_cost / receipt / note: その他費用 (counted in the total), 領収書等, 備考. */
+/** other_cost / receipt / note: その他費用 (counted in the total), 領収書等, 備考.
+ *  direct_start / direct_end: 直行 / 直帰 ticked by hand — e.g. 直帰 while the fare is claimed
+ *  only to 会社 because the 定期 covers 会社⇄自宅. 自宅 as start / end implies them anyway. */
 export interface Outing {
   id: string; start: Place; end: Place; visits: Visit[]; segments: Segment[];
   other_cost?: number | ''; receipt?: string; note?: string;
+  direct_start?: boolean; direct_end?: boolean;
 }
 export type AllowanceDays = 0 | 0.5 | 1;
-export interface Day { id: string; date: string; allowance_days?: AllowanceDays; outings: Outing[] }
+/** 同行者 — colleague (id from the directory) or an outside person (name only, 外部追加).
+ *  Optional, per day, record only: no notification, no effect on amounts. */
+export interface Companion { id?: string; name: string }
+export interface Day { id: string; date: string; allowance_days?: AllowanceDays; outings: Outing[]; companions?: Companion[] }
+
+/** 「田中 太郎、山田様」 — '' when none. */
+export const companionNames = (d: Day): string => (d.companions ?? []).map((c) => c.name.trim()).filter(Boolean).join('、');
+/** Picker value (JSON string or array) → stored companions; bad input → []. */
+export function toCompanions(v: unknown): Companion[] {
+  let a: unknown = v;
+  if (typeof v === 'string') { try { a = JSON.parse(v); } catch { return []; } }
+  if (!Array.isArray(a)) return [];
+  return a.flatMap((x) => {
+    const o = (x ?? {}) as { id?: unknown; name?: unknown };
+    const name = typeof o.name === 'string' ? o.name.trim() : '';
+    if (!name) return [];
+    return [typeof o.id === 'string' && o.id ? { id: o.id, name } : { name }];
+  });
+}
 export interface OutingData { v: 1; days: Day[]; confirm_no_special?: boolean }
 
 /** Builder-editable settings (schema.custom_settings) — server twin in customForms/outing.ts. */
@@ -63,9 +84,13 @@ export const placeLabel = (p: Place, en: boolean) =>
 export const stopNames = (o: Outing, en: boolean): string[] =>
   [placeLabel(o.start, en), ...o.visits.map((v) => v.name.trim() || (en ? '(visit)' : '（訪問先）')), placeLabel(o.end, en)];
 
+/** 直行 / 直帰: 自宅 at that end, or ticked by hand (the route may stop at 会社 / a station). */
+export const isDirectStart = (o: Outing) => o.start.kind === 'home' || !!o.direct_start;
+export const isDirectEnd = (o: Outing) => o.end.kind === 'home' || !!o.direct_end;
+
 /** 直行 / 直帰 / 直行・直帰 / 会社発着 … — the 区分 approvers scan for. */
 export function category(o: Outing, en: boolean): string {
-  const fromHome = o.start.kind === 'home', toHome = o.end.kind === 'home';
+  const fromHome = isDirectStart(o), toHome = isDirectEnd(o);
   if (fromHome && toHome) return en ? 'Direct both ways' : '直行・直帰';
   if (fromHome) return en ? 'Direct from home' : '直行';
   if (toHome) return en ? 'Direct to home' : '直帰';

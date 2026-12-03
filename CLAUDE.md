@@ -56,6 +56,7 @@ Field props that drive behaviour (set in the form builder, stored in the schema 
 | `copy_from` | settlement field copies from this ringi field ("申請内容をコピー") |
 | `copy_keep` | whether the value carries over on "copy as new application" |
 | `count_field` | user_picker auto-fills a sibling count (参加人数) |
+| `subtotal_by` | repeat_group: 日付ごとの小計 — number columns summed per value of this column, table under the rows (input live + every read view via `RepeatGroupDisplay`). Display only; grand total still via `sum_target`. `utils/repeatSubtotals.ts`. 在宅勤務申請 (migration 155) |
 | `formula` / `sum_target` / `computed` | auto-calculated numbers (also recomputed server-side — client values are untrusted) |
 | `subject_template` | 件名の自動作成: the input stays but is optional; if left empty the server builds a 件名 from `{field}` placeholders into `form_data._subject_auto` (never into the field). Read views use `withAutoSubject` (detail grid/header, lists, search, PDF). `services/subjectTemplate.ts` + `utils/subjectAuto.ts`. Builder: 件名の自動作成 box. Migration 151 set it on 7 forms |
 
@@ -196,10 +197,19 @@ org metadata. Application/settlement data must never sit in a browser disk cache
   time, max 2 jobs server-wide / 1 per user (in-process — fine for the single pm2 fork;
   move the slot counter to Redis if the API ever runs >1 process), capped at 200 files /
   500 MB, with `X-Accel-Buffering: no` so nginx doesn't spool it to the small prod disk.
+- **住宅手当 (入社時申請, migration 153)**: `housing_allowance_rules` per rule version ×
+  勤務地 (境界km / 近距離円 / 遠距離円, all nullable = 未設定), edited in 管理者パネル → 通勤.
+  エリア is decided by the server from the **直線距離** (`basis: 'STRAIGHT'` on
+  `/commute/distance`, `getStraightDistanceKm`) — never the per-mode route distance, so the
+  same home can't change エリア with 通勤方法. `housingAllowance()` in `commuteRates.ts` is
+  the one rule (≤ 境界 = 近距離); computeContext sets `_housing_allowance` + `housing_area`
+  only on records carrying `housing_allowance`. エリア is a `computed` select (read-only).
 - **PDF (`components/print/ApplicationPrint.tsx`)**: 決裁結果 = final outcome only
   (`finalDecision` in `utils/printApprovals.ts`) — 却下 with who/when/理由, 取り消し,
   承認, 完了 + 振込日. Never print 差し戻し rounds or any comment other than the final
-  却下理由 / 取り消し理由.
+  却下理由 / 取り消し理由. **受領欄** (blank 受領日 / 受領者氏名 / 押印, for cash handed over):
+  schema-level `print.receipt` (builder 設定 → PDFに受領欄を印刷), printed only once 稟議 is
+  approved (APPROVED / PENDING_SETTLEMENT / SETTLEMENT_APPROVED / COMPLETED). 祝い金 = migration 156.
 - **精算管理一覧 defaults 最終承認日 to 先月 — that is the requirement, not a bug.** It
   means a just-approved settlement is not in the default view until the range is changed.
   Do not "fix" it.

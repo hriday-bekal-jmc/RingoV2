@@ -75,7 +75,7 @@ const VERSION_USED_SQL = `
     SELECT 1 FROM applications a
       JOIN form_templates t ON t.id = a.template_id
      WHERE a.status <> 'DRAFT'
-       AND t.schema_definition::text ~ '"_(commute_cap|commute_allowance|old_allowance|new_allowance)"'
+       AND t.schema_definition::text ~ '"_(commute_cap|commute_allowance|old_allowance|new_allowance|housing_allowance)"'
        AND GREATEST(a.updated_at, a.submitted_at, a.created_at) >= v.created_at
        AND COALESCE(
              CASE WHEN a.form_data->>'change_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
@@ -132,6 +132,9 @@ router.post('/commute-rule-versions', async (req: Request, res: Response): Promi
         await client.query(
           `INSERT INTO commute_allowance_bands (version_id, location_id, min_km, max_km, amount_yen)
            SELECT $1, location_id, min_km, max_km, amount_yen FROM commute_allowance_bands WHERE version_id = $2`, [id, from]);
+        await client.query(
+          `INSERT INTO housing_allowance_rules (version_id, location_id, boundary_km, near_yen, far_yen)
+           SELECT $1, location_id, boundary_km, near_yen, far_yen FROM housing_allowance_rules WHERE version_id = $2`, [id, from]);
       } else {
         await client.query(
           `INSERT INTO commute_rule_caps (version_id, location_id, cap_yen)
@@ -209,9 +212,12 @@ router.get('/work-locations', async (req: Request, res: Response): Promise<void>
                          'amount_yen', b.amount_yen::int
                        ) ORDER BY b.min_km)
                   FROM commute_allowance_bands b WHERE b.location_id = w.id AND b.version_id = $1
-              ), '[]'::json) AS bands
+              ), '[]'::json) AS bands,
+              /* 住宅手当 (migration 153) — null fields = 未設定 */
+              json_build_object('boundary_km', h.boundary_km::float8, 'near_yen', h.near_yen, 'far_yen', h.far_yen) AS housing
          FROM work_locations w
          LEFT JOIN commute_rule_caps c ON c.location_id = w.id AND c.version_id = $1
+         LEFT JOIN housing_allowance_rules h ON h.location_id = w.id AND h.version_id = $1
         ORDER BY w.sort_order, w.created_at`,
       [version?.id ?? null],
     );
@@ -312,6 +318,50 @@ router.patch('/work-locations/:id', validateBody(updateWorkLocationSchema), asyn
     }
     console.error('[admin] work-location update failed:', err);
     res.status(500).json({ error: '勤務地の更新に失敗しました' });
+  }
+});
+
+/* PUT /work-locations/:id/housing?version= { boundary_km, near_yen, far_yen } — 住宅手当 for one
+   勤務地 in one rule version. Each value a non-negative number or null (= 未設定). */
+router.put('/work-locations/:id/housing', async (req: Request, res: Response): Promise<void> => {
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const val = (k: string, max: number): number | null | undefined => {
+    const v = body[k];
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 && n <= max ? n : undefined;
+  };
+  const boundary_km = val('boundary_km', 9999);
+  const near_yen = val('near_yen', 10_000_000);
+  const far_yen = val('far_yen', 10_000_000);
+  if (boundary_km === undefined || near_yen === undefined || far_yen === undefined
+      || (near_yen !== null && !Number.isInteger(near_yen)) || (far_yen !== null && !Number.isInteger(far_yen))) {
+    res.status(400).json({ error: '境界距離は0以上の数値、金額は0以上の整数で入力してください（未設定は空欄）' }); return;
+  }
+  try {
+    const out = await withTransaction(async (client: pg.PoolClient) => {
+      const loc = await client.query(`SELECT id FROM work_locations WHERE id = $1`, [req.params.id]);
+      if (!loc.rows[0]) return null;
+      const version = await resolveVersion(client, req.query.version);
+      if (!version) return null;
+      await client.query(
+        `INSERT INTO housing_allowance_rules (version_id, location_id, boundary_km, near_yen, far_yen)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (version_id, location_id)
+         DO UPDATE SET boundary_km = EXCLUDED.boundary_km, near_yen = EXCLUDED.near_yen, far_yen = EXCLUDED.far_yen`,
+        [version.id, req.params.id, boundary_km, near_yen, far_yen]);
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'HOUSING_ALLOWANCE_UPDATE', 'work_location', $2, $3::jsonb)`,
+        [req.user!.id, req.params.id, JSON.stringify({ boundary_km, near_yen, far_yen, rule_version: version.effective_from })]);
+      return { boundary_km, near_yen, far_yen };
+    });
+    if (!out) { res.status(404).json({ error: '勤務地が見つかりません' }); return; }
+    void invalidateAdminReferenceCache(CACHE);
+    res.json(out);
+  } catch (err) {
+    console.error('[admin] housing allowance update failed:', err);
+    res.status(500).json({ error: '住宅手当の保存に失敗しました' });
   }
 });
 

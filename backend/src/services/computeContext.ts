@@ -33,7 +33,7 @@
  */
 import type pg from 'pg';
 import type { ComputeContext } from './formValidation';
-import { bandFor, loadCommuteRateTable, loadRatesForLocation, parseDistanceKm, ruleDate, sideAllowance } from './commuteRates';
+import { bandFor, housingAllowance, loadCommuteRateTable, loadRatesForLocation, parseDistanceKm, ruleDate, sideAllowance, type HousingRule } from './commuteRates';
 import { commuteMapUrl } from './mapsUrl';
 import { rateOn, dailyAllowanceAmount, firstTripDate, type RateRow } from './dailyRates';
 import { payPeriodRange } from './payPeriod';
@@ -114,6 +114,7 @@ export async function buildComputeContext(
     _calendar:            calendar,
     _daily_rates:         dailyRate,
     ...routeMaps(data, rates.office_address, newRates.office_address),
+    ...housing(data, rates.housing),
   };
 }
 
@@ -134,6 +135,20 @@ function routeMaps(
   const side = (s: 'old' | 'new') =>
     commuteMapUrl(data[`${s}_home_address`], s === 'old' ? oldOffice : newOffice, data[`${s}_mode`], data[`${s}_toll`] === 'AVOID');
   return { old_route_map: side('old'), new_route_map: side('new') };
+}
+
+/**
+ * 入社時申請 住宅手当 (migration 153) — エリア and amount from the applicant's 勤務地 rules
+ * and the 直線距離 on the form. Only for records that carry housing_allowance (context is
+ * merged into every form's data). Both keys ALWAYS set there, so a client-sent エリア or
+ * amount can never survive.
+ */
+function housing(
+  data: Record<string, unknown> | undefined, rule: HousingRule | null,
+): Pick<ComputeContext, '_housing_allowance' | 'housing_area'> {
+  if (!data || !('housing_allowance' in data)) return {};
+  const r = housingAllowance(rule, data.housing_allowance, parseDistanceKm(data.housing_distance));
+  return { _housing_allowance: r.amount, housing_area: r.area };
 }
 
 /**

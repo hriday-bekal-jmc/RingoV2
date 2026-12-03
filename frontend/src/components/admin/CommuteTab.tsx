@@ -434,6 +434,9 @@ export default function CommuteTab({ showToast }: Props) {
         )}
       </section>
 
+      {/* ── 住宅手当 (migration 153) ───────────────────────────────────────── */}
+      <HousingAllowancePanel locations={locations} vq={vq} onSaved={invalidate} showToast={showToast} en={lang === 'en'} />
+
       {/* ── 3. 会社休日カレンダー ──────────────────────────────────────────── */}
       <section className="card">
         <header className="mb-3 flex items-start justify-between gap-3 flex-wrap">
@@ -631,5 +634,93 @@ export default function CommuteTab({ showToast }: Props) {
           above). Still decides which dated version sections 1 and 2 show / edit. ── */}
       <CommuteRuleVersionBar selected={versionId} onSelect={setVersionId} showToast={showToast} />
     </div>
+  );
+}
+
+/**
+ * 住宅手当 per 勤務地, in the rule version being viewed. 入社時申請 decides エリア from the
+ * 直線距離 between 現住所 and the office (≤ 境界 = 近距離) and pays that エリア's amount
+ * (backend services/commuteRates.ts housingAllowance). Blank = 未設定: the form then shows
+ * no エリア and 0円, so leaving a value empty is a valid, deliberate state.
+ */
+type HousingDraft = { boundary_km: string; near_yen: string; far_yen: string };
+function HousingAllowancePanel({ locations, vq, onSaved, showToast, en }: {
+  locations: WorkLocation[]; vq: string; onSaved: () => void; en: boolean;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}) {
+  const [drafts, setDrafts] = useState<Record<string, HousingDraft>>({});
+  const str = (v: number | null | undefined) => (v == null ? '' : String(v));
+  const draftOf = (l: WorkLocation): HousingDraft => drafts[l.id] ?? {
+    boundary_km: str(l.housing?.boundary_km), near_yen: str(l.housing?.near_yen), far_yen: str(l.housing?.far_yen),
+  };
+  const num = (v: string) => (v.trim() === '' ? null : Number(v));
+  const save = useMutation({
+    mutationFn: async ({ id, d }: { id: string; d: HousingDraft }) =>
+      (await apiClient.put(`/admin/work-locations/${id}/housing${vq}`, {
+        boundary_km: num(d.boundary_km), near_yen: num(d.near_yen), far_yen: num(d.far_yen),
+      })).data,
+    onSuccess: (_r, { id }) => {
+      setDrafts((p) => { const n = { ...p }; delete n[id]; return n; });
+      onSaved();
+      showToast(en ? 'Housing allowance saved' : '住宅手当を保存しました');
+    },
+    onError: (err: unknown) => {
+      const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      showToast(`${en ? 'Save failed' : '保存に失敗しました'}${msg ? `: ${msg}` : ''}`, 'error');
+    },
+  });
+  const cell = (l: WorkLocation, k: keyof HousingDraft, unit: string, decimal = false) => (
+    <div className="flex items-center gap-1 justify-end">
+      <input className="input w-24 text-right tabular-nums" inputMode={decimal ? decimalInputMode() : numericInputMode()}
+        placeholder={en ? 'unset' : '未設定'} value={draftOf(l)[k]} aria-label={`${l.name} ${k}`}
+        onChange={(e) => setDrafts((p) => ({ ...p, [l.id]: { ...draftOf(l), [k]: e.target.value } }))} />
+      <span className="text-[11px] text-warmgray-400 w-5">{unit}</span>
+    </div>
+  );
+  return (
+    <section className="card">
+      <header className="mb-3">
+        <h2 className="text-lg font-bold text-warmgray-800">{en ? 'Housing allowance' : '住宅手当'}</h2>
+        <p className="text-xs text-warmgray-400 mt-0.5">
+          {en
+            ? 'Used by 入社時申請. The area is decided by the straight-line distance from the home address to the office: at or within the boundary = short distance. Leave a value empty for "not set".'
+            : '入社時申請で使用します。現住所から会社までの直線距離でエリアを判定し（境界以内＝近距離）、その金額を表示します。空欄は「未設定」です。'}
+        </p>
+      </header>
+      {locations.length === 0 ? (
+        <p className="text-xs text-warmgray-400 py-4 text-center">{en ? 'No work locations yet' : '勤務地がありません'}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[560px]">
+            <thead>
+              <tr className="text-left text-[11px] uppercase tracking-widest text-warmgray-400">
+                <th className="py-2 pr-4">{en ? 'Location' : '勤務地'}</th>
+                <th className="py-2 pr-4 text-right">{en ? 'Boundary' : '近距離・遠距離の境界'}</th>
+                <th className="py-2 pr-4 text-right">{en ? 'Short distance' : '近距離'}</th>
+                <th className="py-2 pr-4 text-right">{en ? 'Long distance' : '遠距離'}</th>
+                <th className="py-2" />
+              </tr>
+            </thead>
+            <tbody>
+              {locations.map((l) => (
+                <tr key={l.id} className="border-t border-surface-200/70">
+                  <td className="py-2 pr-4 whitespace-nowrap text-warmgray-700 font-semibold">{l.name}</td>
+                  <td className="py-2 pr-4">{cell(l, 'boundary_km', 'km', true)}</td>
+                  <td className="py-2 pr-4">{cell(l, 'near_yen', '円')}</td>
+                  <td className="py-2 pr-4">{cell(l, 'far_yen', '円')}</td>
+                  <td className="py-2 text-right whitespace-nowrap">
+                    <button type="button" disabled={!drafts[l.id] || save.isPending}
+                      onClick={() => save.mutate({ id: l.id, d: draftOf(l) })}
+                      className="text-xs font-bold text-ringo-600 hover:text-ringo-700 disabled:opacity-30">
+                      {en ? 'Save' : '保存'}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

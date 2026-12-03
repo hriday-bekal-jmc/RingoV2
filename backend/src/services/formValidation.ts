@@ -276,6 +276,10 @@ export interface ComputeContext {
    *  the `{side}_route_map` fields. Strings, not formula variables. */
   old_route_map?: string;
   new_route_map?: string;
+  /** 入社時申請 住宅手当 (migration 153): the amount for the エリア, and the エリア itself
+   *  ('near' / 'far' / '' = 未判定). Only set on records that carry housing_allowance. */
+  _housing_allowance?: number;
+  housing_area?: string;
   /** 会社休日カレンダー for the span the submitted dates cover.
    *
    *  NOT a formula variable and NOT merged into form_data — it is stripped below

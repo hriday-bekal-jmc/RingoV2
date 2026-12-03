@@ -13,6 +13,9 @@
  *   · 申請内容 / 精算内容 as 項目・内容 tables, through the same DetailFieldGrid every read
  *     view uses, so the PDF cannot show a field the detail page hides (or vice versa);
  *   · 添付ファイル一覧 — paper cannot open a file, so the names are listed;
+ *   · 受領欄 — blank 受領日 / 受領者氏名 / 押印 for cash handed over (祝い金, migration 156).
+ *     Only where the form sets schema.print.receipt (builder: PDFに受領欄を印刷), and only
+ *     once 稟議 is approved — a receipt box on an unapproved application invites a payout;
  *   · a QR to the live record. It is only the page URL: opening it still needs login and
  *     the normal read permission (assertCanReadApp), so it grants nothing.
  * Deliberately NOT printed: comments, the 差分 marks, the duplicate-date warning.
@@ -37,7 +40,7 @@ export interface PrintableApp {
   created_at: string;
   form_data: Record<string, any>;
   settlement_data: Record<string, any> | null;
-  schema_definition: { fields: any[] };
+  schema_definition: { fields: any[]; print?: { receipt?: boolean } };
   component_type?: string | null;
   applicant_daily_rate?: number | null;
   settlement_schema: { fields: any[] } | null;
@@ -171,6 +174,39 @@ function StampBox({ head, role, name, dept, at, note, locale }: {
         {note && <p className="text-[7.5px] font-bold text-ringo-600">{note}</p>}
       </div>
     </div>
+  );
+}
+
+/* 稟議 approved: the statuses after the last 承認 step (pattern 1 ends at APPROVED). */
+const RECEIPT_STATUSES = new Set(['APPROVED', 'PENDING_SETTLEMENT', 'SETTLEMENT_APPROVED', 'COMPLETED']);
+
+/** 受領欄 — printed blank, filled in by hand when the money is handed over. */
+function ReceiptBox({ en }: { en: boolean }) {
+  const line = 'border-b border-warmgray-400 flex-1 min-w-0 h-5';
+  return (
+    <section className="mt-4 break-inside-avoid">
+      <h2 className="print-section">{en ? 'Receipt' : '受領欄'}</h2>
+      <div className="flex border border-warmgray-300">
+        <div className="flex-1 px-4 py-3 space-y-4 text-[11px]">
+          <div className="flex items-end gap-3">
+            <span className="w-20 shrink-0 text-warmgray-600">{en ? 'Received on' : '受領日'}</span>
+            <span className="flex-1 tracking-[0.5em] text-right pr-2">
+              {en ? '      /      /      ' : '　　　年　　　月　　　日'}
+            </span>
+          </div>
+          <div className="flex items-end gap-3">
+            <span className="w-20 shrink-0 text-warmgray-600">{en ? 'Recipient' : '受領者氏名'}</span>
+            <span className={line} />
+          </div>
+        </div>
+        <div className="w-28 shrink-0 border-l border-warmgray-300 flex flex-col items-center justify-center py-2">
+          <span className="text-[9px] text-warmgray-500">{en ? 'Seal' : '押印'}</span>
+          <span className="mt-1 w-14 h-14 rounded-full border border-dashed border-warmgray-400 flex items-center justify-center text-[10px] text-warmgray-300">
+            {en ? 'seal' : '印'}
+          </span>
+        </div>
+      </div>
+    </section>
   );
 }
 
@@ -334,6 +370,8 @@ export default function ApplicationPrint({ app, statusLabel, printedAt, lang }: 
         en={en}
         locale={locale}
       />
+
+      {app.schema_definition?.print?.receipt && RECEIPT_STATUSES.has(app.status) && <ReceiptBox en={en} />}
 
       <section className="mt-6">
         <h2 className="print-section">{en ? 'Application details' : '申請内容'}</h2>

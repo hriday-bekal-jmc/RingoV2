@@ -21,11 +21,12 @@ import TimePicker from '../TimePicker';
 import NumberInput from '../NumberInput';
 import EvidenceInput from '../EvidenceInput';
 import SegmentedControl from '../../common/SegmentedControl';
+import UserPickerInput from '../UserPickerInput';
 import Collapse from '../../common/Collapse';
 import LegEditor, { type CommuterPass } from '../transit/LegEditor';
 import { allowedModes } from '../transit/transitModel';
 import {
-  allowedPlaces, allowanceOn, placeKindLabel, stopNames, category, blankDay, blankOuting, blankLeg, clonedOuting, withOuting,
+  allowedPlaces, allowanceOn, toCompanions, placeKindLabel, stopNames, category, isDirectStart, isDirectEnd, blankDay, blankOuting, blankLeg, clonedOuting, withOuting,
   insertVisit, removeVisit, reversedLeg, clonedLeg, clearedLeg, autoReturn, outingTotal, dayTransport, dayAllowance,
   needsSpecialConfirm, problems as findProblems, dayLabel, yen,
   type OutingData, type Day, type Outing, type Leg, type Phase, type Place, type PlaceKind, type AllowanceDays, type OutingSettings,
@@ -164,6 +165,23 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
               {fieldBad(`days[${di + 1}].date`) && <span className="text-xs font-semibold text-red-600">{en ? 'Check the date' : '日付を確認してください'}</span>}
             </div>
 
+            {/* 同行者（任意）— per day, record only. Colleagues from the directory, outside
+                people via the picker's 外部追加. */}
+            <div className="px-1 space-y-1" data-path={`days[${di + 1}].companions`}>
+              <span className="text-xs font-semibold text-warmgray-500">
+                {en ? 'Accompanied by (optional)' : '同行者（任意）'}
+              </span>
+              <UserPickerInput
+                field={{ name: 'companions', noun: { ja: '同行者', en: 'companions' } }}
+                currentValue={day.companions?.length ? JSON.stringify(day.companions) : ''}
+                setValue={((_n: unknown, v: unknown) => updateDay(di, (d) => {
+                  const c = toCompanions(v);
+                  const { companions: _old, ...rest } = d;
+                  return c.length ? { ...rest, companions: c } : rest;
+                })) as never}
+              />
+            </div>
+
             {day.outings.map((o, oi) => {
               const isOpen = !collapsed.has(o.id);
               const op = `days[${di + 1}].outings[${oi + 1}]`;
@@ -204,8 +222,10 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                   <Collapse open={isOpen}>
                     <div className="border-t border-warmgray-100 px-3 pb-4 pt-3 space-y-4 sm:px-4">
                       <div className="grid gap-3 sm:grid-cols-2">
-                        <PlacePicker path={`${op}.start`} label={en ? 'Start' : '出発地点'} value={o.start} en={en} kinds={places} bad={fieldBad(`${op}.start`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, start: p }))} />
-                        <PlacePicker path={`${op}.end`} label={en ? 'End' : '終了地点'} value={o.end} en={en} kinds={places} bad={fieldBad(`${op}.end`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, end: p }))} />
+                        <PlacePicker path={`${op}.start`} label={en ? 'Start' : '出発地点'} value={o.start} en={en} kinds={places} bad={fieldBad(`${op}.start`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, start: p }))}
+                          direct={isDirectStart(o)} directLabel={en ? 'Direct from home' : '直行'} onDirect={(b) => updateOuting(di, oi, (x) => ({ ...x, direct_start: b || undefined }))} />
+                        <PlacePicker path={`${op}.end`} label={en ? 'End' : '終了地点'} value={o.end} en={en} kinds={places} bad={fieldBad(`${op}.end`)} onChange={(p) => updateOuting(di, oi, (x) => ({ ...x, end: p }))}
+                          direct={isDirectEnd(o)} directLabel={en ? 'Direct to home' : '直帰'} onDirect={(b) => updateOuting(di, oi, (x) => ({ ...x, direct_end: b || undefined }))} />
                       </div>
 
                       {/* Journey timeline */}
@@ -329,10 +349,13 @@ function focusLater(id: string) {
   }));
 }
 
-function PlacePicker({ label, value, onChange, en, kinds, bad, path }: {
+function PlacePicker({ label, value, onChange, en, kinds, bad, path, direct, directLabel, onDirect }: {
   path: string;
   label: string; value: Place; onChange: (p: Place) => void; en: boolean; kinds: PlaceKind[]; bad: boolean;
+  /** 直行 / 直帰 chip: forced on for 自宅, otherwise the applicant's call. */
+  direct: boolean; directLabel: string; onDirect: (on: boolean) => void;
 }) {
+  const forced = value.kind === 'home';
   /* The current kind stays offered even if the builder switched it off later. */
   const options = kinds.includes(value.kind) ? kinds : [...kinds, value.kind];
   return (
@@ -346,6 +369,14 @@ function PlacePicker({ label, value, onChange, en, kinds, bad, path }: {
           <input value={value.name ?? ''} onChange={(e) => onChange({ ...value, name: e.target.value })}
             placeholder={en ? 'Place name' : '場所の名称'} className="input flex-1 min-w-[8rem]" />
         )}
+        <button type="button" aria-pressed={direct} disabled={forced} onClick={() => onDirect(!direct)}
+          title={forced ? (en ? 'Home is always direct' : '自宅の場合は常に' + directLabel)
+                        : (en ? 'Tick when you went directly, even if the claimed route ends at the office' : '経路が会社までの場合でも、' + directLabel + 'した場合はオンにします')}
+          className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold transition-colors min-h-[36px] ${
+            direct ? 'border-teal-300 bg-teal-50 text-teal-700' : 'border-warmgray-200 bg-white text-warmgray-400 hover:text-warmgray-700'
+          } ${forced ? 'cursor-default' : ''}`}>
+          <span aria-hidden="true">{direct ? '✓' : '+'}</span>{directLabel}
+        </button>
       </div>
     </div>
   );

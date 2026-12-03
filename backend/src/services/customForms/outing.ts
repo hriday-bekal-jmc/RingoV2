@@ -39,12 +39,17 @@ interface Segment { id: string; legs: Leg[] }
 /** appointment: アポイント時刻 'HH:MM'. */
 interface Visit { id: string; name: string; purpose: string; appointment?: string }
 /** その他費用 (counted in the total), 領収書等, 備考. */
+/** direct_start / direct_end: 直行 / 直帰 ticked by hand (the route may end at 会社).
+ *  Display / KOT only — no effect on any amount. */
 interface Outing {
   id: string; start: Place; end: Place; visits: Visit[]; segments: Segment[];
   other_cost?: number | ''; receipt?: string; note?: string;
+  direct_start?: true; direct_end?: true;
 }
+/** 同行者 — colleague (directory id) or outside person (name only). Record only. */
+interface Companion { id?: string; name: string }
 interface Day {
-  id: string; date: string; allowance_days?: 0 | 0.5 | 1; outings: Outing[];
+  id: string; date: string; allowance_days?: 0 | 0.5 | 1; outings: Outing[]; companions?: Companion[];
   /* server-computed */
   allowance_rate?: number; transport_total?: number; allowance_total?: number; day_total?: number;
 }
@@ -68,7 +73,7 @@ export function outingSettings(raw: unknown): OutingSettings {
 
 /* Bounds: generous for real use (a month of daily outings), small enough that a
    crafted payload cannot bloat the JSONB. */
-const MAX = { days: 31, outings: 10, visits: 20, legs: 20 };
+const MAX = { days: 31, outings: 10, visits: 20, legs: 20, companions: 30 };
 const arr = (v: unknown, max: number): unknown[] => (Array.isArray(v) ? v.slice(0, max) : []);
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -100,6 +105,8 @@ function outing(v: unknown): Outing {
   if (receipt) out.receipt = receipt;
   const note = opt(o.note, 500);
   if (note) out.note = note;
+  if (o.direct_start === true) out.direct_start = true;
+  if (o.direct_end === true) out.direct_end = true;
   return out;
 }
 
@@ -115,6 +122,13 @@ export function normalize(data: Record<string, unknown>): OutingData {
       outings: arr(d.outings, MAX.outings).map(outing),
     };
     if (a === 0 || a === 0.5 || a === 1) day.allowance_days = a;
+    const companions = arr(d.companions, MAX.companions).flatMap((x): Companion[] => {
+      const c = obj(x);
+      const name = opt(c.name, 100)?.trim();
+      if (!name) return [];
+      return [typeof c.id === 'string' && /^[0-9a-f-]{36}$/i.test(c.id) ? { id: c.id, name } : { name }];
+    });
+    if (companions.length) day.companions = companions;
     return day;
   });
   const out: OutingData = { v: 1, days };

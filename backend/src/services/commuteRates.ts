@@ -35,6 +35,25 @@ export interface CommuteRateTable {
   bands: Band[];
   /** The 勤務地's office address — destination of the 経路地図 link. null when unset. */
   office_address: string | null;
+  /** 住宅手当 for this 勤務地 in this version (migration 153). null = no row = 未設定. */
+  housing: HousingRule | null;
+}
+
+/** 住宅手当 settings — every value nullable: the admin leaves them blank until decided. */
+export interface HousingRule { boundary_km: number | null; near_yen: number | null; far_yen: number | null }
+
+/**
+ * 住宅手当 for one 入社時申請: エリア from the 直線距離 to the office, amount from that エリア.
+ * 近距離 = at or within the boundary, 遠距離 = beyond it. Anything missing — 住宅手当 無,
+ * no distance yet, or settings the admin has not filled in — gives no エリア and 0 円
+ * (the form shows 未設定), never a guessed tier. Pinned by commuteRates.test.ts.
+ */
+export function housingAllowance(
+  rule: HousingRule | null, wanted: unknown, distanceKm: number | null,
+): { area: '' | 'near' | 'far'; amount: number } {
+  if (wanted !== 'yes' || distanceKm === null || rule?.boundary_km == null) return { area: '', amount: 0 };
+  const area = distanceKm <= rule.boundary_km ? 'near' : 'far';
+  return { area, amount: (area === 'near' ? rule.near_yen : rule.far_yen) ?? 0 };
 }
 
 /**
@@ -99,10 +118,16 @@ export async function loadRatesForLocation(
       WHERE location_id = $1 AND version_id = $2`,
     [loc.rows[0].id, loc.rows[0].version_id],
   );
+  const housing = await client.query(
+    `SELECT boundary_km::float8 AS boundary_km, near_yen, far_yen
+       FROM housing_allowance_rules WHERE location_id = $1 AND version_id = $2`,
+    [loc.rows[0].id, loc.rows[0].version_id],
+  );
   return {
     cap: (loc.rows[0].cap as number | undefined) ?? 0,
     bands: bands.rows as Band[],
     office_address: (loc.rows[0].office_address as string | null | undefined) ?? null,
+    housing: (housing.rows[0] as HousingRule | undefined) ?? null,
   };
 }
 
@@ -114,7 +139,7 @@ export async function loadCommuteRateTable(
 ): Promise<CommuteRateTable> {
   const u = await client.query(`SELECT work_location_id FROM users WHERE id = $1`, [applicantId]);
   return (await loadRatesForLocation(client, u.rows[0]?.work_location_id as string | null | undefined, onDate))
-    ?? { cap: 0, bands: [], office_address: null };
+    ?? { cap: 0, bands: [], office_address: null, housing: null };
 }
 
 /**

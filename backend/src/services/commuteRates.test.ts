@@ -12,7 +12,7 @@
  * pins the RULE it implements so the boundaries can be checked without a database.
  */
 import assert from 'node:assert/strict';
-import { bandFor, parseDistanceKm, type Band } from './commuteRates';
+import { bandFor, housingAllowance, parseDistanceKm, type Band } from './commuteRates';
 
 /* Migration 113's seed, verbatim. */
 const KOCHI: Band[] = [
@@ -94,6 +94,17 @@ function main(): void {
   /* The two together: junk in must not pay the first band. */
   assert.equal(bandFor(TOKYO, parseDistanceKm('abc')), 0);
   assert.equal(bandFor(TOKYO, parseDistanceKm(-5)), 0);
+
+  /* 住宅手当 (migration 153): 近距離 = at or within the boundary; anything unset → 未設定 */
+  const RULE = { boundary_km: 10, near_yen: 10000, far_yen: 20000 };
+  assert.deepEqual(housingAllowance(RULE, 'yes', 9.9),  { area: 'near', amount: 10000 });
+  assert.deepEqual(housingAllowance(RULE, 'yes', 10),   { area: 'near', amount: 10000 }, 'boundary itself is 近距離');
+  assert.deepEqual(housingAllowance(RULE, 'yes', 10.1), { area: 'far',  amount: 20000 });
+  assert.deepEqual(housingAllowance(RULE, 'none', 5),   { area: '', amount: 0 }, '住宅手当 無 → nothing');
+  assert.deepEqual(housingAllowance(RULE, 'yes', null), { area: '', amount: 0 }, 'no distance yet');
+  assert.deepEqual(housingAllowance(null, 'yes', 5),    { area: '', amount: 0 }, 'admin left it blank');
+  assert.deepEqual(housingAllowance({ boundary_km: null, near_yen: 1, far_yen: 2 }, 'yes', 5), { area: '', amount: 0 }, 'no boundary → no tier guessed');
+  assert.deepEqual(housingAllowance({ boundary_km: 10, near_yen: null, far_yen: null }, 'yes', 5), { area: 'near', amount: 0 }, 'boundary set, amount blank');
 
   console.log('commuteRates: all checks passed');
 }

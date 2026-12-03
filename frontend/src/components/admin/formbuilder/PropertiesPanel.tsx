@@ -713,6 +713,20 @@ export default function PropertiesPanel({
                     </Field>
                   );
                 })()}
+                {(() => {
+                  const keyFields = (field.fields ?? []).filter((f) => ['date', 'select', 'text'].includes(f.type));
+                  const hasNumber = (field.fields ?? []).some((f) => f.type === 'number');
+                  if (!keyFields.length || !hasNumber) return null;
+                  return (
+                    <Field label={en ? 'Subtotal by' : '小計の単位'}
+                      hint={en ? 'Number columns are summed per value of this column (e.g. hours per date), shown under the table with a total.' : 'この項目の値ごとに数値の列を合計し、表の下に小計と合計を表示します（例：日付ごとの時間）。'}>
+                      <select value={field.subtotal_by ?? ''} onChange={(e) => onUpdate({ subtotal_by: e.target.value || undefined })} className="select text-xs w-full">
+                        <option value="">— {en ? 'none' : 'なし'} —</option>
+                        {keyFields.map((f) => <option key={f.name} value={f.name}>{f.label} ({f.name})</option>)}
+                      </select>
+                    </Field>
+                  );
+                })()}
                 <p className="text-[11px] text-teal-700">
                   {en ? '➕ Add the row’s fields from the panel on the left while this table is selected.' : '➕ この表を選択した状態で、左パネルから行の項目を追加できます。'}
                 </p>

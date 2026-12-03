@@ -28,6 +28,7 @@ import { useLang } from '../../context/LanguageContext';
 import { useAuth } from '../../context/AuthContext';
 import { useScrollLock } from '../../hooks/useScrollLock';
 import DetailFieldGrid from '../forms/DetailFieldGrid';
+import ViewModeToggle, { useDetailViewMode } from '../forms/ViewModeToggle';
 import { customFormFor, type CustomDetailProps } from '../forms/custom/registry';
 import DuplicateList, { type DuplicateHit } from '../common/DuplicateList';
 import UserAvatar from '../common/UserAvatar';
@@ -58,7 +59,7 @@ export interface PreviewOptions {
   /** The route the page already shows — rendered as a compact list. */
   routeSteps?: PreviewRouteStep[];
   /** Shown if the preview request fails (not validation): the caller's own data. */
-  fallback?: { schema?: { fields?: unknown[] } | null; component_type?: string | null };
+  fallback?: { schema?: { fields?: unknown[]; view?: unknown } | null; component_type?: string | null };
 }
 
 interface PreviewResult {
@@ -67,6 +68,9 @@ interface PreviewResult {
   component_type: string | null;
   duplicates: DuplicateHit[];
   unchecked?: boolean;                // fallback: server did not check it
+  /** 表形式 setting of the form (main schema) + the key the reader's choice is stored under. */
+  view?: unknown;
+  template_name?: string;
 }
 
 type Submit = (duplicateNote?: string) => Promise<void> | void;
@@ -89,6 +93,7 @@ export function useSubmitPreview(onError: (message: string) => void) {
         result: {
           form_data: req.form_data, schema: opts.fallback.schema ?? null,
           component_type: opts.fallback.component_type ?? null, duplicates: [], unchecked: true,
+          view: opts.fallback.schema?.view,
         },
         opts, submit, settlement: req.phase === 'settlement',
       });
@@ -169,6 +174,10 @@ function SubmitPreviewDialog({ result, opts, settlement, onBack, onConfirm }: {
   const hasDup = result.duplicates.length > 0;
   const fields = (result.schema?.fields ?? []) as never[];
   const hasRoute = !!opts.routeSteps;
+  /* 通常 / 表形式 — the detail page's switch: same admin setting, same remembered choice. */
+  const customForm = !!customFormFor(result.component_type)?.Form;
+  const { mode: viewMode, setMode: setViewMode, available: tableViewAvailable } =
+    useDetailViewMode(result.view ? { view: result.view } : null, result.template_name ?? opts.title);
 
   return createPortal(
     <div className="fixed inset-0 z-modal flex items-end sm:items-center justify-center sm:p-4">
@@ -241,7 +250,12 @@ function SubmitPreviewDialog({ result, opts, settlement, onBack, onConfirm }: {
           {/* Content (dense, as in the approval modal) │ route (one line per step) */}
           <div className={hasRoute ? 'grid gap-3 lg:grid-cols-[minmax(0,1fr)_15rem] lg:items-start' : ''}>
             <div className="rounded-xl bg-white/80 border border-warmgray-100 px-4 py-3 min-w-0">
-              {customFormFor(result.component_type)?.Form ? (
+              {tableViewAvailable && !customForm && (
+                <div className="flex justify-end mb-2">
+                  <ViewModeToggle mode={viewMode} onChange={setViewMode} />
+                </div>
+              )}
+              {customForm ? (
                 <CustomDetail type={result.component_type}
                   formData={result.form_data as never}
                   dailyAllowanceRate={user?.daily_allowance_rate ?? undefined}
@@ -250,7 +264,7 @@ function SubmitPreviewDialog({ result, opts, settlement, onBack, onConfirm }: {
                 />
               ) : (
                 <>
-                  <DetailFieldGrid schemaFields={fields} data={result.form_data} settlement={settlement} dense />
+                  <DetailFieldGrid schemaFields={fields} data={result.form_data} settlement={settlement} dense view={viewMode} />
                   {customFormFor(result.component_type)?.Body && (
                     <div className="mt-3"><CustomDetail type={result.component_type} formData={result.form_data} phase={settlement ? 'settlement' : 'ringi'} compact /></div>
                   )}

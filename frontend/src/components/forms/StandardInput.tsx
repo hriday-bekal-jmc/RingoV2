@@ -27,6 +27,7 @@ import {
 } from '../../utils/workingDays';
 import { useQuery } from '@tanstack/react-query';
 import { fieldColSpanClass } from './fieldLayout';
+import { RepeatSubtotals } from './RepeatGroupDisplay';
 import { conditionMet } from './fieldVisibility';
 
 /** Types that draw layout, never data — they hold no value and must not be stored. */
@@ -69,6 +70,8 @@ interface FormField {
   max_rows?: number;
   /** repeat_group: child field names a duplicated row must NOT inherit. */
   duplicate_clears?: string[];
+  /** repeat_group: 日付ごとの小計 — child column to group number subtotals on. */
+  subtotal_by?: string;
   add_label?: string;
   add_label_en?: string;
   computed?: boolean;
@@ -110,6 +113,8 @@ interface FormField {
   source_toll_field?: string;
   /** 変更後の勤務地 select — measure to that 勤務地's office (migration 142). */
   source_location_field?: string;
+  /** 'STRAIGHT' = 直線距離 (住宅手当, migration 153). */
+  distance_basis?: 'ROUTE' | 'STRAIGHT';
   /** select: choices loaded from the DB instead of `options` ('work_locations'). */
   options_source?: string;
   target_distance_field?: string;
@@ -579,6 +584,19 @@ export default function StandardInput({
             : (obj.label_ja || obj.label || obj.label_en || obj.value);
           return { value: obj.value, label };
         });
+        /* computed select (入社時申請's エリア, migration 153): the server decides the value
+           from data elsewhere on the form — shown, never chosen. */
+        if (field.computed) {
+          const label = opts.find((o) => o.value === watched)?.label;
+          return (
+            <>
+              <input type="hidden" {...register(field.name)} />
+              <div className={`input bg-warmgray-50/80 ${label ? 'font-semibold text-warmgray-800' : 'text-warmgray-400'}`}>
+                {label ?? (lang === 'en' ? 'Decided automatically' : '自動で判定されます')}
+              </div>
+            </>
+          );
+        }
         return (
           <>
             <input type="hidden" {...register(field.name, { required: requiredRule })} />
@@ -1672,6 +1690,8 @@ function RepeatGroupInput({
           {addLabel}
           <span className="text-[11px] text-ringo-400">({rows.length}/{maxRows})</span>
         </button>
+        {/* 日付ごとの小計 — live while typing (the same table the read views show). */}
+        <RepeatSubtotals field={field as never} rows={storedRows as Array<Record<string, unknown>>} />
       </div>
     </div>
   );

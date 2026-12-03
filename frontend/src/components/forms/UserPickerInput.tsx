@@ -33,6 +33,8 @@ interface UserPickerField {
   /** Most people this field accepts. Absent = unlimited. 1 = single-person picker.
    *  Mirrored by the server (formValidation.ts) — this half is only the UX. */
   max_users?:            number;
+  /** Wording for the 「参加者」 slots, e.g. 外出届's 同行者. */
+  noun?:                 { ja: string; en: string };
 }
 
 interface Props {
@@ -393,7 +395,7 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
               <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
             <span className={picked.length > 0 ? 'text-warmgray-600' : 'text-warmgray-400'}>
-              {lang === 'en' ? 'Select participants…' : '参加者を選択…'}
+              {lang === 'en' ? `Select ${field.noun?.en ?? 'participants'}…` : `${field.noun?.ja ?? '参加者'}を選択…`}
             </span>
           </button>
 
@@ -416,7 +418,7 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
             value={freeAdd}
             onChange={(e) => setFreeAdd(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addFree(); } }}
-            placeholder={lang === 'en' ? 'External name' : '外部参加者名'}
+            placeholder={lang === 'en' ? 'External name' : `外部${field.noun?.ja ?? '参加者'}名`}
             className="flex-1 rounded-xl border border-violet-300 px-3 py-2 text-xs outline-none focus:border-violet-500 bg-white/80"
           />
           <button type="button" onClick={addFree} className="rounded-xl bg-violet-600 text-white px-3 py-2 text-xs font-bold hover:bg-violet-700 transition-colors">

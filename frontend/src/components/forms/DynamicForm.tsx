@@ -367,8 +367,10 @@ export default function DynamicForm({
      change alone must refetch — switching a side to 電車 zeroes its 距離別通勤手当. */
   /* daily_allowances / departure_date: 出張精算's 日当 is priced per row by the rate on
      each 日付 (migration 140) — a day added or re-dated must re-ask the server. */
+  /* housing_allowance / housing_distance: 入社時申請's 住宅手当 (migration 153) — エリア and
+     amount follow the 直線距離 and the 勤務地's rules. */
   const CTX_INPUTS = ['change_date', 'home_distance', 'old_mode', 'new_mode', 'old_distance', 'new_distance',
-                      'daily_allowances', 'departure_date', 'new_work_location'];
+                      'daily_allowances', 'departure_date', 'new_work_location', 'housing_allowance', 'housing_distance'];
   const watchedCtxInputs = useWatch({
     control, name: contextFields.length ? CTX_INPUTS : ['__noop_ctx__'],
   });
@@ -418,6 +420,13 @@ export default function DynamicForm({
       const v = row[name];
       if (typeof v === 'number') {
         setValue(name as never, v as never, { shouldDirty: false, shouldValidate: false });
+      }
+    }
+    /* A computed select (入社時申請's エリア) takes its value straight from the server's
+       answer — '' while undecided, so a stale エリア never lingers. */
+    for (const f of allLeaves) {
+      if (f.type === 'select' && (f as { computed?: boolean }).computed && typeof row[f.name] === 'string') {
+        setValue(f.name as never, row[f.name] as never, { shouldDirty: false, shouldValidate: false });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

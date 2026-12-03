@@ -3,6 +3,7 @@ import { useLang } from '../../context/LanguageContext';
 import { FieldValueContent, isFileValue, isLongField } from './FieldValueDisplay';
 import TopScrollbar from '../common/TopScrollbar';
 import { conditionMet } from './fieldVisibility';
+import { subtotalColumns, subtotalsBy } from '../../utils/repeatSubtotals';
 
 export interface RepeatDisplayField {
   name: string;
@@ -18,6 +19,67 @@ export interface RepeatDisplayField {
    * this is opt-in rather than the default.
    */
   display_mode?: string | null;
+  /** 日付ごとの小計: the row column to group on; every number column is summed per value. */
+  subtotal_by?: string | null;
+  unit?: string;
+  money?: boolean;
+  auto_number?: unknown;
+}
+
+/**
+ * 日付ごとの小計 (在宅勤務申請: hours per day). One small table under the rows — same on the input
+ * form, detail, preview, admin modal and PDF, since all of them render repeat groups through here
+ * or call this directly (StandardInput's RepeatGroupInput). Nothing when `subtotal_by` is unset.
+ */
+export function RepeatSubtotals({ field, rows }: { field: RepeatDisplayField; rows: Array<Record<string, unknown>> }) {
+  const { lang } = useLang();
+  const keyField = field.subtotal_by ? field.fields?.find((f) => f.name === field.subtotal_by) : undefined;
+  const cols = subtotalColumns(field.fields);
+  if (!keyField || cols.length === 0 || rows.length === 0) return null;
+  const { groups, total } = subtotalsBy(rows, keyField.name, cols);
+  const th = 'px-2 py-1.5 text-[10px] font-bold uppercase tracking-widest text-warmgray-400 whitespace-nowrap';
+  const numTd = 'px-2 py-1.5 text-right tabular-nums whitespace-nowrap';
+  return (
+    <div className="mt-2 rounded-xl border border-teal-100 bg-teal-50/40 overflow-x-auto">
+      <p className="px-2 pt-2 text-[11px] font-bold text-teal-700">
+        {lang === 'en' ? `Subtotal by ${labelFor(keyField, lang)}` : `${labelFor(keyField, lang)}ごとの小計`}
+      </p>
+      <table className="w-full text-sm border-collapse">
+        <thead>
+          <tr className="border-b border-teal-100">
+            <th className={`${th} text-left`}>{labelFor(keyField, lang)}</th>
+            <th className={`${th} text-right`}>{lang === 'en' ? 'Rows' : '件数'}</th>
+            {cols.map((c) => <th key={c.name} className={`${th} text-right`}>{labelFor(c, lang)}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {groups.map((g) => (
+            <tr key={g.key} className="border-b border-teal-100/60">
+              <td className="px-2 py-1.5 whitespace-nowrap text-warmgray-800">
+                {g.key ? <FieldValueContent field={keyField} value={g.key} />
+                       : <span className="text-warmgray-400 text-xs">{lang === 'en' ? '(no date)' : '（未入力）'}</span>}
+              </td>
+              <td className={`${numTd} text-warmgray-500`}>{g.count}</td>
+              {cols.map((c) => (
+                <td key={c.name} className={`${numTd} font-semibold text-warmgray-800`}>
+                  <FieldValueContent field={c} value={g.sums[c.name]} />
+                </td>
+              ))}
+            </tr>
+          ))}
+          <tr className="bg-teal-50/70">
+            <td className="px-2 py-1.5 font-bold text-teal-800">{lang === 'en' ? 'Total' : '合計'}</td>
+            <td className={`${numTd} text-teal-800`}>{total.count}</td>
+            {cols.map((c) => (
+              <td key={c.name} className={`${numTd} font-bold text-teal-800`}>
+                <FieldValueContent field={c} value={total.sums[c.name]} />
+              </td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 function labelFor(field: RepeatDisplayField, lang: 'ja' | 'en'): string {
@@ -167,6 +229,7 @@ export default function RepeatGroupDisplay({
      container: a wide table must never make the whole detail page scroll sideways. */
   if (field.display_mode === 'table' && childFields.length > 0) {
     return (
+      <div>
       <div className="rounded-xl border border-white/80 bg-white/70">
         {/* Reachable from anywhere in the table: a wide 明細 with 20 rows would otherwise hide
             its scrollbar under the last row. */}
@@ -192,10 +255,14 @@ export default function RepeatGroupDisplay({
           <tbody>
             {rows.map((row, rowIndex) => {
               const isOpen = openRows.has(rowIndex);
+              /* 行毎に背景色を入れ替え: by row INDEX, not CSS even:, because an opened row adds an
+                 extra <tr> that would flip every stripe below it. The sticky # cell needs the same
+                 (opaque) colour or it shows white over a tinted row while scrolling sideways. */
+              const stripe = isOpen ? 'bg-ringo-50' : rowIndex % 2 ? 'bg-warmgray-50' : 'bg-white';
               return (
               <Fragment key={rowIndex}>
-              <tr className={`border-b border-warmgray-100/60 last:border-0 align-top ${isOpen ? 'bg-ringo-50/40' : ''}`}>
-                <td className="sticky left-0 z-10 bg-white/85 px-2 py-2 text-[11px] tabular-nums text-warmgray-400">{rowIndex + 1}</td>
+              <tr className={`border-b border-warmgray-100/60 last:border-0 align-top ${stripe}`}>
+                <td className={`sticky left-0 z-10 px-2 py-2 text-[11px] tabular-nums text-warmgray-400 ${stripe}`}>{rowIndex + 1}</td>
                 <td className="no-print px-0 py-2 align-top">
                   <button
                     type="button"
@@ -241,6 +308,8 @@ export default function RepeatGroupDisplay({
         </table>
         </div>
       </div>
+      <RepeatSubtotals field={field} rows={rows} />
+      </div>
     );
   }
 
@@ -257,6 +326,7 @@ export default function RepeatGroupDisplay({
           <RowCard row={row} childFields={allChildren} lang={lang} cell={cell} />
         </div>
       ))}
+      <RepeatSubtotals field={field} rows={rows} />
     </div>
   );
 }

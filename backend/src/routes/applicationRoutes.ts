@@ -1202,7 +1202,7 @@ router.post('/preview', async (req: Request, res: Response): Promise<void> => {
   try {
     const r = await client.query(
       application_id
-        ? `SELECT a.template_id, a.form_data, a.settlement_data, t.pattern_id, t.component_type,
+        ? `SELECT a.template_id, a.form_data, a.settlement_data, t.pattern_id, t.component_type, t.title_ja AS template_name,
                   COALESCE(v.schema_definition, av.schema_definition, t.schema_definition)  AS schema_definition,
                   COALESCE(v.settlement_schema, av.settlement_schema, t.settlement_schema) AS settlement_schema
              FROM applications a
@@ -1212,7 +1212,7 @@ router.post('/preview', async (req: Request, res: Response): Promise<void> => {
                                  WHERE template_id = a.template_id AND is_active = TRUE LIMIT 1) av ON TRUE
             WHERE a.id = $1 AND a.applicant_id = $2`
         : `SELECT t.id AS template_id, NULL::jsonb AS form_data, NULL::jsonb AS settlement_data,
-                  t.pattern_id, t.component_type,
+                  t.pattern_id, t.component_type, t.title_ja AS template_name,
                   COALESCE(av.schema_definition, t.schema_definition)  AS schema_definition,
                   COALESCE(av.settlement_schema, t.settlement_schema) AS settlement_schema
              FROM form_templates t
@@ -1223,8 +1223,8 @@ router.post('/preview', async (req: Request, res: Response): Promise<void> => {
     );
     const row = r.rows[0] as {
       template_id: string; form_data: Record<string, unknown> | null; settlement_data: Record<string, unknown> | null;
-      pattern_id: number | null; component_type: string | null;
-      schema_definition: { fields: unknown[] } | null; settlement_schema: { fields: unknown[] } | null;
+      pattern_id: number | null; component_type: string | null; template_name: string;
+      schema_definition: { fields: unknown[]; view?: unknown } | null; settlement_schema: { fields: unknown[] } | null;
     } | undefined;
     if (!row) { res.status(404).json({ error: '申請が見つかりません' }); return; }
 
@@ -1260,7 +1260,11 @@ router.post('/preview', async (req: Request, res: Response): Promise<void> => {
       }
     }
 
-    res.json({ form_data: normalized, schema, component_type: row.component_type, duplicates });
+    /* view + template_name: the 表形式 switch (ViewModeToggle) is set on the MAIN schema and the
+       reader's remembered choice is keyed by template_name — same as the detail page, so 精算
+       previews get the switch too and one choice holds on both screens. */
+    res.json({ form_data: normalized, schema, component_type: row.component_type, duplicates,
+      view: row.schema_definition?.view ?? null, template_name: row.template_name });
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string; errors?: unknown };
     if (e.status) { res.status(e.status).json({ error: e.message, errors: e.errors }); return; }

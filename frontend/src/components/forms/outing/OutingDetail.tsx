@@ -21,7 +21,7 @@ import { parseEvidence } from '../../../utils/evidenceValue';
 import type { KotDay } from '../../common/KotAttendance';
 import { kotLine, type KotLine } from './outingKot';
 import {
-  modeMeta, placeLabel, category, legFare, totals, dayLabel, yen, otherCost,
+  modeMeta, placeLabel, category, companionNames, legFare, totals, dayLabel, yen, otherCost,
   type OutingData, type Outing, type Leg, type Phase,
 } from './outingModel';
 import { isFreeLeg, singleEnd } from '../transit/transitModel';
@@ -185,6 +185,9 @@ export default function OutingDetail({ data, phase, rateFor, compact = false, ko
                   <span className="ml-3 text-xs font-normal text-warmgray-500">
                     {en ? `${d.outings.length} outing(s)` : `外出 ${d.outings.length}回`}
                   </span>
+                  {companionNames(d) && (
+                    <span className="ml-3 text-xs font-normal text-warmgray-600">{en ? 'With: ' : '同行者：'}{companionNames(d)}</span>
+                  )}
                   {kot && <span className="mt-1 block font-normal"><KotStrip line={kotLine(d, kot[d.date])} en={en} /></span>}
                 </th>
               </tr>
@@ -253,6 +256,9 @@ export default function OutingDetail({ data, phase, rateFor, compact = false, ko
               </span>
               <span className="text-sm font-bold tabular-nums text-warmgray-800">{yen(t.days[di].total)}</span>
             </header>
+            {companionNames(d) && (
+              <div className="px-3 py-1.5 border-b border-warmgray-100 text-xs text-warmgray-600">{en ? 'With: ' : '同行者：'}{companionNames(d)}</div>
+            )}
             {kot && <div className="px-3 py-1.5 border-b border-warmgray-100 bg-surface-50/60"><KotStrip line={kotLine(d, kot[d.date])} en={en} /></div>}
             {d.outings.map((o, oi) => hideOuting(d, o) ? null : (
               <div key={o.id} className="px-3 py-2.5 border-b border-warmgray-100 last:border-b-0 space-y-1.5">

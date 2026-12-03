@@ -2,6 +2,7 @@
  * 外出届 model self-check:  npx tsx src/components/forms/outing/outingModel.test.ts
  */
 import assert from 'node:assert/strict';
+import { toCompanions, companionNames } from './outingModel';
 import {
   blankOuting, insertVisit, removeVisit, syncSegments, autoReturn, reversedLeg, clonedLeg, clearedLeg, clonedOuting, isBlankOuting, withOuting,
   legFare, outingTotal, totals, category, needsSpecialConfirm, problems, dayLabel,
@@ -46,6 +47,12 @@ assert.ok(isSpecialLeg(leg({ express: true })) && isSpecialLeg(leg({ mode: 'airp
 assert.equal(category({ ...o, start: { kind: 'home' } }, false), '直行');
 assert.equal(category({ ...o, end: { kind: 'home' } }, false), '直帰');
 assert.equal(category({ ...o, start: { kind: 'home' }, end: { kind: 'home' } }, false), '直行・直帰');
+// 直帰 ticked by hand while the claimed route ends at 会社 (定期 covers 会社⇄自宅)
+assert.equal(category({ ...o, start: { kind: 'office' }, end: { kind: 'office' }, direct_end: true }, false), '直帰');
+assert.equal(category({ ...o, start: { kind: 'office' }, end: { kind: 'office' }, direct_start: true }, false), '直行');
+assert.equal(category({ ...o, start: { kind: 'office' }, end: { kind: 'office' }, direct_start: true, direct_end: true }, false), '直行・直帰');
+assert.equal(category({ ...o, start: { kind: 'office' }, end: { kind: 'office' } }, false), '会社発着');
+assert.equal(category({ ...o, start: { kind: 'other', name: '新大阪駅' }, end: { kind: 'office' }, direct_start: true }, false), '直行');
 assert.equal(category(o, false), '会社発着');
 
 // reverse + auto return
@@ -180,3 +187,13 @@ console.log('evidence/clear checks ok');
   assert.equal([...df.legs.values()].filter((v) => v.mark === 'changed').length, 1, 'legacy: fare change found by position');
 }
 console.log('outingDiff checks ok');
+
+// 同行者: picker JSON → stored companions; names line
+{
+  const c = toCompanions(JSON.stringify([{ id: 'u1', name: '田中 太郎', email: 'x' }, { name: ' 山田様 ' }, { name: '' }]));
+  assert.deepEqual(c, [{ id: 'u1', name: '田中 太郎' }, { name: '山田様' }], 'colleague keeps id, outside person name only, blanks dropped');
+  assert.deepEqual(toCompanions('not json'), []);
+  assert.equal(companionNames({ id: 'd', date: '', outings: [], companions: c }), '田中 太郎、山田様');
+  assert.equal(companionNames({ id: 'd', date: '', outings: [] }), '');
+  console.log('companions: ok');
+}

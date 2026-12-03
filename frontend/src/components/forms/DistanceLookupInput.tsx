@@ -36,6 +36,8 @@ interface DistanceField {
   source_location_field?: string;
   /** The number field this fills — the distance, never the allowance. */
   target_distance_field?: string;
+  /** 'STRAIGHT' = 直線距離 (住宅手当's エリア, migration 153): ignores mode and 有料道路. */
+  distance_basis?: 'ROUTE' | 'STRAIGHT';
 }
 
 interface Props {
@@ -84,15 +86,16 @@ export default function DistanceLookupInput({ field, setValue, address, mode, to
     }
     setLoading(true); setErr(null); setResult(null);
     try {
+      const straight = field.distance_basis === 'STRAIGHT';
       const m = mode || 'DRIVE';
-      if (m === 'DRIVE' && field.source_toll_field && !toll) {
+      if (!straight && m === 'DRIVE' && field.source_toll_field && !toll) {
         setErr(lang === 'en' ? 'Choose whether toll roads are used first' : '先に有料道路の利用有無を選択してください');
         return;
       }
-      const r = await apiClient.post('/commute/distance', {
-        address: address.trim(), mode: m, avoid_tolls: m === 'DRIVE' && toll === 'AVOID',
-        ...(location ? { location_id: location } : {}),
-      });
+      const r = await apiClient.post('/commute/distance', straight
+        ? { address: address.trim(), basis: 'STRAIGHT', ...(location ? { location_id: location } : {}) }
+        : { address: address.trim(), mode: m, avoid_tolls: m === 'DRIVE' && toll === 'AVOID',
+            ...(location ? { location_id: location } : {}) });
       setResult({ km: r.data.distance_km, office: r.data.office_name, mapUrl: r.data.map_url || undefined });
     } catch (e: unknown) {
       const msg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;

@@ -38,6 +38,8 @@ export interface FormField {
   add_label_en?: string;
   /** repeat_group: child field names a duplicated row must NOT inherit (担当者). */
   duplicate_clears?: string[];
+  /** repeat_group: 日付ごとの小計 — child column whose values group the number subtotals. */
+  subtotal_by?:  string;
   validation?: {
     /** Shown verbatim instead of the generated min/max wording, which is English. */
     message?:   string;

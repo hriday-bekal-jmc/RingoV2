@@ -18,6 +18,8 @@ export type ColSpan =
 interface LayoutField {
   type: string;
   col_span?: string;
+  /** Start a new row at md+ (e.g. one route per row: 交通機関 / 区間 / 定期代). */
+  row_start?: boolean;
 }
 
 const SPAN_N: Record<string, number> = {
@@ -87,5 +89,5 @@ export function fieldColSpanN(field: LayoutField): number {
 
 /** Full grid-item class: single column on mobile, resolved span at md+. */
 export function fieldColSpanClass(field: LayoutField): string {
-  return `col-span-1 ${SPAN_CLASS[fieldColSpanN(field)]}`;
+  return `col-span-1 ${SPAN_CLASS[fieldColSpanN(field)]}${field.row_start ? ' md:col-start-1' : ''}`;
 }

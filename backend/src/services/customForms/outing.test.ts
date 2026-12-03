@@ -46,6 +46,27 @@ describe('外出届 compute', () => {
     expect(normalize(d).days[0].outings[0].segments).toHaveLength(2);
   });
 
+  it('keeps 直行 / 直帰 ticks (true only) without touching amounts', () => {
+    const d = data();
+    const before = compute(d).grand_total;
+    Object.assign(d.days[0].outings[0], { direct_start: 'yes', direct_end: true });
+    const o = normalize(d).days[0].outings[0];
+    expect(o.direct_end).toBe(true);
+    expect(o.direct_start).toBeUndefined();
+    expect(compute(d).grand_total).toBe(before);
+  });
+
+  it('keeps 同行者 (colleague id + outside name), drops junk, no effect on amounts', () => {
+    const d = data();
+    const before = compute(d).grand_total;
+    const uid = '4cdae360-c9ae-4ef1-b38b-07aaca3a2cfd';
+    Object.assign(d.days[0], { companions: [{ id: uid, name: '田中 太郎', email: 'x@y' }, { name: '山田様', id: 'not-a-uuid' }, { name: '  ' }, 'junk'] });
+    expect(normalize(d).days[0].companions).toEqual([{ id: uid, name: '田中 太郎' }, { name: '山田様' }]);
+    expect(compute(d).grand_total).toBe(before);
+    Object.assign(d.days[0], { companions: [] });
+    expect('companions' in normalize(d).days[0]).toBe(false);
+  });
+
   it('never throws on a half-filled draft', () => {
     expect(compute({}).grand_total).toBe(0);
     expect(compute({ days: [{ outings: [{}] }] }).days[0].outings[0].segments).toHaveLength(1);

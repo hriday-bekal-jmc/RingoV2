@@ -143,6 +143,8 @@ export default function FormBuilderV2({
      which view they open in. Lives in schema_definition.view (beside "fields") so it is
      version-locked with the schema: an application keeps the layout it was submitted under. */
   const [tableView, setTableView] = useState<TableViewMode>('off');
+  /* PDFに受領欄を印刷 (schema.print.receipt, migration 156) — ApplicationPrint's 受領欄. */
+  const [printReceipt, setPrintReceipt] = useState(false);
   /* Custom-renderer forms' builder knobs (schema.custom_settings) — CustomSettingsPanel. */
   const [customSettings, setCustomSettings] = useState<CustomSettings>({});
   const [fields, setFields]                   = useState<FormField[]>([]);
@@ -186,6 +188,7 @@ export default function FormBuilderV2({
     setAppNumberDigits(detail.template.app_number_digits ?? 6);
     setAllowedDepts(detail.allowed_dept_ids ?? []);
     setTableView(tableViewMode(activeVersion?.schema_definition));
+    setPrintReceipt(!!(activeVersion?.schema_definition as { print?: { receipt?: boolean } } | undefined)?.print?.receipt);
     setCustomSettings((activeVersion?.schema_definition as { custom_settings?: CustomSettings } | undefined)?.custom_settings ?? {});
     const rfields = activeVersion?.schema_definition?.fields ?? [];
     const sfields = activeVersion?.settlement_schema?.fields ?? [];
@@ -567,6 +570,7 @@ export default function FormBuilderV2({
         // Carried explicitly: this payload is rebuilt from scratch, so a key that is not named
         // here is deleted on save. That is how a schema-level setting silently disappears.
         ...(tableView === 'off' ? {} : { view: { table: tableView } }),
+        ...(printReceipt ? { print: { receipt: true } } : {}),
         ...(Object.keys(customSettings).length ? { custom_settings: customSettings } : {}),
       },
       settlement_schema: hasSettlement
@@ -590,6 +594,7 @@ export default function FormBuilderV2({
         // Carried explicitly: this payload is rebuilt from scratch, so a key that is not named
         // here is deleted on save. That is how a schema-level setting silently disappears.
         ...(tableView === 'off' ? {} : { view: { table: tableView } }),
+        ...(printReceipt ? { print: { receipt: true } } : {}),
         ...(Object.keys(customSettings).length ? { custom_settings: customSettings } : {}),
       },
       settlement_schema: hasSettlement
@@ -778,7 +783,7 @@ export default function FormBuilderV2({
                 {...{ lang, isNew, patternId, setPatternId, titleJa, setTitleJa, icon, setIcon,
                   iconTone, setIconTone, descJa, setDescJa, appNumberPrefix, setAppNumberPrefix,
                   appNumberDigits, setAppNumberDigits, departments, allowedDepts, setAllowedDepts,
-                  tableView, setTableView }}
+                  tableView, setTableView, printReceipt, setPrintReceipt }}
               />
               <div className="px-4 sm:px-6 pb-4">
                 <CustomSettingsPanel componentType={detail?.template?.component_type} value={customSettings}
@@ -1025,11 +1030,12 @@ function FormSettingsPanel(props: {
   appNumberDigits: number; setAppNumberDigits: (n: number) => void;
   departments?: Department[]; allowedDepts: string[]; setAllowedDepts: (a: string[]) => void;
   tableView: TableViewMode; setTableView: (v: TableViewMode) => void;
+  printReceipt: boolean; setPrintReceipt: (v: boolean) => void;
 }) {
   const {
     lang, isNew, patternId, setPatternId, titleJa, setTitleJa, icon, setIcon, iconTone, setIconTone,
     descJa, setDescJa, appNumberPrefix, setAppNumberPrefix, appNumberDigits, setAppNumberDigits,
-    departments, allowedDepts, setAllowedDepts, tableView, setTableView,
+    departments, allowedDepts, setAllowedDepts, tableView, setTableView, printReceipt, setPrintReceipt,
   } = props;
 
   // Inclusion model with "checked = visible". Empty allowedDepts means "all".
@@ -1092,6 +1098,18 @@ function FormSettingsPanel(props: {
             {lang === 'en'
               ? 'Choosing "Both" puts a small switch on the detail and approval screens so the reader can flip between them; their choice is remembered for this form. Worth it when the same labels repeat with different values (row tables); otherwise leave it on Normal only.'
               : '「両方」を選ぶと、詳細画面・承認画面に小さな切替ボタンが出て、閲覧者が自由に切り替えられます（選んだ表示はこのフォームごとに記憶されます）。同じ項目名が値ちがいで繰り返される申請（明細行など）に向いています。それ以外は「通常表示のみ」で構いません。'}
+          </p>
+        </div>
+        <div>
+          <label className="text-[10px] font-bold uppercase tracking-widest text-warmgray-400">PDF</label>
+          <label className="mt-2 flex items-center gap-2 text-sm text-warmgray-700 cursor-pointer select-none">
+            <input type="checkbox" checked={printReceipt} onChange={(e) => setPrintReceipt(e.target.checked)} className="w-4 h-4 accent-ringo-500" />
+            {lang === 'en' ? 'Print a receipt box on the PDF' : 'PDFに受領欄を印刷'}
+          </label>
+          <p className="text-[10px] text-warmgray-400 mt-1 leading-relaxed">
+            {lang === 'en'
+              ? 'Adds a blank 受領日 / recipient / seal box to the printed PDF once the application is approved — for money handed over in person (e.g. 祝い金).'
+              : '承認済みの申請のPDFに、空欄の受領日・受領者氏名・押印欄を印刷します。手渡しで支給するもの（祝い金など）の受領記録用です。'}
           </p>
         </div>
       </div>
