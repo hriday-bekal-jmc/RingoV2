@@ -29,6 +29,8 @@ export interface FormField {
   /** 件名の自動作成 — when left empty, built from the entered data
    *  (services/subjectTemplate.ts). A typed value is kept. */
   subject_template?: string;
+  /** 入力欄を表示しない — only the generated 件名 is used (needs subject_template). */
+  subject_auto_only?: boolean;
   /** 自動採番 column — and whether the SERVER owns it (receipt numbers, migration 143). */
   auto_number?: boolean;
   auto_number_locked?: boolean;
@@ -513,7 +515,11 @@ export function applyComputedFormData(
 
   /* 件名の自動作成 — last, so it reads the final computed values. Only fills a 件名
      the applicant left empty (or one that is still the text the server wrote). */
-  applySubjectTemplates(subjectFields, flatFields, next);
+  /* subject_auto_only: no input is shown, so anything sent for it is ignored — the 件名 is
+     always generated. A 件名 hidden by its condition (e.g. the other 申請区分's 件名) gets
+     none, or the list could pick the wrong one. */
+  for (const f of subjectFields) if (f.subject_auto_only) delete next[f.name];
+  applySubjectTemplates(subjectFields.filter((f) => conditionMatches(f, next, next)), flatFields, next);
 
   return next;
 }

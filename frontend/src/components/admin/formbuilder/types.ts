@@ -171,6 +171,8 @@ export interface FormField {
   pay_period_field?: string;
   /** text: 件名の自動作成 — built by the server from `{field}` placeholders; hidden from the input form. */
   subject_template?: string;
+  /** 入力欄を表示しない（自動作成のみ） — the input is not rendered; only the generated 件名 is used. */
+  subject_auto_only?: boolean;
   /** number: safe math formula using sibling field names; implies computed=true */
   formula?: string;
   /** repeat_group sum target: child field name whose values are summed */

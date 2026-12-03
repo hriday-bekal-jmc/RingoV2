@@ -880,7 +880,7 @@ export default function PropertiesPanel({
             )}
 
             {/* 件名の自動作成 — text field built by the server from the entered data
-                (backend services/subjectTemplate.ts); hidden from the input form. */}
+                (backend services/subjectTemplate.ts). subject_auto_only hides the input. */}
             {field.type === 'text' && !isChild && formLeaves && (
               <Box tone="violet" title={en ? 'Build automatically' : '件名の自動作成'}>
                 <Field label={en ? 'Template' : 'テンプレート'}
@@ -914,6 +914,16 @@ export default function PropertiesPanel({
                     </>
                   );
                 })()}
+                {field.subject_template?.trim() && (
+                  <div className="mt-2">
+                    <Toggle accent="violet" checked={!!field.subject_auto_only}
+                      onChange={(v) => onUpdate({ subject_auto_only: v || undefined })}
+                      label={en ? 'Hide the input (auto only)' : '入力欄を表示しない（自動作成のみ）'}
+                      hint={en
+                        ? 'The applicant does not see this field; the 件名 is always built from the template.'
+                        : '申請画面にこの項目を表示しません。件名は常にテンプレートから自動作成されます。'} />
+                  </div>
+                )}
               </Box>
             )}
 

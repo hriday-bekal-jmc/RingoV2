@@ -258,7 +258,7 @@ export default function RepeatGroupDisplay({
               /* 行毎に背景色を入れ替え: by row INDEX, not CSS even:, because an opened row adds an
                  extra <tr> that would flip every stripe below it. The sticky # cell needs the same
                  (opaque) colour or it shows white over a tinted row while scrolling sideways. */
-              const stripe = isOpen ? 'bg-ringo-50' : rowIndex % 2 ? 'bg-warmgray-50' : 'bg-white';
+              const stripe = isOpen ? 'bg-ringo-50' : rowIndex % 2 ? 'bg-warmgray-100' : 'bg-white';
               return (
               <Fragment key={rowIndex}>
               <tr className={`border-b border-warmgray-100/60 last:border-0 align-top ${stripe}`}>

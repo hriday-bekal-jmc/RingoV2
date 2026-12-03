@@ -58,7 +58,7 @@ Field props that drive behaviour (set in the form builder, stored in the schema 
 | `count_field` | user_picker auto-fills a sibling count (参加人数) |
 | `subtotal_by` | repeat_group: 日付ごとの小計 — number columns summed per value of this column, table under the rows (input live + every read view via `RepeatGroupDisplay`). Display only; grand total still via `sum_target`. `utils/repeatSubtotals.ts`. 在宅勤務申請 (migration 155) |
 | `formula` / `sum_target` / `computed` | auto-calculated numbers (also recomputed server-side — client values are untrusted) |
-| `subject_template` | 件名の自動作成: the input stays but is optional; if left empty the server builds a 件名 from `{field}` placeholders into `form_data._subject_auto` (never into the field). Read views use `withAutoSubject` (detail grid/header, lists, search, PDF). `services/subjectTemplate.ts` + `utils/subjectAuto.ts`. Builder: 件名の自動作成 box. Migration 151 set it on 7 forms |
+| `subject_template` | 件名の自動作成: the input stays but is optional; if left empty the server builds a 件名 from `{field}` placeholders into `form_data._subject_auto` (never into the field). Read views use `withAutoSubject` (detail grid/header, lists, search, PDF). `services/subjectTemplate.ts` + `utils/subjectAuto.ts`. Builder: 件名の自動作成 box. Migration 151 set it on 7 forms. `subject_auto_only` (入力欄を表示しない) hides the input — server drops any sent value, always generates. A 件名 hidden by its `conditional_on` gets none (one per 申請区分 on the 接待・会議 form). 157 = prod's real forms |
 
 ### 2. Approval routes = slots × patterns
 - `approval_slots` — the catalog, in **4 phases** (`slot_type`).
@@ -175,7 +175,8 @@ org metadata. Application/settlement data must never sit in a browser disk cache
 
 ## Conventions & gotchas
 
-- **Migrations are numbered and run manually** (`backend/migrations/NNN_*.sql`, 150 so far).
+- **Prod forms ≠ local forms.** Admins build forms on prod in the builder (e.g. `TMPL_B929ABBD` 接待交際費・会議内容確認書, `REMOTE_WORK_COPY` 在宅【詳細版】, `SALARY_BANK.subject2`), so a migration written against local codes/field names can hit an inactive form. Before a form migration: on prod `node scripts/export-forms.cjs`, locally `npx tsx scripts/import-prod-forms.ts <json> [--apply]` (dry run by default), then target the codes/names prod actually uses.
+- **Migrations are numbered and run manually** (`backend/migrations/NNN_*.sql`, 157 so far).
   **Run migrations before/with the code deploy** — shipping code that expects a column
   produces "production-only" bugs (hit twice: `roles.sort_order`, capability CHECK).
   Verify every migration with a `BEGIN; \i migration; <assertions>; ROLLBACK;` dry-run

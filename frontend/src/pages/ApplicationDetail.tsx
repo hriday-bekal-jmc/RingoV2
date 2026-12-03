@@ -1053,6 +1053,11 @@ export default function ApplicationDetail() {
     ]) {
       queryClient.invalidateQueries({ queryKey: key });
     }
+    /* The action panel sits at the bottom and vanishes once the step is acted on, so the
+       page gets shorter while <main> (Layout's scroll box) keeps its offset — the approver
+       was left staring at the empty tail of the page until a reload. Back to the top,
+       where the new status badge and timeline are. */
+    document.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   interface ApprovePayload {

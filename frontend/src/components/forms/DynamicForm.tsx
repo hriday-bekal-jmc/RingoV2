@@ -56,6 +56,7 @@ interface FormField {
   hidden?: boolean;
   /** 件名の自動作成 — empty → the server builds it from the entered data. */
   subject_template?: string;
+  subject_auto_only?: boolean;
   show_date?: boolean;
   date_diff_from?: string;
   date_diff_to?: string;
@@ -196,8 +197,10 @@ export default function DynamicForm({
       ? { ...f, required: false, default_value: undefined,
           placeholder: lang === 'en' ? 'Leave empty to fill in automatically' : '空欄の場合は自動で作成されます' }
       : f);
-    return (activeSchema?.fields ?? []).map((f) => (f.type === 'field_group'
-      ? { ...f, fields: (f.fields ?? []).map(autoSubject) } : autoSubject(f)));
+    /* 入力欄を表示しない: the 件名 is generated only — no input at all (server ignores it too). */
+    const shown = (f: FormField) => !(f.subject_auto_only && f.subject_template?.trim());
+    return (activeSchema?.fields ?? []).filter(shown).map((f) => (f.type === 'field_group'
+      ? { ...f, fields: (f.fields ?? []).filter(shown).map(autoSubject) } : autoSubject(f)));
   }, [activeSchema, lang]);
   // field_group is visual-only; flatten to a leaf list for all logic (defaults,
   // conditional, sums, validation). The original allFields drives layout/render.
