@@ -277,20 +277,43 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
   // "select the whole department, then drop a couple" impossible, which is the common case.
   const gridUsers = users;
 
-  // Select-all applies to what is CURRENTLY VISIBLE (dept filter + search), not the whole
-  // company — otherwise the button's effect depends on invisible state. `users` is paginated by
-  // the infinite scroll, so this covers the loaded page(s); the label says how many that is.
+  // Select-all applies to the CURRENT FILTER (dept + search), not the whole company.
+  // `users` is paginated by the infinite scroll, so 全選択 first loads the rest of the
+  // filter — it used to pick only the loaded 20 and you had to scroll to the bottom first.
   const visibleUnpicked = gridUsers.filter(u => !pickedIds.has(u.id));
-  const allVisiblePicked = gridUsers.length > 0 && visibleUnpicked.length === 0;
+  const allVisiblePicked = !hasMore && gridUsers.length > 0 && visibleUnpicked.length === 0;
 
-  const selectAllVisible = () => {
+  const selectAllVisible = async () => {
+    let all = users;
+    if (hasMore) {
+      setLoading(true);   // also pauses the scroll sentinel
+      try {
+        const q = queryRef.current, dept = deptIdRef.current;
+        for (;;) {
+          const params = new URLSearchParams({ q, limit: '50', offset: String(all.length) }); // 50 = server cap
+          if (dept !== ALL_DEPTS) params.set('dept_id', dept);
+          const data = (await apiClient.get(`/users/search?${params}`)).data as SystemUser[];
+          all = [...all, ...data];
+          if (data.length < 50) break;
+        }
+        if (q !== queryRef.current || dept !== deptIdRef.current) return; // filter changed mid-load
+        setUsers(all);
+        setOffset(all.length);
+        setHasMore(false);
+      } catch {
+        return;   // keep what is loaded; nothing picked on a failed load
+      } finally {
+        setLoading(false);
+      }
+    }
     /* Capped: take only as many as there is room for. The button is hidden entirely
        for a single-person picker, where "select all" has no meaning. */
-    const room = maxUsers == null ? visibleUnpicked.length
+    const unpicked = all.filter(u => !pickedIds.has(u.id));
+    const room = maxUsers == null ? unpicked.length
                                   : Math.max(0, maxUsers - picked.length);
     const updated = [
       ...picked,
-      ...visibleUnpicked.slice(0, room).map(u => ({
+      ...unpicked.slice(0, room).map(u => ({
         id: u.id, name: u.full_name, email: u.email,
         avatar_url: u.avatar_url, department_name: u.department_name,
       })),
@@ -494,12 +517,15 @@ export default function UserPickerInput({ field, setValue, currentValue, error, 
               <div className="flex items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={allVisiblePicked ? clearVisible : selectAllVisible}
-                  className="rounded-xl bg-violet-600 text-white px-3 py-1.5 text-[11px] font-bold hover:bg-violet-700 transition-colors"
+                  onClick={allVisiblePicked ? clearVisible : () => { void selectAllVisible(); }}
+                  disabled={loading}
+                  className="rounded-xl bg-violet-600 text-white px-3 py-1.5 text-[11px] font-bold hover:bg-violet-700 disabled:opacity-60 transition-colors"
                 >
                   {allVisiblePicked
                     ? (lang === 'en' ? `Clear these ${gridUsers.length}` : `表示中の${gridUsers.length}名を解除`)
-                    : (lang === 'en' ? `Select all ${visibleUnpicked.length}` : `表示中の${visibleUnpicked.length}名を全選択`)}
+                    : hasMore
+                      ? (lang === 'en' ? 'Select everyone in this list' : 'この一覧の全員を選択')
+                      : (lang === 'en' ? `Select all ${visibleUnpicked.length}` : `${visibleUnpicked.length}名を全選択`)}
                 </button>
                 <span className="text-[10px] text-warmgray-400">
                   {lang === 'en'
