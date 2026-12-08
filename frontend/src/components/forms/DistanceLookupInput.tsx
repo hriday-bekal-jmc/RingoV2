@@ -23,6 +23,34 @@ import { useEffect, useState } from 'react';
 import type { UseFormSetValue } from 'react-hook-form';
 import apiClient from '../../services/apiClient';
 import { useLang } from '../../context/LanguageContext';
+import ZoneOutline, { type ZoneShape } from '../common/ZoneOutline';
+
+/** 住宅手当 エリア地図 returned with a 直線距離 lookup (display only — the server re-decides エリア on save). */
+interface HousingZoneView extends ZoneShape {
+  home: { lat: number; lng: number }; office: { lat: number; lng: number }; inside: boolean; link: string | null;
+}
+
+function ZoneMini({ z, en }: { z: HousingZoneView; en: boolean }) {
+  return (
+    <div className="rounded-xl border border-surface-200 bg-white/80 p-2 flex items-center gap-2.5">
+      <ZoneOutline zone={z} w={120} h={90} pins={[{ ...z.office, tone: 'office' }, { ...z.home, tone: 'home' }]} />
+      <div className="text-[11px] leading-snug space-y-1 min-w-0">
+        <p className={`font-bold ${z.inside ? 'text-ringo-700' : 'text-warmgray-700'}`}>
+          {z.inside ? (en ? 'Inside the area (short distance)' : 'エリア内（近距離）') : (en ? 'Outside the area (long distance)' : 'エリア外（遠距離）')}
+        </p>
+        <p className="text-warmgray-400 flex flex-wrap gap-x-2">
+          <span className="whitespace-nowrap"><span className="text-ringo-600">●</span> {en ? 'Home' : '自宅'}</span>
+          <span className="whitespace-nowrap"><span className="text-warmgray-700">■</span> {en ? 'Office' : '会社'}</span>
+        </p>
+        {z.link && (
+          <a href={z.link} target="_blank" rel="noopener noreferrer" className="font-semibold text-ringo-600 hover:text-ringo-700 underline">
+            {en ? 'Open the area map ↗' : 'エリア地図を開く ↗'}
+          </a>
+        )}
+      </div>
+    </div>
+  );
+}
 
 interface DistanceField {
   name: string;
@@ -57,12 +85,12 @@ export default function DistanceLookupInput({ field, setValue, address, mode, to
   const { lang } = useLang();
   const [enabled, setEnabled] = useState<boolean | null>(null);   // null = still asking
   const [loading, setLoading] = useState(false);
-  const [result, setResult]   = useState<{ km: number; office?: string; mapUrl?: string } | null>(null);
+  const [result, setResult]   = useState<{ km: number; office?: string; mapUrl?: string; zone?: HousingZoneView | null } | null>(null);
   const [err, setErr]         = useState<string | null>(null);
   /* The route a 反映 came from. Kept after the result box closes so the applicant can
      still open the map before submitting; dropped once the inputs describe another
      route. The approver's copy is the server-built 経路地図 on the detail page. */
-  const [applied, setApplied] = useState<{ km: number; mapUrl: string } | null>(null);
+  const [applied, setApplied] = useState<{ km: number; mapUrl?: string; zone?: HousingZoneView | null } | null>(null);
 
   /* A staged distance belongs to the mode / 有料道路 it was measured with. Changing
      either makes it a different route — drop it rather than let it be applied. */
@@ -96,7 +124,7 @@ export default function DistanceLookupInput({ field, setValue, address, mode, to
         ? { address: address.trim(), basis: 'STRAIGHT', ...(location ? { location_id: location } : {}) }
         : { address: address.trim(), mode: m, avoid_tolls: m === 'DRIVE' && toll === 'AVOID',
             ...(location ? { location_id: location } : {}) });
-      setResult({ km: r.data.distance_km, office: r.data.office_name, mapUrl: r.data.map_url || undefined });
+      setResult({ km: r.data.distance_km, office: r.data.office_name, mapUrl: r.data.map_url || undefined, zone: r.data.housing_zone ?? null });
     } catch (e: unknown) {
       const msg = (e as { response?: { data?: { error?: string } } })?.response?.data?.error;
       setErr(msg ?? (lang === 'en' ? 'Lookup failed' : '距離の取得に失敗しました'));
@@ -109,7 +137,7 @@ export default function DistanceLookupInput({ field, setValue, address, mode, to
     if (!result || !field.target_distance_field) return;
     setValue(field.target_distance_field as never, result.km as never,
       { shouldDirty: true, shouldValidate: true });
-    setApplied(result.mapUrl ? { km: result.km, mapUrl: result.mapUrl } : null);
+    setApplied(result.mapUrl || result.zone ? { km: result.km, mapUrl: result.mapUrl, zone: result.zone } : null);
     setResult(null);
   };
 
@@ -147,13 +175,14 @@ export default function DistanceLookupInput({ field, setValue, address, mode, to
 
       {applied && !result && (
         <p className="text-[11px] leading-snug text-warmgray-500">
-          {lang === 'en' ? `Applied ${applied.km} km · ` : `${applied.km} km を反映済み・`}
-          <a href={applied.mapUrl} target="_blank" rel="noopener noreferrer"
+          {lang === 'en' ? `Applied ${applied.km} km` : `${applied.km} km を反映済み`}
+          {applied.mapUrl && (<>{'・'}<a href={applied.mapUrl} target="_blank" rel="noopener noreferrer"
              className="font-semibold text-ringo-600 hover:text-ringo-700 underline">
             {lang === 'en' ? 'Check the route on the map ↗' : '地図で経路を確認 ↗'}
-          </a>
+          </a></>)}
         </p>
       )}
+      {applied?.zone && !result && <ZoneMini z={applied.zone} en={lang === 'en'} />}
 
       {result && (
         /* Staged, not applied. The applicant sees what will be written, and to
@@ -165,6 +194,7 @@ export default function DistanceLookupInput({ field, setValue, address, mode, to
               <span className="text-[11px] text-warmgray-400">（{result.office}まで）</span>
             )}
           </p>
+          {result.zone && <ZoneMini z={result.zone} en={lang === 'en'} />}
           {result.mapUrl && (
             <p className="text-[11px] leading-snug">
               <a href={result.mapUrl} target="_blank" rel="noopener noreferrer"

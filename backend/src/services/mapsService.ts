@@ -195,22 +195,24 @@ async function fetchEndpoints(origin: string, destination: string): Promise<{ a:
   }
 }
 
-/* One cache entry per (home, office) holds both the 直線距離 and the home point — the
-   same Routes call yields both. Entries cached before the point existed lack `home` and
-   are refetched once by getHomePoint. */
-type StraightEntry = { distance_km: number; home?: { lat: number; lng: number } };
-async function straightEntry(homeAddress: string, officeAddress: string, needHome: boolean): Promise<StraightEntry & { cached: boolean }> {
+/* One cache entry per (home, office) holds the 直線距離 and both end points — the same
+   Routes call yields all three. Entries cached before the points existed lack them and
+   are refetched once when a caller needs the points. */
+type Pt = { lat: number; lng: number };
+type StraightEntry = { distance_km: number; home?: Pt; office?: Pt };
+async function straightEntry(homeAddress: string, officeAddress: string, needPoints: boolean): Promise<StraightEntry & { cached: boolean }> {
   if (!isMapsEnabled()) throw new Error('GOOGLE_MAPS_API_KEY not set');
   const origin = normaliseAddress(homeAddress);
   const dest   = normaliseAddress(officeAddress);
   if (!origin || !dest) throw new Error('EMPTY_ADDRESS');
   const key = cacheKey(origin, dest, 'STRAIGHT', false);
   const hit = await getJsonCache<StraightEntry>(key);
-  if (hit && (!needHome || hit.home)) return { ...hit, cached: true };
+  if (hit && (!needPoints || (hit.home && hit.office))) return { ...hit, cached: true };
   const { a, b } = await fetchEndpoints(origin, dest);
   const entry: StraightEntry = {
     distance_km: Math.round(straightLineMeters(a, b) / 100) / 10,
-    home: { lat: a.latitude, lng: a.longitude },
+    home:   { lat: a.latitude, lng: a.longitude },
+    office: { lat: b.latitude, lng: b.longitude },
   };
   void setJsonCache(key, entry, CACHE_TTL_SEC);
   return { ...entry, cached: false };
@@ -222,9 +224,14 @@ export async function getStraightDistanceKm(homeAddress: string, officeAddress: 
   return { distance_km: e.distance_km, cached: e.cached };
 }
 
-/** Where the home is (住宅手当 エリア地図, migration 160) — the start of the 直線距離 leg. */
-export async function getHomePoint(homeAddress: string, officeAddress: string): Promise<{ lat: number; lng: number }> {
-  return (await straightEntry(homeAddress, officeAddress, true)).home!;
+/** Where the home and the office are (住宅手当 エリア地図, migration 160) — the two ends of the 直線距離 leg. */
+export async function getStraightPoints(homeAddress: string, officeAddress: string): Promise<{ home: Pt; office: Pt }> {
+  const e = await straightEntry(homeAddress, officeAddress, true);
+  return { home: e.home!, office: e.office! };
+}
+
+export async function getHomePoint(homeAddress: string, officeAddress: string): Promise<Pt> {
+  return (await getStraightPoints(homeAddress, officeAddress)).home;
 }
 
 /**

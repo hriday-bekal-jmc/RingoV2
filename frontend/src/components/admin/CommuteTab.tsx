@@ -17,6 +17,7 @@ import apiClient from '../../services/apiClient';
 import { useWorkLocations, type CommuteBand, type WorkLocation } from '../../hooks/useWorkLocations';
 import WorkLocationsPanel from './WorkLocationsPanel';
 import CommuteRuleVersionBar from './CommuteRuleVersionBar';
+import ZoneOutline from '../common/ZoneOutline';
 import HolidayCalendar from './HolidayCalendar';
 import { numericInputMode, decimalInputMode } from '../../utils/numericInputMode';
 import { useLang } from '../../context/LanguageContext';
@@ -645,28 +646,6 @@ export default function CommuteTab({ showToast }: Props) {
  * form then shows no エリア and 0円, so leaving a value empty is a valid, deliberate state.
  */
 type HousingDraft = { near_yen: string; far_yen: string };
-type Zone = NonNullable<NonNullable<WorkLocation['housing']>['zone']>;
-
-/** Outline of the zone polygons, north up — enough to see the right map was loaded. */
-function ZoneOutline({ zone, w, h }: { zone: Zone; w: number; h: number }) {
-  const pts = zone.polygons.flatMap((p) => p.outer);
-  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
-  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
-  const k = Math.cos(((y0 + y1) / 2) * Math.PI / 180);          // lng degrees are narrower
-  const sx = (x1 - x0) * k || 1e-9, sy = y1 - y0 || 1e-9;
-  const s = Math.min((w - 4) / sx, (h - 4) / sy);
-  const ox = (w - sx * s) / 2, oy = (h - sy * s) / 2;
-  const d = (r: [number, number][]) =>
-    r.map(([x, y], i) => `${i ? 'L' : 'M'}${(ox + (x - x0) * k * s).toFixed(1)} ${(oy + (y1 - y) * s).toFixed(1)}`).join('') + 'Z';
-  return (
-    <svg width={w} height={h} className="rounded-md bg-surface-100 border border-surface-200 shrink-0" aria-hidden>
-      {zone.polygons.map((p, i) => (
-        <path key={i} d={[p.outer, ...p.holes].map(d).join('')} fillRule="evenodd"
-          className="fill-ringo-200/70 stroke-ringo-500" strokeWidth={1} />
-      ))}
-    </svg>
-  );
-}
 
 function HousingAllowancePanel({ locations, vq, onSaved, showToast, en }: {
   locations: WorkLocation[]; vq: string; onSaved: () => void; en: boolean;

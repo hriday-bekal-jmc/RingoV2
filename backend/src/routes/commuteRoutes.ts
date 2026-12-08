@@ -4,7 +4,8 @@ import { pool, query } from '../config/db';
 import { requireAuth } from '../middlewares/authMiddleware';
 import { distanceLimiter } from '../middlewares/rateLimit';
 import { validateBody } from '../middlewares/validate';
-import { getCommuteDistanceKm, getStraightDistanceKm, isMapsEnabled, type TravelMode } from '../services/mapsService';
+import { getCommuteDistanceKm, getStraightDistanceKm, getStraightPoints, isMapsEnabled, type TravelMode } from '../services/mapsService';
+import { inZone, type Zone } from '../services/housingZone';
 import { commuteMapUrl } from '../services/mapsUrl';
 import { payPeriodRange } from '../services/payPeriod';
 import { buildComputeContext } from '../services/computeContext';
@@ -56,6 +57,31 @@ router.get('/status', (_req: Request, res: Response): void => {
   res.json({ maps_enabled: isMapsEnabled() });
 });
 
+/**
+ * 住宅手当 エリア地図 for the form's mini map (直線距離 lookups only): the 勤務地's zone in the
+ * rule version in effect today, where the home and the office are, and whether the home is
+ * inside. Display only — the エリア that is SAVED is decided again in computeContext from
+ * the submitted address, never from this answer. null = no map loaded for that 勤務地.
+ * `link` only when the zone came from a My Maps URL (an uploaded file has nothing to open).
+ */
+async function housingZoneView(locationId: string, address: string, officeAddress: string) {
+  const r = await query(
+    `SELECT h.zone, h.zone_source FROM housing_allowance_rules h
+      WHERE h.location_id = $1 AND h.zone IS NOT NULL
+        AND h.version_id = (SELECT id FROM commute_rule_versions
+                             WHERE effective_from <= CURRENT_DATE ORDER BY effective_from DESC LIMIT 1)`,
+    [locationId],
+  );
+  const zone = r.rows[0]?.zone as Zone | undefined;
+  if (!zone) return null;
+  const { home, office } = await getStraightPoints(address, officeAddress);   // cached by the call just made
+  const src = r.rows[0].zone_source as string | null;
+  return {
+    polygons: zone.polygons, home, office, inside: inZone(zone, home.lat, home.lng),
+    link: src && /^https:\/\//.test(src) ? src : null,
+  };
+}
+
 router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (req: Request, res: Response): Promise<void> => {
   const { address, mode, avoid_tolls, location_id, basis } = req.body as {
     address: string; mode?: TravelMode; avoid_tolls?: boolean; location_id?: string; basis?: 'ROUTE' | 'STRAIGHT';
@@ -77,9 +103,9 @@ router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (r
        company's Google bill. Default: the applicant's own 勤務地; with location_id
        (変更後の勤務地) that 勤務地 — still only an office from work_locations. */
     const office = location_id
-      ? await query(`SELECT name, office_address FROM work_locations WHERE id = $1`, [location_id])
+      ? await query(`SELECT id, name, office_address FROM work_locations WHERE id = $1`, [location_id])
       : await query(
-        `SELECT w.name, w.office_address
+        `SELECT w.id, w.name, w.office_address
            FROM users u JOIN work_locations w ON w.id = u.work_location_id
           WHERE u.id = $1`,
         [req.user!.id],
@@ -97,6 +123,7 @@ router.post('/distance', distanceLimiter, validateBody(distanceSchema), async (r
       : await getCommuteDistanceKm(address, officeAddress, mode ?? 'DRIVE', avoid_tolls === true);
     res.json({
       ...result,
+      ...(basis === 'STRAIGHT' ? { housing_zone: await housingZoneView(office.rows[0].id as string, address, officeAddress).catch(() => null) } : {}),
       office_name: office.rows[0].name,
       /* 経路地図 for the applicant to check — same builder the stored copy uses. */
       map_url: commuteMapUrl(address, officeAddress, mode ?? 'DRIVE', avoid_tolls === true),
