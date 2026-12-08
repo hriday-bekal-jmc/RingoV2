@@ -30,7 +30,7 @@ export default function DetailFieldGrid({
   data: Record<string, any> | undefined | null;
   /** settlement view: highlight computed (auto-calculated) totals in teal */
   settlement?: boolean;
-  /** dense = compact scan layout (approval modal): 2-col hairline rows, no boxes */
+  /** dense = 提出前の確認 preview: tighter spacing, same col_span grid as the form */
   dense?: boolean;
   /**
    * 'table' = 表形式表示. Routed through this component on purpose: the detail page, the
@@ -52,6 +52,10 @@ export default function DetailFieldGrid({
   /* Pruned on the SCHEMA, before either view reads it, so 通常 and 表形式 filter
      identically — the table view re-reads this tree to keep a repeat_group whole. */
   const schema = diffOnly && diff ? filterToDiff(schemaFields ?? [], diff) : (schemaFields ?? []);
+  /* Same size as in the form: a width the admin chose in the builder (col_span) always wins.
+     Only 'auto' fields widen to full when their content is long (textarea, files, a long string). */
+  const spanOf = (f: any, long: boolean) =>
+    long && (!f.col_span || f.col_span === 'auto') ? 'col-span-1 md:col-span-12' : fieldColSpanClass(f);
   const fields = flattenFieldGroups(schema).filter((f: any) => showOnDetail(f, record));
 
   if (fields.length === 0) {
@@ -66,19 +70,19 @@ export default function DetailFieldGrid({
     return <DetailTableView schemaFields={schema} data={record} settlement={settlement} dense={dense} diff={diff} />;
   }
 
-  // ── Dense: same white-box field style as the detail page (label above value,
-  // each value in its own contained box), but forced to a 2-column grid so the
-  // approval modal stays compact. Long fields (textarea / repeat_group / user
-  // lists) span the full width. Clear separation + document readability.
+  // ── Dense (提出前の確認 preview): same white-box field style as the detail page, tighter
+  // spacing. Same 12-column grid and builder sizes (col_span) as the form and the detail
+  // page — it used to force 2 columns, so a field set to 全幅 in the builder (e.g. 開催場所
+  // 住所) was squeezed into half the preview. Long fields span the full width.
   if (dense) {
     return (
-      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-5 gap-y-3">
+      <dl className="grid grid-cols-1 md:grid-cols-12 gap-x-5 gap-y-3">
         {fields.map((f: any) => {
           const val = record[f.name];
           const long = isLongField(f, val);
           const d = diff?.get(f.name);
           return (
-            <div key={f.name} className={long ? 'sm:col-span-2' : ''}>
+            <div key={f.name} className={spanOf(f, long)}>
               <dt className="flex items-center gap-1.5 flex-wrap text-[10px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">
                 {fieldLabel(f, lang)}
                 <DiffBadge diff={d} lang={lang} />
@@ -104,7 +108,7 @@ export default function DetailFieldGrid({
         const long = isLongField(f, val);
         const d = diff?.get(f.name);
         return (
-          <div key={f.name} className={long ? 'col-span-1 md:col-span-12' : fieldColSpanClass(f)}>
+          <div key={f.name} className={spanOf(f, long)}>
             <dt className="flex items-center gap-1.5 flex-wrap text-[11px] font-bold uppercase tracking-widest text-warmgray-400 mb-1">
               {fieldLabel(f, lang)}
               <DiffBadge diff={d} lang={lang} />
