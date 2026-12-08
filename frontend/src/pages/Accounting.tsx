@@ -961,7 +961,7 @@ export default function Accounting() {
                     <th className="w-10">{t('col_detail')}</th>
                   </tr>
                 </thead>
-                <tbody className="md:divide-y md:divide-white/20">
+                <tbody>
                   {[...Array(8)].map((_, i) => (
                     <tr key={i}>
                       <td><Sk.Box w="w-4" h="h-4" className="rounded" /></td>
@@ -1045,7 +1045,7 @@ export default function Accounting() {
                   <th className="w-10">{t('col_detail')}</th>
                 </tr>
               </thead>
-                <tbody className="md:divide-y md:divide-white/20">
+                <tbody>
                   {filtered.map((s) => {
                     const statusCls = badgeClass(s.app_status);
                     const delta = s.actual_amount - s.expected_amount;

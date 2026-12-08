@@ -326,7 +326,7 @@ export default function ApplicationsTab({ showToast }: { showToast: (m: string, 
               {apps.map((a, i) => (
                 <tr
                   key={a.id}
-                  className="animate-fade-up cursor-pointer hover:bg-white/40 transition-colors"
+                  className="animate-fade-up cursor-pointer"
                   style={{ animationDelay: `${Math.min(i, 14) * 35}ms` }}
                   onClick={() => setOpenAppId(a.id)}
                 >

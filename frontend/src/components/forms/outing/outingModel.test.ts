@@ -197,3 +197,32 @@ console.log('outingDiff checks ok');
   assert.equal(companionNames({ id: 'd', date: '', outings: [] }), '');
   console.log('companions: ok');
 }
+
+// month view: sortDays / copyToDates / dayStatus
+{
+  const { sortDays, copyToDates, dayStatus, blankDay } = await import('./outingModel');
+  const mk = (date: string) => ({ ...blankDay(date), id: date || 'blank' });
+  assert.deepEqual(sortDays([mk('2026-11-05'), mk(''), mk('2026-11-02')]).map((d) => d.date), ['2026-11-02', '2026-11-05', '']);
+
+  const src = { ...mk('2026-11-02'), companions: [{ name: '田中' }], allowance_days: 1 as const };
+  src.outings = [{ ...src.outings[0], visits: [{ id: 'v', name: 'A市役所', purpose: '打合せ' }] }];
+  src.outings[0].segments[0].legs = [leg({ evidence: 'https://x' })];
+  const target = mk('2026-11-03');
+  const out = copyToDates([src, target], src.outings, ['2026-11-04', '2026-11-03']);
+  assert.deepEqual(out.map((d) => d.date), ['2026-11-02', '2026-11-03', '2026-11-04'], 'sorted, one day per date');
+  assert.equal(out[1].outings.length, 1, 'blank card on an existing day is replaced, not kept beside the copy');
+  assert.equal(out[1].outings[0].visits[0].name, 'A市役所');
+  assert.notEqual(out[2].outings[0].id, src.outings[0].id, 'new ids');
+  assert.equal(out[2].outings[0].segments[0].legs[0].evidence, undefined, 'evidence never copied');
+  assert.equal(out[2].companions, undefined, 'outing copy does not bring 同行者');
+  assert.equal(copyToDates([src, target], target.outings, ['2026-11-20']).length, 2, 'a blank day copies nothing');
+  const whole = copyToDates([src], src.outings, ['2026-11-09'], src);
+  assert.equal(whole[1].companions?.[0].name, '田中'); assert.equal(whole[1].allowance_days, 1);
+
+  assert.equal(dayStatus(mk('2026-11-01'), 0, []).status, 'empty');
+  assert.equal(dayStatus(src, 0, []).status, 'ok');
+  assert.equal(dayStatus(src, 0, [{ path: 'days[1].outings[1].visits[1].purpose', ja: '', en: '' }]).status, 'problem');
+  assert.equal(dayStatus(src, 0, [{ path: 'days[10].date', ja: '', en: '' }]).status, 'ok', 'days[1] must not match days[10]');
+  assert.equal(dayStatus({ ...src, outings: [{ ...src.outings[0], segments: [{ id: 's', legs: [leg({ shinkansen: true })] }, src.outings[0].segments[1]] }] }, 0, []).special, true);
+  console.log('month view helpers: ok');
+}

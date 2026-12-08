@@ -1,12 +1,13 @@
 /**
  * 外出届 — input for 申請 (phase="ringi") and 精算 (phase="settlement").
  *
- * Three levels, three shapes, so the eye always knows where it is:
- *   訪問日  → a band, sticky at the top of the column while its 外出 scroll past
+ * Built for a month of data: the <OutingNavigator> on top (calendar + day list, each day with
+ * its amount and status) picks ONE 訪問日, and only that day is edited below it, with ◀ ▶ in
+ * its sticky header. Inside the day the shapes are as before:
  *   外出    → a card whose header is one line: 外出① ・ 区分 ・ 自宅 → A市役所 → 会社 ・ 480円
  *   journey → a vertical timeline in travel order: stop, its legs, next stop …
- * Cards collapse to that header line; only one leg editor is open at a time. Totals and
- * problems live in <OutingSummary>, which the page puts in the sticky right rail.
+ * Days are kept in date order. Totals and the problem stepper live in <OutingSummary>
+ * (sticky right rail).
  *
  * Controlled: `value` in, `onChange(next)` out — the page owns the data (draft save,
  * preview, submit), exactly like DynamicForm's callers.
@@ -25,11 +26,13 @@ import UserPickerInput from '../UserPickerInput';
 import Collapse from '../../common/Collapse';
 import LegEditor, { type CommuterPass } from '../transit/LegEditor';
 import { allowedModes } from '../transit/transitModel';
+import OutingNavigator from './OutingNavigator';
+import CopyToDatesDialog from './CopyToDatesDialog';
 import {
-  allowedPlaces, allowanceOn, toCompanions, placeKindLabel, stopNames, category, isDirectStart, isDirectEnd, blankDay, blankOuting, blankLeg, clonedOuting, withOuting,
-  insertVisit, removeVisit, reversedLeg, clonedLeg, clearedLeg, autoReturn, outingTotal, dayTransport, dayAllowance,
-  needsSpecialConfirm, problems as findProblems, dayLabel, yen,
-  type OutingData, type Day, type Outing, type Leg, type Phase, type Place, type PlaceKind, type AllowanceDays, type OutingSettings,
+  allowedPlaces, allowanceOn, toCompanions, placeKindLabel, stopNames, category, isDirectStart, isDirectEnd, blankDay, blankOuting, blankLeg, withOuting,
+  insertVisit, removeVisit, reversedLeg, clonedLeg, clearedLeg, autoReturn, outingTotal, dayAllowance, isBlankOuting,
+  needsSpecialConfirm, totals, dayStatus, sortDays, copyToDates, dayLabel, yen,
+  type OutingData, type Day, type Outing, type Leg, type Phase, type Place, type PlaceKind, type AllowanceDays, type OutingSettings, type Problem,
 } from './outingModel';
 
 export interface OutingFormProps {
@@ -43,6 +46,8 @@ export interface OutingFormProps {
   showProblems?: boolean;
   /** The form's builder settings (schema.custom_settings). */
   settings?: OutingSettings;
+  /** problems(value, phase, settings) — computed once by the caller, shared with the rail. */
+  problems: Problem[];
 }
 
 const nextDate = (d: string) => {
@@ -52,54 +57,95 @@ const nextDate = (d: string) => {
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
 };
 
-export default function OutingForm({ value, onChange, phase, rateFor, commuterPass, showProblems = false, settings }: OutingFormProps) {
+export default function OutingForm({ value, onChange, phase, rateFor, commuterPass, showProblems = false, settings, problems }: OutingFormProps) {
   const { lang } = useLang();
   const en = lang === 'en';
   const [openLegId, setOpenLegId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const problems = useMemo(() => findProblems(value, phase, settings), [value, phase, settings]);
+  const [selectedId, setSelectedId] = useState<string | undefined>(() => value.days[0]?.id);
+  /** 「他の日にコピー」 dialog: what is being copied (a whole day carries its 同行者・日当). */
+  const [copying, setCopying] = useState<{ outings: Outing[]; whole?: Day } | null>(null);
   const firstMode = allowedModes(settings)[0];
   const places = allowedPlaces(settings);
 
+  /* The selected day; a deleted / replaced day falls back to the first. */
+  const found = value.days.findIndex((d) => d.id === selectedId);
+  const di = found >= 0 ? found : 0;
+  const day = value.days[di];
+
+  const t = useMemo(() => totals(value, phase, rateFor, settings), [value, phase, rateFor, settings]);
+  const navItems = useMemo(() => value.days.map((d, i) => ({ day: d, total: t.days[i]?.total ?? 0, ...dayStatus(d, i, problems) })), [value.days, t, problems]);
+
   const setDays = (days: Day[]) => onChange({ ...value, days });
-  const updateDay = (di: number, fn: (d: Day) => Day) => setDays(value.days.map((d, i) => (i === di ? fn(d) : d)));
-  const updateOuting = (di: number, oi: number, fn: (o: Outing) => Outing) =>
-    updateDay(di, (d) => ({ ...d, outings: d.outings.map((o, i) => (i === oi ? fn(o) : o)) }));
+  const updateDay = (i: number, fn: (d: Day) => Day) => setDays(value.days.map((d, k) => (k === i ? fn(d) : d)));
+  const updateOuting = (i: number, oi: number, fn: (o: Outing) => Outing) =>
+    updateDay(i, (d) => ({ ...d, outings: d.outings.map((o, k) => (k === oi ? fn(o) : o)) }));
   const toggleCard = (id: string) => setCollapsed((s) => {
     const n = new Set(s);
     if (n.has(id)) n.delete(id); else n.add(id);
     return n;
   });
-  const allOutingIds = value.days.flatMap((d) => d.outings.map((o) => o.id));
 
-  /** Add an outing and fold the finished ones, so the new card is where the eye lands. */
-  const addOuting = (di: number) => {
+  /** Show another day: fold nothing, close the open leg, and bring the editor's top into view
+      if the user had scrolled down into the previous day. */
+  const select = (id: string) => {
+    if (id === day?.id) return;
+    setSelectedId(id);
+    setOpenLegId(null);
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`day-${id}`);
+      if (el && el.getBoundingClientRect().top < 0) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  /** Add an outing and fold the day's finished ones, so the new card is where the eye lands. */
+  const addOuting = () => {
     const fresh = blankOuting();
-    setCollapsed(new Set(allOutingIds));
+    setCollapsed(new Set(day.outings.map((o) => o.id)));
     updateDay(di, (d) => ({ ...d, outings: [...d.outings, fresh] }));
     focusLater(`outing-${fresh.id}`);
   };
+  /** Add a 訪問日 on `date`. An untouched day without a date (a new form) takes it instead. */
+  const addOn = (date: string) => {
+    const blank = value.days.find((d) => !d.date && d.outings.every(isBlankOuting));
+    if (blank) {
+      setDays(sortDays(value.days.map((d) => (d.id === blank.id ? { ...d, date } : d))));
+      select(blank.id);
+      return;
+    }
+    const d = blankDay(date);
+    setDays(sortDays([...value.days, d]));
+    select(d.id);
+  };
   const addDay = () => {
-    const last = value.days[value.days.length - 1]?.date ?? '';
-    const d = blankDay(last ? nextDate(last) : '');
-    setCollapsed(new Set(allOutingIds));
-    setDays([...value.days, d]);
-    focusLater(`day-${d.id}`);
+    const last = [...value.days].reverse().find((d) => d.date)?.date ?? '';
+    const taken = new Set(value.days.map((d) => d.date));
+    let date = last ? nextDate(last) : '';
+    while (date && taken.has(date)) date = nextDate(date);
+    addOn(date);
+  };
+  const removeDay = () => {
+    const next = value.days.filter((_, i) => i !== di);
+    setDays(next);
+    setSelectedId(next[Math.min(di, next.length - 1)]?.id);
   };
 
-  /* 「確認が必要な項目」 / a blocked submit asks to go to one problem: open its 外出 card
-     and its leg if folded, then scroll to the element whose data-path is the problem's
-     (or its nearest parent), focus the input and flash it, so the user sees exactly
-     which field is stopping the submit. */
+  /* 「確認が必要な項目」 / a blocked submit asks to go to one problem: select its 訪問日,
+     open its 外出 card and its leg if folded, then scroll to the element whose data-path is
+     the problem's (or its nearest parent), focus the input and flash it, so the user sees
+     exactly which field is stopping the submit. */
   useEffect(() => {
     const onGoto = (e: Event) => {
       const path = String((e as CustomEvent).detail?.path ?? '');
       const idx = (k: string) => { const m = new RegExp(`${k}\\[(\\d+)\\]`).exec(path); return m ? Number(m[1]) - 1 : -1; };
-      const o = value.days[idx('days')]?.outings[idx('outings')];
+      const target = value.days[idx('days')];
+      const switching = !!target && target.id !== day?.id;
+      if (target) setSelectedId(target.id);
+      const o = target?.outings[idx('outings')];
       if (o) setCollapsed((c) => { const n = new Set(c); n.delete(o.id); return n; });
       const leg = o?.segments[idx('segments')]?.legs[idx('legs')];
       if (leg) setOpenLegId(leg.id);
-      /* after the card / leg have expanded (Collapse animates ~250ms) */
+      /* after the day has rendered and the card / leg have expanded (Collapse animates ~250ms) */
       window.setTimeout(() => {
         let p = path, el: HTMLElement | null = null;
         while (p && !(el = document.querySelector<HTMLElement>(`[data-path="${p}"]`))) {
@@ -112,56 +158,64 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
         const flash = ['ring-2', 'ring-amber-400', 'ring-offset-2', 'rounded-lg', 'transition-shadow'];
         el.classList.add(...flash);
         window.setTimeout(() => el!.classList.remove(...flash), 1800);
-      }, leg || o ? 320 : 0);
+      }, leg || o || switching ? 320 : 0);
     };
     window.addEventListener(GOTO_PROBLEM_EVENT, onGoto);
     return () => window.removeEventListener(GOTO_PROBLEM_EVENT, onGoto);
-  }, [value]);
+  }, [value, day?.id]);
 
   const legProblems = (prefix: string) =>
     showProblems ? problems.filter((p) => p.path.startsWith(prefix)).map((p) => p.path.slice(prefix.length + 1)) : [];
   const fieldBad = (path: string) => showProblems && problems.some((p) => p.path === path);
 
-  return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between gap-2 text-xs text-warmgray-500">
-        <span>{en ? `${value.days.length} day(s) · ${allOutingIds.length} outing(s)` : `訪問日 ${value.days.length}日 ・ 外出 ${allOutingIds.length}件`}</span>
-        <span className="flex gap-1">
-          <button type="button" className="btn-ghost btn-sm" onClick={() => setCollapsed(new Set(allOutingIds))}>{en ? 'Collapse all' : 'すべて閉じる'}</button>
-          <button type="button" className="btn-ghost btn-sm" onClick={() => setCollapsed(new Set())}>{en ? 'Expand all' : 'すべて開く'}</button>
-        </span>
-      </div>
+  const prev = value.days[di - 1], next = value.days[di + 1];
+  const canCopy = !!day && !day.outings.every(isBlankOuting);
+  const dayMenu = day ? [
+    ...(canCopy ? [{ icon: 'calendar' as const, label: en ? 'Copy this day to other dates…' : 'この日を他の日にコピー…', onClick: () => setCopying({ outings: day.outings, whole: day }) }] : []),
+    ...(value.days.length > 1 ? [{ icon: 'trash' as const, label: en ? 'Delete this day' : 'この訪問日を削除', danger: true, divider: true, onClick: removeDay }] : []),
+  ] : [];
+  const arrow = (target: Day | undefined, dir: 'prev' | 'next') => {
+    const bad = target && navItems[value.days.indexOf(target)]?.status === 'problem';
+    return (
+      <button type="button" disabled={!target} onClick={() => target && select(target.id)}
+        aria-label={dir === 'prev' ? (en ? 'Previous date' : '前の訪問日') : (en ? 'Next date' : '次の訪問日')}
+        title={target ? dayLabel(target.date, en) : undefined}
+        className="relative grid h-9 w-9 shrink-0 place-items-center rounded-xl border border-warmgray-200 bg-white text-warmgray-600 hover:border-ringo-300 hover:text-ringo-600 disabled:opacity-30 disabled:hover:border-warmgray-200 disabled:hover:text-warmgray-600">
+        <Icon name="chevron-down" className={`h-4 w-4 ${dir === 'prev' ? 'rotate-90' : '-rotate-90'}`} />
+        {bad && <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-amber-500 ring-2 ring-white" aria-hidden="true" />}
+      </button>
+    );
+  };
 
-      {value.days.map((day, di) => {
-        const dayTotal = dayTransport(day) + dayAllowance(day, rateFor(day.date), phase, settings);
-        const otherDays = value.days.filter((d) => d.id !== day.id);
-        return (
-          /* ── One 訪問日 = one panel. Everything that belongs to the day (date, its 外出 cards,
-             「同じ日に外出を追加」, 日当) sits inside one tinted border, so the group reads as a
-             unit; the 外出 cards stay white on top of it — two levels, day > 外出.
-             No overflow-hidden: the ⋯ menus inside must not be clipped. ── */
-          <section key={day.id} id={`day-${day.id}`} data-path={`days[${di + 1}]`}
-            className="rounded-3xl border border-ringo-100 bg-ringo-50/30 scroll-mt-4" aria-label={dayLabel(day.date, en)}>
-            {/* Panel header — ONE line, sticky. Sticky inside the panel: it pins while you
-                scroll this day and leaves with it, so the pinned date is always the day you
-                are looking at. The date picker sits below it: inside the band it wrapped to
-                three lines on a phone and the pinned band ate a third of the screen. */}
-            <div className="sticky top-0 z-10 flex items-center gap-2 rounded-t-3xl border-b border-ringo-100 bg-surface-50/95 px-4 py-2.5 backdrop-blur">
-              <span className="badge-ringo shrink-0">{en ? 'Date' : '訪問日'}</span>
-              <span className="min-w-0 truncate text-base font-bold text-warmgray-800">{dayLabel(day.date, en)}</span>
-              <span className="ml-auto shrink-0 text-xs text-warmgray-500">{en ? 'Total' : '合計'}
-                <strong className="ml-1.5 text-base text-warmgray-800 tabular-nums">{yen(dayTotal)}</strong>
+  return (
+    <div className="space-y-4">
+      <OutingNavigator items={navItems} selectedId={day?.id} onSelect={select} onAddDate={addOn} en={en} />
+
+      {day && (
+        /* ── The selected 訪問日. Everything that belongs to the day (date, its 外出 cards,
+           「同じ日に外出を追加」, 日当) sits inside one tinted border; the 外出 cards stay white
+           on top of it. No overflow-hidden: the ⋯ menus inside must not be clipped. ── */
+        <section key={day.id} id={`day-${day.id}`} data-path={`days[${di + 1}]`}
+          className="rounded-3xl border border-ringo-100 bg-ringo-50/30 scroll-mt-4 animate-fade-up" aria-label={dayLabel(day.date, en)}>
+          {/* Header — ONE line, sticky while you work down the day: ◀ date n/N ▶ · total · ⋯ */}
+          <div className="sticky top-0 z-10 flex items-center gap-2 rounded-t-3xl border-b border-ringo-100 bg-surface-50/95 px-3 py-2 backdrop-blur sm:px-4">
+            {arrow(prev, 'prev')}
+            <div className="min-w-0 flex-1 text-center sm:text-left sm:pl-1">
+              <span className="block truncate text-base font-bold text-warmgray-800">{dayLabel(day.date, en)}</span>
+              <span className="block text-[11px] text-warmgray-500 tabular-nums">{di + 1} / {value.days.length}
+                <span className="ml-2 sm:hidden">{yen(t.days[di]?.total ?? 0)}</span>
               </span>
-              {value.days.length > 1 && (
-                <ActionMenu title={en ? 'Day actions' : '訪問日の操作'} items={[
-                  { icon: 'trash', label: en ? 'Delete this day' : 'この訪問日を削除', danger: true, onClick: () => setDays(value.days.filter((_, i) => i !== di)) },
-                ]} />
-              )}
             </div>
-            <div className="space-y-3 p-2.5 sm:p-4">
+            <span className="hidden shrink-0 text-xs text-warmgray-500 sm:inline">{en ? 'Day total' : '日計'}
+              <strong className="ml-1.5 text-base text-warmgray-800 tabular-nums">{yen(t.days[di]?.total ?? 0)}</strong>
+            </span>
+            {arrow(next, 'next')}
+            {dayMenu.length > 0 && <ActionMenu title={en ? 'Day actions' : '訪問日の操作'} items={dayMenu} />}
+          </div>
+          <div className="space-y-3 p-2.5 sm:p-4">
             <div className="flex flex-wrap items-center gap-2 px-1" data-path={`days[${di + 1}].date`}>
               <span className="text-xs font-semibold text-warmgray-500">{en ? 'Visit date' : '訪問日'}</span>
-              <div className="w-44"><CalendarPicker value={day.date} onChange={(v) => updateDay(di, (d) => ({ ...d, date: v }))} /></div>
+              <div className="w-44"><CalendarPicker value={day.date} onChange={(v) => setDays(sortDays(value.days.map((d, k) => (k === di ? { ...d, date: v } : d))))} /></div>
               {fieldBad(`days[${di + 1}].date`) && <span className="text-xs font-semibold text-red-600">{en ? 'Check the date' : '日付を確認してください'}</span>}
             </div>
 
@@ -171,7 +225,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
               <span className="text-xs font-semibold text-warmgray-500">
                 {en ? 'Accompanied by (optional)' : '同行者（任意）'}
               </span>
-              <UserPickerInput
+              <UserPickerInput key={day.id}
                 field={{ name: 'companions', noun: { ja: '同行者', en: 'companions' } }}
                 currentValue={day.companions?.length ? JSON.stringify(day.companions) : ''}
                 setValue={((_n: unknown, v: unknown) => updateDay(di, (d) => {
@@ -200,15 +254,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                     </button>
                     <strong className="text-sm tabular-nums text-warmgray-800 shrink-0">{yen(outingTotal(o))}</strong>
                     <ActionMenu title={en ? 'Outing actions' : '外出の操作'} items={[
-                      ...otherDays.map((d) => ({
-                        icon: 'copy' as const,
-                        label: en ? `Copy to ${dayLabel(d.date, true)}` : `${dayLabel(d.date, false)}にコピー`,
-                        onClick: () => setDays(value.days.map((x) => (x.id === d.id ? { ...x, outings: withOuting(x.outings, o) } : x))),
-                      })),
-                      { icon: 'calendar' as const, label: en ? 'Copy to a new day' : '新しい訪問日にコピー', onClick: () => {
-                        const last = value.days[value.days.length - 1]?.date ?? '';
-                        setDays([...value.days, { ...blankDay(last ? nextDate(last) : ''), outings: [clonedOuting(o)] }]);
-                      } },
+                      { icon: 'calendar' as const, label: en ? 'Copy to other dates…' : '別の日にコピー…', onClick: () => setCopying({ outings: [o] }) },
                       { icon: 'copy' as const, label: en ? 'Duplicate on this day' : 'この日に複製', onClick: () => updateDay(di, (d) => ({ ...d, outings: withOuting(d.outings, o) })) },
                       ...(day.outings.length > 1 ? [{ icon: 'trash' as const, label: en ? 'Delete outing' : 'この外出を削除', danger: true, divider: true,
                         onClick: () => updateDay(di, (d) => ({ ...d, outings: d.outings.filter((_, i) => i !== oi) })) }] : []),
@@ -290,7 +336,7 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
               );
             })}
 
-            <button type="button" onClick={() => addOuting(di)} data-path={`days[${di + 1}].outings`}
+            <button type="button" onClick={addOuting} data-path={`days[${di + 1}].outings`}
               className="w-full rounded-xl border border-dashed border-ringo-200 bg-white/40 py-2.5 text-sm font-semibold text-ringo-600 hover:bg-ringo-50/50">
               ＋ {en ? 'Add another outing on this day' : '同じ日に外出を追加'}
             </button>
@@ -310,19 +356,35 @@ export default function OutingForm({ value, onChange, phase, rateFor, commuterPa
                 <strong className="ml-auto text-sm text-teal-800 tabular-nums">{yen(dayAllowance(day, rateFor(day.date), phase, settings))}</strong>
               </div>
             )}
-            </div>
-          </section>
-        );
-      })}
+          </div>
+        </section>
+      )}
 
-      <button type="button" onClick={addDay} data-path="days"
-        className="w-full rounded-2xl border-2 border-dashed border-warmgray-200 bg-white/30 py-3 text-sm font-semibold text-warmgray-600 hover:border-ringo-200 hover:text-ringo-600">
-        ＋ {en ? 'Add another date' : '訪問日を追加'}
-      </button>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={addDay} data-path="days"
+          className="flex-1 rounded-2xl border-2 border-dashed border-warmgray-200 bg-white/30 py-3 text-sm font-semibold text-warmgray-600 hover:border-ringo-200 hover:text-ringo-600">
+          ＋ {en ? 'Add the next date' : '次の訪問日を追加'}
+        </button>
+        {canCopy && (
+          <button type="button" onClick={() => setCopying({ outings: day.outings, whole: day })}
+            className="flex-1 rounded-2xl border-2 border-dashed border-warmgray-200 bg-white/30 py-3 text-sm font-semibold text-warmgray-600 hover:border-ringo-200 hover:text-ringo-600">
+            <Icon name="copy" className="mr-1.5 inline h-4 w-4 align-[-3px]" />{en ? 'Copy this day to other dates' : 'この日を他の日にコピー'}
+          </button>
+        )}
+      </div>
 
       {phase === 'ringi' && needsSpecialConfirm(value) && (
         <ConfirmBox en={en} checked={!!value.confirm_no_special}
           onChange={(v) => onChange({ ...value, confirm_no_special: v })} bad={showProblems && !value.confirm_no_special} />
+      )}
+
+      {copying && day && (
+        <CopyToDatesDialog en={en} sourceDate={day.date} existing={new Set(value.days.map((d) => d.date).filter(Boolean))}
+          title={copying.whole
+            ? (en ? `Copy ${dayLabel(day.date, true)} to…` : `${dayLabel(day.date, false)}をコピー`)
+            : (en ? 'Copy this outing to…' : 'この外出を他の日にコピー')}
+          onClose={() => setCopying(null)}
+          onCopy={(dates) => { setDays(copyToDates(value.days, copying.outings, dates, copying.whole)); setCopying(null); }} />
       )}
     </div>
   );

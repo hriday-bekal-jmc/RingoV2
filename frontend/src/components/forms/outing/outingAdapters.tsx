@@ -52,14 +52,16 @@ export function OutingBody({ value, onChange, phase, settings, showProblems, onS
   const { user } = useAuth();
   const rate = user?.daily_allowance_rate ?? null;
   const rateFor = useMemo(() => () => rate, [rate]);
-  const data = asOuting(value);
+  const data = useMemo(() => asOuting(value), [value]);
+  /* Once per change, shared by the form (marks, navigator status) and the rail (stepper). */
+  const probs = useMemo(() => problems(data, phase, settings), [data, phase, settings]);
   /* The aside renders after the form, so look for its slot once mounted. */
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   useEffect(() => { setSlot(document.getElementById(FORM_ASIDE_SLOT)); }, []);
-  const summary = <OutingSummary data={data} phase={phase} rateFor={rateFor} settings={settings} onShowProblems={onShowProblems} />;
+  const summary = <OutingSummary data={data} phase={phase} rateFor={rateFor} settings={settings} onShowProblems={onShowProblems} problems={probs} />;
   return (
     <>
-      <OutingForm value={data} phase={phase} rateFor={rateFor} settings={settings} showProblems={showProblems}
+      <OutingForm value={data} phase={phase} rateFor={rateFor} settings={settings} showProblems={showProblems} problems={probs}
         commuterPass={user?.commuter_pass ?? null}
         onChange={(next) => onChange({ v: 1, days: next.days, confirm_no_special: next.confirm_no_special === true })} />
       {/* Sticky rail on pages that offer it; inline elsewhere. */}

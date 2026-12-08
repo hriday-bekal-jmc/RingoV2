@@ -497,7 +497,7 @@ export default function History() {
         {/* List */}
         {showLoader ? (
           <div className="card !p-0 overflow-hidden">
-            <ul className="divide-y divide-white/30">
+            <ul className="divide-y divide-warmgray-100">
               {[...Array(9)].map((_, i) => {
                 const wTitle = i % 3 === 0 ? 'w-40' : i % 3 === 1 ? 'w-32' : 'w-48';
                 return (
@@ -541,7 +541,7 @@ export default function History() {
             <div ref={scrollRef} className="overflow-x-auto scrollbar-none">
               <div className="min-w-[980px]">
                 {/* Header — same column template as every row, one column per phase date. */}
-                <div className={`grid ${GRID_COLS} gap-2 px-4 py-2.5 border-b border-white/40 bg-warmgray-50/50 sticky top-0 z-10`}>
+                <div className={`grid ${GRID_COLS} gap-2 px-4 py-2.5 border-b border-warmgray-200/80 bg-warmgray-50/90 sticky top-0 z-10`}>
                   <span className="section-title mb-0">{lang === 'en' ? 'Status' : 'ステータス'}</span>
                   <span className="section-title mb-0">{lang === 'en' ? 'Type' : '申請区分'}</span>
                   <span className="section-title mb-0">{lang === 'en' ? 'Subject' : '件名'}</span>
@@ -560,7 +560,7 @@ export default function History() {
                   every row below, giving a smooth filter transition instead
                   of a choppy in-place swap.
                 */}
-                <ul key={statusFilter} className="divide-y divide-white/30">
+                <ul key={statusFilter} className="divide-y divide-warmgray-100">
                   {sorted.map((app, idx) => {
                     const isSettlementReturned = !!app.settlement_returned;
                     const cls = badgeClass(app.status);
@@ -579,7 +579,7 @@ export default function History() {
                         key={app.id}
                         /* 取り消し rows recede: nothing about them is actionable, and at
                            full contrast they competed with live work in the list. */
-                        className={`group list-virt relative grid ${GRID_COLS} gap-2 items-center px-4 py-3 hover:bg-white/40 transition-colors duration-100 animate-fade-up cursor-pointer ${rowToneClass(app.status)}${hasDiff ? ' border-l-[3px] border-amber-500' : ''}`}
+                        className={`group list-virt relative grid ${GRID_COLS} gap-2 items-center px-4 py-3 hover:bg-ringo-50/60 hover:shadow-[inset_3px_0_0_theme(colors.ringo.400)] transition-[background-color,box-shadow] duration-150 animate-fade-up cursor-pointer ${rowToneClass(app.status)}${hasDiff ? ' border-l-[3px] border-amber-500' : ''}`}
                         style={{ animationDelay: `${Math.min(idx, 12) * 30}ms` }}
                         onClick={() => navigate(`/applications/${app.id}`)}
                       >

@@ -416,7 +416,7 @@ export default function Approvals() {
                   <th className="hidden md:table-cell text-right w-32 leading-tight">{lang === 'en' ? 'Amount' : '金額'}<br /><span className="font-normal normal-case tracking-normal text-warmgray-300 text-[10px]">{amountLegend(lang)}</span></th>
                 </tr>
               </thead>
-              <tbody className="md:divide-y md:divide-white/30">
+              <tbody>
                 {[...Array(8)].map((_, i) => (
                   <tr key={i}>
                     <td>
@@ -471,7 +471,7 @@ export default function Approvals() {
                   <th className="hidden md:table-cell text-right w-32 leading-tight">{lang === 'en' ? 'Amount' : '金額'}<br /><span className="font-normal normal-case tracking-normal text-warmgray-300 text-[10px]">{amountLegend(lang)}</span></th>
                 </tr>
               </thead>
-              <tbody className="md:divide-y md:divide-white/30">
+              <tbody>
                 {applications.map((app, i) => {
                   const hasDiff = app.row_preview?.numbers.some((n) => n.is_different) ?? false;
                   return (

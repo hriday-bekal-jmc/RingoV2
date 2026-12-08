@@ -162,6 +162,36 @@ export function isBlankOuting(o: Outing): boolean {
 export const withOuting = (outings: Outing[], o: Outing): Outing[] =>
   [...outings.filter((x) => !isBlankOuting(x)), clonedOuting(o)];
 
+/** Days in date order; a day without a date yet goes last. Stable, so equal dates keep order. */
+export const sortDays = (days: Day[]): Day[] => {
+  const k = (d: Day) => d.date || '9999-99-99';
+  return [...days].sort((a, b) => (k(a) < k(b) ? -1 : k(a) > k(b) ? 1 : 0));
+};
+
+/**
+ * 「他の日にコピー」 — copy `outings` to every date in `dates`. A date that already has a day
+ * gets them appended (withOuting: additive, drops an untouched blank card); a new date gets a
+ * new day, which also takes `from`'s 同行者 and 日当 (copying a whole day). Evidence is never
+ * copied (clonedLeg); untouched blank 外出 are not copied. Result is sorted.
+ */
+export function copyToDates(days: Day[], all: Outing[], dates: string[], from?: Day): Day[] {
+  const outings = all.filter((o) => !isBlankOuting(o));
+  if (!outings.length) return days;
+  let next = [...days];
+  for (const date of dates) {
+    const at = next.findIndex((d) => d.date === date);
+    if (at >= 0) {
+      next[at] = { ...next[at], outings: outings.reduce((acc, o) => withOuting(acc, o), next[at].outings) };
+    } else {
+      const d: Day = { ...blankDay(date), outings: outings.map(clonedOuting) };
+      if (from?.companions?.length) d.companions = from.companions.map((c) => ({ ...c }));
+      if (from?.allowance_days !== undefined) d.allowance_days = from.allowance_days;
+      next = [...next, d];
+    }
+  }
+  return sortDays(next);
+}
+
 /** 帰路を自動作成 — fill the LAST segment with the first segment's legs, reversed. */
 export function autoReturn(o: Outing): Outing {
   const first = o.segments[0]?.legs.filter((l) => l.from || l.to) ?? [];
@@ -258,6 +288,20 @@ export function problems(data: OutingData, phase: Phase, s?: OutingSettings): Pr
     out.push({ path: 'confirm_no_special', ja: '確認欄にチェックしてください', en: 'Tick the confirmation' });
   }
   return out;
+}
+
+/**
+ * One day at a glance (calendar dot / list icon): 'empty' = nothing entered yet, 'problem' =
+ * something to fix, else 'ok'. `special` = 新幹線・特急・飛行機・高速 used (要承認).
+ * `di` is the day's index; problem paths are 1-based (days[1] …).
+ */
+export type DayStatus = 'ok' | 'problem' | 'empty';
+export function dayStatus(d: Day, di: number, probs: Problem[]): { status: DayStatus; special: boolean } {
+  const dp = `days[${di + 1}]`;
+  const special = d.outings.some((o) => o.segments.some((s) => s.legs.some(isSpecialLeg)));
+  if (d.outings.every(isBlankOuting)) return { status: 'empty', special };
+  const bad = probs.some((p) => p.path === dp || p.path.startsWith(`${dp}.`));
+  return { status: bad ? 'problem' : 'ok', special };
 }
 
 // ── Formatting ────────────────────────────────────────────────────────────────

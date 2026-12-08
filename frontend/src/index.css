@@ -50,6 +50,8 @@
   :where(table.form-zebra > tbody > tr:nth-child(even)) {
     background-color: theme('colors.warmgray.100');
   }
+  table.form-zebra > tbody > tr { transition: background-color 150ms; }
+  table.form-zebra > tbody > tr:hover { background-color: theme('colors.ringo.50 / 60%'); }
 }
 
 @layer components {
@@ -263,9 +265,13 @@
      Tables without table-responsive keep the old layout (rarely useful). */
   .table-scroll          { @apply w-full overflow-x-auto; }
   .table-base            { @apply w-full text-sm text-left; }
-  .table-base thead      { @apply border-b border-white/40; }
-  .table-base thead th   { @apply px-3 md:px-4 py-3 md:py-3.5 text-[11px] font-bold uppercase tracking-widest text-warmgray-400 whitespace-nowrap; }
-  .table-base tbody tr   { @apply border-b border-white/30 hover:bg-white/40 transition-colors duration-100; }
+  /* Header = soft cream band + hairline; rows = warm hairlines; hover = faint terracotta
+     tint with a 3px accent bar (the row you are about to open). Was white-on-white
+     (border-white/30, hover white/40) — invisible on the white cards, one big sheet. */
+  .table-base thead      { @apply border-b border-warmgray-200/80 bg-warmgray-50/80; }
+  .table-base thead th   { @apply px-3 md:px-4 py-3 md:py-3.5 text-[11px] font-bold uppercase tracking-widest text-warmgray-500 whitespace-nowrap; }
+  .table-base tbody tr   { @apply border-b border-warmgray-100 transition-[background-color,box-shadow] duration-150; }
+  .table-base tbody tr:hover { @apply bg-ringo-50/60 shadow-[inset_3px_0_0_theme(colors.ringo.400)]; }
   .table-base tbody td   { @apply px-3 md:px-4 py-3 md:py-3.5 text-warmgray-800; }
   .table-base tbody tr:last-child { @apply border-b-0; }
 }
@@ -287,11 +293,12 @@
     width: 100%;
   }
   .table-responsive tbody tr {
-    border: 1px solid rgb(255 255 255 / 0.4);
+    border: 1px solid theme('colors.warmgray.200 / 70%');
     border-radius: 1rem;          /* ~16px */
     padding: 0.75rem 1rem;
     margin-bottom: 0.5rem;
-    background: rgb(255 255 255 / 0.3);
+    background: rgb(255 255 255 / 0.75);
+    box-shadow: 0 1px 2px rgb(107 94 77 / 0.06);
     backdrop-filter: blur(8px);
   }
   .table-responsive tbody td {

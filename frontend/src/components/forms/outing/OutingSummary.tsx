@@ -1,16 +1,18 @@
 /**
- * The sticky right-rail card for the 外出届 editor: jump to any 訪問日, see the running
- * totals, and jump to the next problem — so a long form never needs scrolling to find a
- * total or an error. Sits above the 承認ルート card in the EditorShell aside.
+ * The sticky right-rail card for the 外出届 editor: the running totals and a jump to the next
+ * problem — so a long form never needs scrolling to find a total or an error. (Picking a
+ * 訪問日 is the navigator's job, above the editor.) Sits above the 承認ルート card.
  */
 import { useMemo, useState } from 'react';
 import { gotoProblem } from '../../../utils/fieldErrors';
 import { useLang } from '../../../context/LanguageContext';
 import Icon from '../../common/Icon';
-import { totals, problems as findProblems, problemWhere, dayLabel, yen, type OutingData, type Phase, type OutingSettings } from './outingModel';
+import { totals, problemWhere, yen, type OutingData, type Phase, type OutingSettings, type Problem } from './outingModel';
 
-export default function OutingSummary({ data, phase, rateFor, onShowProblems, settings }: {
+export default function OutingSummary({ data, phase, rateFor, onShowProblems, settings, problems: list }: {
   settings?: OutingSettings;
+  /** problems(data, phase, settings), computed once by the caller. */
+  problems: Problem[];
   data: OutingData;
   phase: Phase;
   rateFor: (date: string) => number | null;
@@ -20,13 +22,11 @@ export default function OutingSummary({ data, phase, rateFor, onShowProblems, se
   const { lang } = useLang();
   const en = lang === 'en';
   const t = useMemo(() => totals(data, phase, rateFor, settings), [data, phase, rateFor, settings]);
-  const list = useMemo(() => findProblems(data, phase, settings), [data, phase, settings]);
   const count = list.length;
   /* Which problem the last press went to; the next press goes one further. */
   const [at, setAt] = useState(-1);
   const settle = phase === 'settlement';
 
-  const jump = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   const nextProblem = () => {
     onShowProblems?.();
     const i = (at + 1) % count;
@@ -44,21 +44,6 @@ export default function OutingSummary({ data, phase, rateFor, onShowProblems, se
           <span>{en ? 'Transport' : '交通費'} {yen(t.transport)}</span>
           {settle && <span>{en ? 'Allowance' : '日当'} {yen(t.allowance)}</span>}
         </div>
-      </div>
-
-      <div>
-        <p className="text-[11px] font-bold tracking-widest text-warmgray-400 mb-1.5">{en ? 'DATES' : '訪問日'}</p>
-        <ul className="space-y-1">
-          {data.days.map((d, i) => (
-            <li key={d.id}>
-              <button type="button" onClick={() => jump(`day-${d.id}`)}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-sm hover:bg-white/70">
-                <span className="text-warmgray-700">{dayLabel(d.date, en)}<span className="ml-1.5 text-[11px] text-warmgray-400">{en ? `${d.outings.length} outing(s)` : `外出${d.outings.length}件`}</span></span>
-                <span className="tabular-nums text-warmgray-800 font-semibold">{yen(t.days[i]?.total ?? 0)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
       </div>
 
       {count > 0 ? (

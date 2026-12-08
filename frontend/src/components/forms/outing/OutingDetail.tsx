@@ -13,7 +13,7 @@
  * items that are gone are listed under the table. `diffOnly` keeps only marked days /
  * 外出 — with their original numbers, so 外出② is still 外出②.
  */
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 import { useLang } from '../../../context/LanguageContext';
 import Icon from '../../common/Icon';
 import { DownloadButton } from '../../common/FileDownload';
@@ -22,7 +22,7 @@ import type { KotDay } from '../../common/KotAttendance';
 import { kotLine, type KotLine } from './outingKot';
 import {
   modeMeta, placeLabel, category, companionNames, legFare, totals, dayLabel, yen, otherCost,
-  type OutingData, type Outing, type Leg, type Phase,
+  isSpecialLeg, type OutingData, type Outing, type Leg, type Phase, type Day,
 } from './outingModel';
 import { isFreeLeg, singleEnd } from '../transit/transitModel';
 import { MarkBadge } from '../DiffMarks';
@@ -103,7 +103,7 @@ function KotStrip({ line, en }: { line: KotLine; en: boolean }) {
 
 const CHANGED_CELL = 'bg-amber-50/60 text-amber-800 font-bold';
 
-export default function OutingDetail({ data, phase, rateFor, compact = false, kot, diff, diffOnly = false }: {
+export default function OutingDetail({ data, phase, rateFor, kot, diff, diffOnly = false }: {
   data: OutingData;
   phase: Phase;
   rateFor: (date: string) => number | null;
@@ -120,6 +120,8 @@ export default function OutingDetail({ data, phase, rateFor, compact = false, ko
   const en = lang === 'en';
   const settle = phase === 'settlement';
   const t = totals(data, phase, rateFor);
+  const [open, setOpen] = useState<Set<string>>(() => new Set(data.days.length <= 3 ? data.days.map((d) => d.id) : []));
+  const [filter, setFilter] = useState<'all' | 'special' | 'changed' | 'kot'>('all');
   const legs = data.days.flatMap((d) => d.outings.flatMap((o) => o.segments.flatMap((s) => s.legs)));
   const showPass = legs.some((l) => modeMeta(l.mode).pass && l.pass.use !== 'none');
   const showEvidence = settle || legs.some((l) => parseEvidence(l.evidence).length > 0);
@@ -152,47 +154,110 @@ export default function OutingDetail({ data, phase, rateFor, compact = false, ko
       : <span className="font-semibold text-warmgray-700">{en ? 'Return: ' : '帰着：'}{placeLabel(o.end, en)}</span>;
   };
 
+  /* ── A month is ~20 days: each day is ONE summary row; its legs open on demand. Short
+     applications (≤ 3 days) open fully, so they read as before. Print / PDF always shows
+     every day in full (`print:` variants), whatever is folded or filtered on screen. ── */
+  const special = (d: Day) => d.outings.some((o) => o.segments.some((s) => s.legs.some(isSpecialLeg)));
+  const kotHints = (d: Day) => (kot ? kotLine(d, kot[d.date]).hints.length : 0);
+  const noEvidence = (d: Day) => settle && d.outings.some((o) => o.segments.some((s) => s.legs.some((l) => legFare(l) > 0 && parseEvidence(l.evidence).length === 0)));
+  const changed = (d: Day) => !!diff && dayMarked(diff, d);
+  const shown = (d: Day) => filter === 'all' || (filter === 'special' && special(d)) || (filter === 'changed' && changed(d)) || (filter === 'kot' && kotHints(d) > 0);
+  const toggle = (id: string) => setOpen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const visitNames = (d: Day) => d.outings.flatMap((o) => o.visits.map((v) => v.name.trim()).filter(Boolean)).join('、');
+  const cats = (d: Day) => [...new Set(d.outings.map((o) => category(o, en)))];
+  const visible = data.days.filter((d) => !hideDay(d));
+  const filters = ([
+    ['all', en ? 'All' : 'すべて', visible.length],
+    ['special', en ? 'Needs approval' : '要承認のみ', visible.filter(special).length],
+    ...(diff ? [['changed', en ? 'Changed' : '変更のみ', visible.filter(changed).length]] : []),
+    ...(kot ? [['kot', en ? 'KOT notes' : 'KOT注意', visible.filter((d) => kotHints(d) > 0).length]] : []),
+  ] as [typeof filter, string, number][]).filter(([k, , n]) => k === 'all' || n > 0);
+
+  const Flags = ({ d }: { d: Day }) => (
+    <span className="flex flex-wrap items-center justify-end gap-1">
+      {special(d) && <span className="badge-pending !text-[10px] !px-1.5 !py-0">{en ? 'Approval' : '要承認'}</span>}
+      {noEvidence(d) && <span className="rounded bg-rose-50 px-1.5 text-[10px] font-semibold text-rose-700">{en ? 'No evidence' : '証左未'}</span>}
+      {kotHints(d) > 0 && <span className="rounded bg-amber-50 px-1.5 text-[10px] font-semibold text-amber-700">KOT {kotHints(d)}</span>}
+      {dayMark(d.id) ? <MarkBadge kind={dayMark(d.id)!.mark} lang={lang} /> : changed(d) && <MarkBadge kind="changed" lang={lang} />}
+    </span>
+  );
+  const Chevron = ({ on }: { on: boolean }) => (
+    <Icon name="chevron-down" className={`h-4 w-4 shrink-0 text-warmgray-400 transition-transform print:hidden ${on ? 'rotate-180' : ''}`} />
+  );
+
   return (
-    <div className={compact ? 'space-y-3' : 'space-y-3'}>
-      {/* Meta strip */}
-      <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-warmgray-600">
+    <div className="space-y-3">
+      {/* Meta strip + toolbar */}
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm text-warmgray-600">
         <span><span className="text-warmgray-400 mr-1.5">{en ? 'Period' : '対象期間'}</span>{range.length ? `${range[0]}${range.length > 1 ? ` 〜 ${range[range.length - 1]}` : ''}` : '—'}</span>
         <span><span className="text-warmgray-400 mr-1.5">{en ? 'Days' : '訪問日数'}</span>{data.days.length}{en ? '' : '日'}</span>
         <span><span className="text-warmgray-400 mr-1.5">{en ? 'Outings' : '外出'}</span>{data.days.reduce((n, d) => n + d.outings.length, 0)}{en ? '' : '件'}</span>
+        {visible.length > 1 && (
+          <span className="ml-auto flex flex-wrap items-center gap-1.5 print:hidden">
+            {filters.length > 1 && filters.map(([k, label, n]) => (
+              <button key={k} type="button" onClick={() => setFilter(k)} aria-pressed={filter === k}
+                className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${filter === k ? 'border-ringo-300 bg-ringo-50 text-ringo-700' : 'border-warmgray-200 bg-white text-warmgray-500 hover:text-warmgray-800'}`}>
+                {label}{k !== 'all' && <span className="ml-1 tabular-nums">{n}</span>}
+              </button>
+            ))}
+            <button type="button" className="btn-ghost btn-sm" onClick={() => setOpen(open.size >= visible.length ? new Set() : new Set(visible.map((d) => d.id)))}>
+              {open.size >= visible.length ? (en ? 'Collapse all' : 'すべて閉じる') : (en ? 'Expand all' : 'すべて開く')}
+            </button>
+          </span>
+        )}
       </div>
 
-      {/* ── Desktop: grouped table ── */}
-      <div className="hidden md:block overflow-x-auto rounded-xl border border-warmgray-200 bg-white/80">
+      {/* ── Desktop: one row per day; open → the grouped leg table ── */}
+      <div className="hidden md:block print:block overflow-x-auto rounded-xl border border-warmgray-200 bg-white/80">
         <table className="w-full text-sm border-collapse">
-          <thead>
-            <tr className="bg-surface-100/80 text-left text-[11px] font-semibold text-warmgray-500">
-              <th className="px-3 py-2 w-[11%]">{en ? 'Outing' : '外出・区分'}</th>
-              <th className="px-3 py-2 w-[20%] leading-snug">{en ? <>Visit · time<br />Purpose</> : <>訪問先・アポイント時刻<br />訪問目的</>}</th>
-              <th className="px-3 py-2">{en ? 'Mode' : '手段'}</th>
-              <th className="px-3 py-2">{en ? 'From → to / details' : '乗車 → 降車／内容'}</th>
-              {showPass && <th className="px-3 py-2">{en ? 'Pass' : '定期券'}</th>}
-              <th className="px-3 py-2 text-right">{settle ? (en ? 'Settled' : '精算額') : (en ? 'Estimate' : '申請額')}</th>
-              {showEvidence && <th className="px-3 py-2">{en ? 'Evidence' : '証左（ファイル・URL）'}</th>}
-            </tr>
-          </thead>
-          {data.days.map((d, di) => hideDay(d) ? null : (
-            <tbody key={d.id}>
-              <tr className="bg-ringo-50/60 border-t-2 border-ringo-200">
-                <th colSpan={cols} className="px-3 py-2 text-left">
-                  <span className="text-sm font-bold text-ringo-700">{en ? 'Date ' : '訪問日　'}{dayLabel(d.date, en)}</span>
-                  {dayMark(d.id) && <span className="ml-2 align-middle"><MarkBadge kind={dayMark(d.id)!.mark} lang={lang} /></span>}
-                  {dayMark(d.id)?.was && <span className="ml-2 text-[11px] font-medium text-amber-500">⟵ {en ? 'Application' : '稟議'}: {dayMark(d.id)!.was}</span>}
-                  <span className="ml-3 text-xs font-normal text-warmgray-500">
-                    {en ? `${d.outings.length} outing(s)` : `外出 ${d.outings.length}回`}
-                  </span>
-                  {companionNames(d) && (
-                    <span className="ml-3 text-xs font-normal text-warmgray-600">{en ? 'With: ' : '同行者：'}{companionNames(d)}</span>
-                  )}
-                  {kot && <span className="mt-1 block font-normal"><KotStrip line={kotLine(d, kot[d.date])} en={en} /></span>}
+          {data.days.map((d, di) => {
+            if (hideDay(d)) return null;
+            const on = open.has(d.id);
+            const fold = on ? '' : 'hidden print:table-row';
+            return (
+            <tbody key={d.id} className={shown(d) ? '' : 'hidden print:table-row-group'}>
+              {/* Summary row — the day in one line */}
+              <tr className={`${di ? 'border-t border-warmgray-200' : ''} ${on ? 'bg-ringo-50/60' : 'hover:bg-ringo-50/40'}`}>
+                <th colSpan={cols} className="p-0 text-left font-normal">
+                  <button type="button" onClick={() => toggle(d.id)} aria-expanded={on}
+                    className="flex w-full items-center gap-3 px-3 py-2.5 text-left">
+                    <Chevron on={on} />
+                    <span className="w-32 shrink-0">
+                      <span className="block text-sm font-bold text-ringo-700">{dayLabel(d.date, en)}</span>
+                      {dayMark(d.id)?.was && <span className="block text-[11px] font-medium text-amber-500">⟵ {en ? 'Application' : '稟議'}: {dayMark(d.id)!.was}</span>}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm text-warmgray-800">{visitNames(d) || '—'}</span>
+                      <span className="mt-0.5 flex flex-wrap items-center gap-1">
+                        {cats(d).map((c) => <span key={c} className="badge-teal !text-[10px] !px-1.5 !py-0 whitespace-nowrap">{c}</span>)}
+                        {d.outings.length > 1 && <span className="text-[11px] text-warmgray-400">{en ? `${d.outings.length} outings` : `外出${d.outings.length}回`}</span>}
+                        {companionNames(d) && <span className="truncate text-[11px] text-warmgray-500">{en ? 'With: ' : '同行：'}{companionNames(d)}</span>}
+                      </span>
+                    </span>
+                    <span className="flex w-40 shrink-0 justify-end"><Flags d={d} /></span>
+                    <span className="w-28 shrink-0 text-right tabular-nums">
+                      <strong className="block text-sm text-warmgray-900">{yen(t.days[di].total)}</strong>
+                      {settle && t.days[di].allowance > 0 && (
+                        <span className="block text-[10px] text-warmgray-500">{en ? 'Allow.' : '日当'} {yen(t.days[di].allowance)}</span>
+                      )}
+                    </span>
+                  </button>
                 </th>
               </tr>
+              {kot && (
+                <tr className={fold}><td colSpan={cols} className="bg-surface-50/60 px-3 py-1.5 pl-10"><KotStrip line={kotLine(d, kot[d.date])} en={en} /></td></tr>
+              )}
+              <tr className={`text-left text-[11px] font-semibold text-warmgray-500 bg-surface-100/70 ${fold}`}>
+                <th className="px-3 py-1.5 w-[11%]">{en ? 'Outing' : '外出・区分'}</th>
+                <th className="px-3 py-1.5 w-[20%] leading-snug">{en ? 'Visit · time / purpose' : '訪問先・時刻／目的'}</th>
+                <th className="px-3 py-1.5">{en ? 'Mode' : '手段'}</th>
+                <th className="px-3 py-1.5">{en ? 'From → to / details' : '乗車 → 降車／内容'}</th>
+                {showPass && <th className="px-3 py-1.5">{en ? 'Pass' : '定期券'}</th>}
+                <th className="px-3 py-1.5 text-right">{settle ? (en ? 'Settled' : '精算額') : (en ? 'Estimate' : '申請額')}</th>
+                {showEvidence && <th className="px-3 py-1.5">{en ? 'Evidence' : '証左'}</th>}
+              </tr>
               {d.outings.map((o, oi) => hideOuting(d, o) ? [] : rowsOf(o, oi).map((r, ri) => (
-                <tr key={`${o.id}-${ri}`} className={`align-top ${r.first && oi > 0 ? 'border-t-2 border-warmgray-200' : 'border-t border-warmgray-100'}`}>
+                <tr key={`${o.id}-${ri}`} className={`align-top ${r.first && oi > 0 ? 'border-t-2 border-warmgray-200' : 'border-t border-warmgray-100'} ${fold}`}>
                   {r.first && (
                     <th rowSpan={r.outingRows + (hasExtras(o) ? 1 : 0)} className="px-3 py-2.5 text-left font-semibold text-warmgray-800 border-r border-warmgray-100 bg-white">
                       {en ? `Outing ${oi + 1}` : `外出${'①②③④⑤⑥⑦⑧⑨⑩'[oi] ?? oi + 1}`}
@@ -221,7 +286,7 @@ export default function OutingDetail({ data, phase, rateFor, compact = false, ko
                 </tr>
               )).concat(hasExtras(o) ? [(
                 /* その他費用 / 備考 of this 外出 — one quiet row under its legs. */
-                <tr key={`${o.id}-extra`} className="align-top border-t border-dashed border-warmgray-200 bg-surface-50/50">
+                <tr key={`${o.id}-extra`} className={`align-top border-t border-dashed border-warmgray-200 bg-surface-50/50 ${fold}`}>
                   <td colSpan={cols - 2 - (showEvidence ? 1 : 0)} className="px-3 py-2 text-xs text-warmgray-700 [word-break:keep-all]">
                     <span className="font-semibold text-warmgray-600 mr-2">{en ? 'Other costs' : 'その他費用'}</span>
                     {o.note?.trim() && <><span className="text-warmgray-400 mr-1.5">{en ? 'Note' : '備考'}</span>{o.note}</>}
@@ -230,7 +295,7 @@ export default function OutingDetail({ data, phase, rateFor, compact = false, ko
                   {showEvidence && <td className="px-3 py-2">{otherCost(o) > 0 || o.receipt ? <Evidence value={o.receipt} en={en} /> : null}</td>}
                 </tr>
               )] : []))}
-              <tr className="bg-surface-100/70 border-t border-warmgray-200">
+              <tr className={`bg-surface-100/70 border-t border-warmgray-200 ${fold}`}>
                 <td colSpan={cols} className="px-3 py-2">
                   <div className="flex flex-wrap justify-end gap-x-6 gap-y-1 text-xs text-warmgray-600 tabular-nums">
                     <span>{en ? 'Transport' : '交通費小計'}<strong className="ml-2 text-sm text-warmgray-800">{yen(t.days[di].transport)}</strong></span>
@@ -240,22 +305,32 @@ export default function OutingDetail({ data, phase, rateFor, compact = false, ko
                 </td>
               </tr>
             </tbody>
-          ))}
+            );
+          })}
         </table>
       </div>
 
       {/* ── Phone: stacked day cards ── */}
-      <div className="md:hidden space-y-3">
-        {data.days.map((d, di) => hideDay(d) ? null : (
+      <div className="md:hidden print:hidden space-y-3">
+        {data.days.map((d, di) => hideDay(d) || !shown(d) ? null : (
           <section key={d.id} className="rounded-xl border border-warmgray-200 bg-white/80 overflow-hidden">
-            <header className="flex items-center justify-between bg-ringo-50/60 px-3 py-2 border-b border-ringo-100">
-              <span className="text-sm font-bold text-ringo-700">
-                {dayLabel(d.date, en)}
-                {dayMark(d.id) && <span className="ml-1.5 align-middle"><MarkBadge kind={dayMark(d.id)!.mark} lang={lang} /></span>}
+            <button type="button" onClick={() => toggle(d.id)} aria-expanded={open.has(d.id)}
+              className={`flex w-full items-start gap-2 px-3 py-2.5 text-left ${open.has(d.id) ? 'bg-ringo-50/60 border-b border-ringo-100' : ''}`}>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-1.5 text-sm font-bold text-ringo-700">
+                  {dayLabel(d.date, en)}
+                </span>
                 {dayMark(d.id)?.was && <Was>{dayMark(d.id)!.was}</Was>}
+                <span className="mt-0.5 block truncate text-xs text-warmgray-700">{visitNames(d) || '—'}</span>
+                <span className="mt-1 flex flex-wrap items-center gap-1">
+                  {cats(d).map((c) => <span key={c} className="badge-teal !text-[10px] !px-1.5 !py-0 whitespace-nowrap">{c}</span>)}
+                  <Flags d={d} />
+                </span>
               </span>
-              <span className="text-sm font-bold tabular-nums text-warmgray-800">{yen(t.days[di].total)}</span>
-            </header>
+              <span className="shrink-0 text-sm font-bold tabular-nums text-warmgray-800">{yen(t.days[di].total)}</span>
+              <span className="mt-0.5"><Chevron on={open.has(d.id)} /></span>
+            </button>
+            <div className={open.has(d.id) ? '' : 'hidden'}>
             {companionNames(d) && (
               <div className="px-3 py-1.5 border-b border-warmgray-100 text-xs text-warmgray-600">{en ? 'With: ' : '同行者：'}{companionNames(d)}</div>
             )}
@@ -298,6 +373,7 @@ export default function OutingDetail({ data, phase, rateFor, compact = false, ko
               <span>{en ? 'Transport' : '交通費'} {yen(t.days[di].transport)}</span>
               {settle && <span>{en ? 'Allowance' : '日当'} {yen(t.days[di].allowance)}</span>}
             </footer>
+            </div>
           </section>
         ))}
       </div>
