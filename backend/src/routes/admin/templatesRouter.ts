@@ -117,9 +117,8 @@ router.get('/templates/:id/amount-fields', async (req: Request, res: Response): 
              FROM form_templates ft
              LEFT JOIN form_template_versions v ON v.template_id = ft.id AND v.is_active = TRUE
             WHERE ft.id = $1
-         ) src, jsonb_array_elements(src.s->'fields') f
-        WHERE jsonb_typeof(src.s->'fields') = 'array'
-          AND f->>'type' = 'number'`,
+         ) src, jsonb_path_query(src.s, 'strict $.fields[*] ? (@.type != "repeat_group").** ? (@.type == "number")', '{}', true) f
+        WHERE jsonb_typeof(src.s->'fields') = 'array'`,
       [req.params.id],
     );
     res.json(r.rows);

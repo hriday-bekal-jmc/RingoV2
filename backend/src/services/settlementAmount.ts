@@ -10,6 +10,7 @@
 export interface SchemaField {
   name: string;
   type: string;
+  fields?: SchemaField[];
   computed?: boolean;
   formula?: string;
   sum_target?: string;
@@ -28,7 +29,11 @@ const toNum = (v: unknown): number => {
  */
 export function pickAmount(schema: FormSchema | null, data: Record<string, unknown> | null): number {
   if (!data) return 0;
-  const fields = (schema?.fields ?? []).filter((f) => f.type === 'number');
+  /* field_group children are ordinary fields of the form (the group is only a visual box).
+     Scanning the top level only made every grouped form's amount 0 — 接待交際費・会議内容
+     確認書 keeps 金額 inside 詳細. Repeat-group columns are per-row and stay out. */
+  const flat = (fs: SchemaField[]): SchemaField[] => fs.flatMap((f) => (f.type === 'field_group' ? flat(f.fields ?? []) : [f]));
+  const fields = flat(schema?.fields ?? []).filter((f) => f.type === 'number');
   const explicit = fields.filter((f) => f.amount_field);
   if (explicit.length) return toNum(data[explicit[explicit.length - 1].name]);
   const formula = fields.filter((f) => f.computed && f.formula);

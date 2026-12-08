@@ -17,6 +17,7 @@ import { decodeCursor, encodeCursor, parsePageLimit } from '../services/paginati
 import { extractRowPreview } from '../services/rowPreview';
 import { findDuplicateClaims, currentClaimIntervals } from '../services/duplicateClaims';
 import { buildComputeContext, routeMapsFor } from '../services/computeContext';
+import { pickAmount } from '../services/settlementAmount';
 import { ensureApplicationNumber, nextApplicationNumber } from '../services/applicationNumber';
 import { stampReceiptNumbers, receiptNumbersForFiles } from '../services/receiptNumbers';
 import { validateBody } from '../middlewares/validate';
@@ -110,53 +111,14 @@ function stageFilterFor(routeStage: ApprovalStage, patternId: number): SlotType[
   return patternId === 1 ? ['RINGI', 'CONFIRM'] : ['RINGI'];
 }
 
-// Resolve the headline amount for a form submission.
-// Used to populate settlements.expected_amount / actual_amount so the accounting page sees the total.
-//
-// Detection order (first hit wins):
-//   1. Explicit `amount_field: true` on any number field (admin-designated in form builder)
-//   2. Last `computed: true` number field that has a `formula` (most-derived formula result)
-//   3. Explicit `grand_total` key in formData (transportation form convention)
-//   4. Last `computed: true` number field with `sum_target` (aggregated total)
-//   5. Last `computed: true` number field (any)
-//   6. First plain number field
-//   7. 0 (no numeric fields found)
 /* applicantDailyRate used to live here and each route built its own
    `{ _daily_rate }` literal — which is why four 稟議 paths had none at all.
    It is now one branch of services/computeContext.ts; see that file's header
    for why a missing context value is silent rather than loud. */
 
-interface AmountField {
-  name: string; type: string;
-  computed?: boolean; sum_target?: string; formula?: string; amount_field?: boolean;
-}
-function detectSettlementAmount(
-  schema:   { fields?: AmountField[] } | null | undefined,
-  formData: Record<string, unknown>,
-): number {
-  const num = (v: unknown): number => {
-    const n = typeof v === 'number' ? v : parseFloat(String(v ?? 0));
-    return isFinite(n) ? n : 0;
-  };
-  const fields = (schema?.fields ?? []).filter((f) => f.type === 'number');
-  // 1. Explicit designation
-  const explicit = fields.filter((f) => f.amount_field);
-  if (explicit.length > 0) return num(formData[explicit[explicit.length - 1].name]);
-  // 2. Formula-based computed (last = most derived)
-  const formulaComputed = fields.filter((f) => f.computed && f.formula);
-  if (formulaComputed.length > 0) return num(formData[formulaComputed[formulaComputed.length - 1].name]);
-  // 3. grand_total convention
-  if (formData.grand_total != null) return num(formData.grand_total);
-  // 4. Sum-target computed (last)
-  const sumComputed = fields.filter((f) => f.computed && f.sum_target);
-  if (sumComputed.length > 0) return num(formData[sumComputed[sumComputed.length - 1].name]);
-  // 5. Any computed (last)
-  const anyComputed = fields.filter((f) => f.computed);
-  if (anyComputed.length > 0) return num(formData[anyComputed[anyComputed.length - 1].name]);
-  // 6. First number field
-  if (fields.length > 0) return num(formData[fields[0].name]);
-  return 0;
-}
+/* Headline amount for settlements.expected_amount / actual_amount: one rule for the app,
+   services/settlementAmount.pickAmount (this file used to carry its own copy of it). */
+const detectSettlementAmount = pickAmount;
 
 async function finalizeStageWithoutApprovalSteps(
   client: pg.PoolClient,
