@@ -176,7 +176,7 @@ org metadata. Application/settlement data must never sit in a browser disk cache
 ## Conventions & gotchas
 
 - **Prod forms ≠ local forms.** Admins build forms on prod in the builder (e.g. `TMPL_B929ABBD` 接待交際費・会議内容確認書, `REMOTE_WORK_COPY` 在宅【詳細版】, `SALARY_BANK.subject2`), so a migration written against local codes/field names can hit an inactive form. Before a form migration: on prod `node scripts/export-forms.cjs`, locally `npx tsx scripts/import-prod-forms.ts <json> [--apply]` (dry run by default), then target the codes/names prod actually uses.
-- **Migrations are numbered and run manually** (`backend/migrations/NNN_*.sql`, 160 so far). **159 is the exception to the order rule:** it drops tables the OLD code reads, so deploy the code first, then run 159.
+- **Migrations are numbered and run manually** (`backend/migrations/NNN_*.sql`, 161 so far). **159 is the exception to the order rule:** it drops tables the OLD code reads, so deploy the code first, then run 159.
   **Run migrations before/with the code deploy** — shipping code that expects a column
   produces "production-only" bugs (hit twice: `roles.sort_order`, capability CHECK).
   Verify every migration with a `BEGIN; \i migration; <assertions>; ROLLBACK;` dry-run
