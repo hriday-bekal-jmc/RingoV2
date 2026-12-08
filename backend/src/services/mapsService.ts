@@ -162,9 +162,11 @@ export function straightLineMeters(
  * someone travels it, so it must not change with 通勤方法 (車 / 徒歩 / 自転車 routes all
  * differ). The same Routes call, asking only for where the route starts and ends.
  * ponytail: those points are the address snapped to the nearest road — tens of metres
- * from the geocode, irrelevant against a km boundary. Geocoding API if that ever matters.
+ * from the geocode. Only a home within that of the エリア地図 edge could land on the wrong
+ * side; switch to the Geocoding API if one ever does.
  */
-async function fetchStraightMeters(origin: string, destination: string): Promise<number> {
+type LatLng = { latitude: number; longitude: number };
+async function fetchEndpoints(origin: string, destination: string): Promise<{ a: LatLng; b: LatLng }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
@@ -182,30 +184,47 @@ async function fetchStraightMeters(origin: string, destination: string): Promise
       const detail = await res.text().catch(() => '');
       throw new Error(`Routes API ${res.status}: ${detail.slice(0, 200)}`);
     }
-    type LatLng = { latitude: number; longitude: number };
     const body = await res.json() as { routes?: { legs?: { startLocation?: { latLng?: LatLng }; endLocation?: { latLng?: LatLng } }[] }[] };
     const leg = body.routes?.[0]?.legs?.[0];
     const a = leg?.startLocation?.latLng;
     const b = leg?.endLocation?.latLng;
     if (!a || !b) throw new Error('NO_ROUTE');
-    return straightLineMeters(a, b);
+    return { a, b };
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** 直線距離 between two addresses, cached like the route distance. */
-export async function getStraightDistanceKm(homeAddress: string, officeAddress: string): Promise<DistanceResult> {
+/* One cache entry per (home, office) holds both the 直線距離 and the home point — the
+   same Routes call yields both. Entries cached before the point existed lack `home` and
+   are refetched once by getHomePoint. */
+type StraightEntry = { distance_km: number; home?: { lat: number; lng: number } };
+async function straightEntry(homeAddress: string, officeAddress: string, needHome: boolean): Promise<StraightEntry & { cached: boolean }> {
   if (!isMapsEnabled()) throw new Error('GOOGLE_MAPS_API_KEY not set');
   const origin = normaliseAddress(homeAddress);
   const dest   = normaliseAddress(officeAddress);
   if (!origin || !dest) throw new Error('EMPTY_ADDRESS');
   const key = cacheKey(origin, dest, 'STRAIGHT', false);
-  const hit = await getJsonCache<{ distance_km: number }>(key);
-  if (hit) return { distance_km: hit.distance_km, cached: true };
-  const distance_km = Math.round((await fetchStraightMeters(origin, dest)) / 100) / 10;
-  void setJsonCache(key, { distance_km }, CACHE_TTL_SEC);
-  return { distance_km, cached: false };
+  const hit = await getJsonCache<StraightEntry>(key);
+  if (hit && (!needHome || hit.home)) return { ...hit, cached: true };
+  const { a, b } = await fetchEndpoints(origin, dest);
+  const entry: StraightEntry = {
+    distance_km: Math.round(straightLineMeters(a, b) / 100) / 10,
+    home: { lat: a.latitude, lng: a.longitude },
+  };
+  void setJsonCache(key, entry, CACHE_TTL_SEC);
+  return { ...entry, cached: false };
+}
+
+/** 直線距離 between two addresses, cached like the route distance. */
+export async function getStraightDistanceKm(homeAddress: string, officeAddress: string): Promise<DistanceResult> {
+  const e = await straightEntry(homeAddress, officeAddress, false);
+  return { distance_km: e.distance_km, cached: e.cached };
+}
+
+/** Where the home is (住宅手当 エリア地図, migration 160) — the start of the 直線距離 leg. */
+export async function getHomePoint(homeAddress: string, officeAddress: string): Promise<{ lat: number; lng: number }> {
+  return (await straightEntry(homeAddress, officeAddress, true)).home!;
 }
 
 /**

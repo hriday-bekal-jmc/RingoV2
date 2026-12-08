@@ -19,6 +19,7 @@
  * reported, while an uncapped payment looks exactly like a correct one.
  */
 import type pg from 'pg';
+import type { Zone } from './housingZone';
 
 /**
  * The applicant's 勤務地 rates: the cap and every distance band.
@@ -39,20 +40,21 @@ export interface CommuteRateTable {
   housing: HousingRule | null;
 }
 
-/** 住宅手当 settings — every value nullable: the admin leaves them blank until decided. */
-export interface HousingRule { boundary_km: number | null; near_yen: number | null; far_yen: number | null }
+/** 住宅手当 settings — every value nullable: the admin leaves them blank until decided.
+ *  zone = the 近距離 エリア地図 snapshot (migration 160); null = no map loaded yet. */
+export interface HousingRule { near_yen: number | null; far_yen: number | null; zone: Zone | null }
 
 /**
- * 住宅手当 for one 入社時申請: エリア from the 直線距離 to the office, amount from that エリア.
- * 近距離 = at or within the boundary, 遠距離 = beyond it. Anything missing — 住宅手当 無,
- * no distance yet, or settings the admin has not filled in — gives no エリア and 0 円
- * (the form shows 未設定), never a guessed tier. Pinned by commuteRates.test.ts.
+ * 住宅手当 for one 入社時申請: エリア from the エリア地図 (home inside the 近距離 zone or not —
+ * decided by the caller, which knows where the home is), amount from that エリア. Anything
+ * missing — 住宅手当 無, no map loaded, home not located yet — gives no エリア and 0 円 (the
+ * form shows 未設定), never a guessed tier. Pinned by commuteRates.test.ts.
  */
 export function housingAllowance(
-  rule: HousingRule | null, wanted: unknown, distanceKm: number | null,
+  rule: HousingRule | null, wanted: unknown, insideZone: boolean | null,
 ): { area: '' | 'near' | 'far'; amount: number } {
-  if (wanted !== 'yes' || distanceKm === null || rule?.boundary_km == null) return { area: '', amount: 0 };
-  const area = distanceKm <= rule.boundary_km ? 'near' : 'far';
+  if (wanted !== 'yes' || insideZone === null || !rule?.zone) return { area: '', amount: 0 };
+  const area = insideZone ? 'near' : 'far';
   return { area, amount: (area === 'near' ? rule.near_yen : rule.far_yen) ?? 0 };
 }
 
@@ -119,7 +121,7 @@ export async function loadRatesForLocation(
     [loc.rows[0].id, loc.rows[0].version_id],
   );
   const housing = await client.query(
-    `SELECT boundary_km::float8 AS boundary_km, near_yen, far_yen
+    `SELECT near_yen, far_yen, zone
        FROM housing_allowance_rules WHERE location_id = $1 AND version_id = $2`,
     [loc.rows[0].id, loc.rows[0].version_id],
   );

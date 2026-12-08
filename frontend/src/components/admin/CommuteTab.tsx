@@ -639,25 +639,52 @@ export default function CommuteTab({ showToast }: Props) {
 
 /**
  * 住宅手当 per 勤務地, in the rule version being viewed. 入社時申請 decides エリア from the
- * 直線距離 between 現住所 and the office (≤ 境界 = 近距離) and pays that エリア's amount
- * (backend services/commuteRates.ts housingAllowance). Blank = 未設定: the form then shows
- * no エリア and 0円, so leaving a value empty is a valid, deliberate state.
+ * 勤務地's エリア地図 (migration 160): 現住所 inside the 近距離 zone = 近距離, outside = 遠距離,
+ * and pays that エリア's amount (backend services/commuteRates.ts housingAllowance). The
+ * map is a snapshot taken from a Google My Maps link or its KML export. Blank = 未設定: the
+ * form then shows no エリア and 0円, so leaving a value empty is a valid, deliberate state.
  */
-type HousingDraft = { boundary_km: string; near_yen: string; far_yen: string };
+type HousingDraft = { near_yen: string; far_yen: string };
+type Zone = NonNullable<NonNullable<WorkLocation['housing']>['zone']>;
+
+/** Outline of the zone polygons, north up — enough to see the right map was loaded. */
+function ZoneOutline({ zone, w, h }: { zone: Zone; w: number; h: number }) {
+  const pts = zone.polygons.flatMap((p) => p.outer);
+  const xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+  const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const k = Math.cos(((y0 + y1) / 2) * Math.PI / 180);          // lng degrees are narrower
+  const sx = (x1 - x0) * k || 1e-9, sy = y1 - y0 || 1e-9;
+  const s = Math.min((w - 4) / sx, (h - 4) / sy);
+  const ox = (w - sx * s) / 2, oy = (h - sy * s) / 2;
+  const d = (r: [number, number][]) =>
+    r.map(([x, y], i) => `${i ? 'L' : 'M'}${(ox + (x - x0) * k * s).toFixed(1)} ${(oy + (y1 - y) * s).toFixed(1)}`).join('') + 'Z';
+  return (
+    <svg width={w} height={h} className="rounded-md bg-surface-100 border border-surface-200 shrink-0" aria-hidden>
+      {zone.polygons.map((p, i) => (
+        <path key={i} d={[p.outer, ...p.holes].map(d).join('')} fillRule="evenodd"
+          className="fill-ringo-200/70 stroke-ringo-500" strokeWidth={1} />
+      ))}
+    </svg>
+  );
+}
+
 function HousingAllowancePanel({ locations, vq, onSaved, showToast, en }: {
   locations: WorkLocation[]; vq: string; onSaved: () => void; en: boolean;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }) {
   const [drafts, setDrafts] = useState<Record<string, HousingDraft>>({});
+  const [mapOpen, setMapOpen] = useState<string | null>(null);
+  const [link, setLink] = useState('');
   const str = (v: number | null | undefined) => (v == null ? '' : String(v));
   const draftOf = (l: WorkLocation): HousingDraft => drafts[l.id] ?? {
-    boundary_km: str(l.housing?.boundary_km), near_yen: str(l.housing?.near_yen), far_yen: str(l.housing?.far_yen),
+    near_yen: str(l.housing?.near_yen), far_yen: str(l.housing?.far_yen),
   };
   const num = (v: string) => (v.trim() === '' ? null : Number(v));
+  const errMsg = (err: unknown) => (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
   const save = useMutation({
     mutationFn: async ({ id, d }: { id: string; d: HousingDraft }) =>
       (await apiClient.put(`/admin/work-locations/${id}/housing${vq}`, {
-        boundary_km: num(d.boundary_km), near_yen: num(d.near_yen), far_yen: num(d.far_yen),
+        near_yen: num(d.near_yen), far_yen: num(d.far_yen),
       })).data,
     onSuccess: (_r, { id }) => {
       setDrafts((p) => { const n = { ...p }; delete n[id]; return n; });
@@ -665,59 +692,147 @@ function HousingAllowancePanel({ locations, vq, onSaved, showToast, en }: {
       showToast(en ? 'Housing allowance saved' : '住宅手当を保存しました');
     },
     onError: (err: unknown) => {
-      const msg = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
+      const msg = errMsg(err);
       showToast(`${en ? 'Save failed' : '保存に失敗しました'}${msg ? `: ${msg}` : ''}`, 'error');
     },
   });
-  const cell = (l: WorkLocation, k: keyof HousingDraft, unit: string, decimal = false) => (
+  const setZone = useMutation({
+    mutationFn: async ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+      (await apiClient.post(`/admin/work-locations/${id}/housing-zone${vq}`, body)).data,
+    onSuccess: (_r, { body }) => {
+      onSaved();
+      setLink('');
+      if (body.clear) setMapOpen(null);
+      showToast(body.clear ? (en ? 'Area map removed' : 'エリア地図を外しました') : (en ? 'Area map loaded' : 'エリア地図を取り込みました'));
+    },
+    onError: (err: unknown) => {
+      const msg = errMsg(err);
+      showToast(`${en ? 'Could not load the map' : '地図を取り込めませんでした'}${msg ? `: ${msg}` : ''}`, 'error');
+    },
+  });
+  const upload = (id: string, file: File | undefined) => {
+    if (!file) return;
+    void file.text().then((kml) => setZone.mutate({ id, body: { kml, filename: file.name } }));
+  };
+  const cell = (l: WorkLocation, k: keyof HousingDraft) => (
     <div className="flex items-center gap-1 justify-end">
-      <input className="input w-24 text-right tabular-nums" inputMode={decimal ? decimalInputMode() : numericInputMode()}
+      <input className="input w-24 text-right tabular-nums" inputMode={numericInputMode()}
         placeholder={en ? 'unset' : '未設定'} value={draftOf(l)[k]} aria-label={`${l.name} ${k}`}
         onChange={(e) => setDrafts((p) => ({ ...p, [l.id]: { ...draftOf(l), [k]: e.target.value } }))} />
-      <span className="text-[11px] text-warmgray-400 w-5">{unit}</span>
+      <span className="text-[11px] text-warmgray-400 w-5">円</span>
     </div>
   );
+  const fmtDate = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString('ja-JP') : '');
   return (
     <section className="card">
       <header className="mb-3">
         <h2 className="text-lg font-bold text-warmgray-800">{en ? 'Housing allowance' : '住宅手当'}</h2>
         <p className="text-xs text-warmgray-400 mt-0.5">
           {en
-            ? 'Used by 入社時申請. The area is decided by the straight-line distance from the home address to the office: at or within the boundary = short distance. Leave a value empty for "not set".'
-            : '入社時申請で使用します。現住所から会社までの直線距離でエリアを判定し（境界以内＝近距離）、その金額を表示します。空欄は「未設定」です。'}
+            ? 'Used by 入社時申請. A home inside the location’s area map is short distance, outside is long distance; that area’s amount is paid. Load the map from a Google My Maps link or its KML export. Leave a value empty for "not set".'
+            : '入社時申請で使用します。現住所が勤務地のエリア地図の内側なら近距離、外側なら遠距離として、そのエリアの金額を表示します。地図は Google マイマップのリンクか KML ファイルから取り込みます。空欄は「未設定」です。'}
         </p>
       </header>
       {locations.length === 0 ? (
         <p className="text-xs text-warmgray-400 py-4 text-center">{en ? 'No work locations yet' : '勤務地がありません'}</p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[560px]">
+          <table className="w-full text-sm min-w-[620px]">
             <thead>
               <tr className="text-left text-[11px] uppercase tracking-widest text-warmgray-400">
                 <th className="py-2 pr-4">{en ? 'Location' : '勤務地'}</th>
-                <th className="py-2 pr-4 text-right">{en ? 'Boundary' : '近距離・遠距離の境界'}</th>
+                <th className="py-2 pr-4">{en ? 'Area map' : 'エリア地図'}</th>
                 <th className="py-2 pr-4 text-right">{en ? 'Short distance' : '近距離'}</th>
                 <th className="py-2 pr-4 text-right">{en ? 'Long distance' : '遠距離'}</th>
                 <th className="py-2" />
               </tr>
             </thead>
-            <tbody>
-              {locations.map((l) => (
-                <tr key={l.id} className="border-t border-surface-200/70">
-                  <td className="py-2 pr-4 whitespace-nowrap text-warmgray-700 font-semibold">{l.name}</td>
-                  <td className="py-2 pr-4">{cell(l, 'boundary_km', 'km', true)}</td>
-                  <td className="py-2 pr-4">{cell(l, 'near_yen', '円')}</td>
-                  <td className="py-2 pr-4">{cell(l, 'far_yen', '円')}</td>
-                  <td className="py-2 text-right whitespace-nowrap">
-                    <button type="button" disabled={!drafts[l.id] || save.isPending}
-                      onClick={() => save.mutate({ id: l.id, d: draftOf(l) })}
-                      className="text-xs font-bold text-ringo-600 hover:text-ringo-700 disabled:opacity-30">
-                      {en ? 'Save' : '保存'}
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
+            {locations.map((l) => {
+              const zone = l.housing?.zone ?? null;
+              const open = mapOpen === l.id;
+              return (
+                <tbody key={l.id}>
+                  <tr className="border-t border-surface-200/70">
+                    <td className="py-2 pr-4 whitespace-nowrap text-warmgray-700 font-semibold">{l.name}</td>
+                    <td className="py-2 pr-4">
+                      <button type="button" onClick={() => { setMapOpen(open ? null : l.id); setLink(''); }}
+                        className="flex items-center gap-2 text-left group">
+                        {zone ? <ZoneOutline zone={zone} w={44} h={32} /> : null}
+                        <span className="text-xs">
+                          {zone
+                            ? <span className="text-warmgray-600">{en ? `${zone.polygons.length} area(s)` : `${zone.polygons.length} 区域`}<span className="text-warmgray-400"> · {fmtDate(l.housing?.zone_fetched_at)}</span></span>
+                            : <span className="text-warmgray-400">{en ? 'not set' : '未設定'}</span>}
+                          <span className="block text-ringo-600 font-bold group-hover:text-ringo-700">
+                            {open ? (en ? 'Close' : '閉じる') : zone ? (en ? 'Change' : '変更') : (en ? 'Set map' : '地図を設定')}
+                          </span>
+                        </span>
+                      </button>
+                    </td>
+                    <td className="py-2 pr-4">{cell(l, 'near_yen')}</td>
+                    <td className="py-2 pr-4">{cell(l, 'far_yen')}</td>
+                    <td className="py-2 text-right whitespace-nowrap">
+                      <button type="button" disabled={!drafts[l.id] || save.isPending}
+                        onClick={() => save.mutate({ id: l.id, d: draftOf(l) })}
+                        className="text-xs font-bold text-ringo-600 hover:text-ringo-700 disabled:opacity-30">
+                        {en ? 'Save' : '保存'}
+                      </button>
+                    </td>
+                  </tr>
+                  {open && (
+                    <tr>
+                      <td colSpan={5} className="pb-4">
+                        <div className="sticky left-0 max-w-[calc(100vw-4rem)] md:max-w-none rounded-xl border border-surface-200 bg-surface-50/60 p-3 flex flex-col md:flex-row gap-4">
+                          {zone && (
+                            <div className="flex flex-col items-center gap-1">
+                              <ZoneOutline zone={zone} w={220} h={160} />
+                              <p className="text-[10px] text-warmgray-400 max-w-[220px] text-center break-all">
+                                {zone.polygons.map((p) => p.name || (en ? '(no name)' : '（名前なし）')).join(' / ')}
+                              </p>
+                            </div>
+                          )}
+                          <div className="flex-1 space-y-3 min-w-0">
+                            <label className="block">
+                              <span className="label">{en ? 'Google My Maps link' : 'Google マイマップのリンク'}</span>
+                              <div className="flex gap-2">
+                                <input className="input flex-1 min-w-0 text-xs" value={link} onChange={(e) => setLink(e.target.value)}
+                                  placeholder="https://www.google.com/maps/d/edit?mid=…" />
+                                <button type="button" disabled={!link.trim() || setZone.isPending}
+                                  onClick={() => setZone.mutate({ id: l.id, body: { url: link } })}
+                                  className="btn-primary text-xs px-3 whitespace-nowrap">
+                                  {setZone.isPending ? '…' : (zone ? (en ? 'Re-fetch' : '再取得') : (en ? 'Fetch' : '取得'))}
+                                </button>
+                              </div>
+                              <span className="text-[10px] text-warmgray-400">
+                                {en ? 'The map must be shared as “anyone with the link can view”.' : '共有設定を「リンクを知っている全員が閲覧可」にしてください。'}
+                              </span>
+                            </label>
+                            <label className="block">
+                              <span className="label">{en ? 'or upload KML' : 'または KML ファイル'}</span>
+                              <input type="file" accept=".kml,application/vnd.google-earth.kml+xml" className="text-xs"
+                                disabled={setZone.isPending}
+                                onChange={(e) => { upload(l.id, e.target.files?.[0]); e.target.value = ''; }} />
+                              <span className="block text-[10px] text-warmgray-400">
+                                {en ? 'My Maps: ⋮ → Export to KML/KMZ → tick “Export to a .KML file”.' : 'マイマップ：⋮ →「KML/KMZ にエクスポート」→「.KML ファイルにエクスポート」にチェック。'}
+                              </span>
+                            </label>
+                            {zone && (
+                              <p className="text-[10px] text-warmgray-400 break-all">
+                                {en ? 'Source: ' : '取得元：'}{l.housing?.zone_source}
+                                <button type="button" disabled={setZone.isPending}
+                                  onClick={() => setZone.mutate({ id: l.id, body: { clear: true } })}
+                                  className="ml-3 font-bold text-warmgray-500 hover:text-red-600">
+                                  {en ? 'Remove map' : '地図を外す'}
+                                </button>
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              );
+            })}
           </table>
         </div>
       )}

@@ -15,6 +15,7 @@ import {
   createHolidaySchema,      type CreateHolidayBody,
 } from '../../schemas/adminSchemas';
 import { runHolidaySync, getHolidaySyncStatus } from '../../services/holidaySync';
+import { fetchMyMapsKml, zoneFromKml, type Zone } from '../../services/housingZone';
 import type pg from 'pg';
 
 const router = Router();
@@ -133,8 +134,9 @@ router.post('/commute-rule-versions', async (req: Request, res: Response): Promi
           `INSERT INTO commute_allowance_bands (version_id, location_id, min_km, max_km, amount_yen)
            SELECT $1, location_id, min_km, max_km, amount_yen FROM commute_allowance_bands WHERE version_id = $2`, [id, from]);
         await client.query(
-          `INSERT INTO housing_allowance_rules (version_id, location_id, boundary_km, near_yen, far_yen)
-           SELECT $1, location_id, boundary_km, near_yen, far_yen FROM housing_allowance_rules WHERE version_id = $2`, [id, from]);
+          `INSERT INTO housing_allowance_rules (version_id, location_id, near_yen, far_yen, zone, zone_source, zone_fetched_at)
+           SELECT $1, location_id, near_yen, far_yen, zone, zone_source, zone_fetched_at
+             FROM housing_allowance_rules WHERE version_id = $2`, [id, from]);
       } else {
         await client.query(
           `INSERT INTO commute_rule_caps (version_id, location_id, cap_yen)
@@ -213,8 +215,9 @@ router.get('/work-locations', async (req: Request, res: Response): Promise<void>
                        ) ORDER BY b.min_km)
                   FROM commute_allowance_bands b WHERE b.location_id = w.id AND b.version_id = $1
               ), '[]'::json) AS bands,
-              /* 住宅手当 (migration 153) — null fields = 未設定 */
-              json_build_object('boundary_km', h.boundary_km::float8, 'near_yen', h.near_yen, 'far_yen', h.far_yen) AS housing
+              /* 住宅手当 (153; エリア地図 160) — null fields = 未設定 */
+              json_build_object('near_yen', h.near_yen, 'far_yen', h.far_yen, 'zone', h.zone,
+                                'zone_source', h.zone_source, 'zone_fetched_at', h.zone_fetched_at) AS housing
          FROM work_locations w
          LEFT JOIN commute_rule_caps c ON c.location_id = w.id AND c.version_id = $1
          LEFT JOIN housing_allowance_rules h ON h.location_id = w.id AND h.version_id = $1
@@ -321,22 +324,21 @@ router.patch('/work-locations/:id', validateBody(updateWorkLocationSchema), asyn
   }
 });
 
-/* PUT /work-locations/:id/housing?version= { boundary_km, near_yen, far_yen } — 住宅手当 for one
-   勤務地 in one rule version. Each value a non-negative number or null (= 未設定). */
+/* PUT /work-locations/:id/housing?version= { near_yen, far_yen } — 住宅手当 amounts for one
+   勤務地 in one rule version. Each value a non-negative integer or null (= 未設定). The
+   エリア地図 has its own endpoint below; this one never touches it. */
 router.put('/work-locations/:id/housing', async (req: Request, res: Response): Promise<void> => {
   const body = (req.body ?? {}) as Record<string, unknown>;
-  const val = (k: string, max: number): number | null | undefined => {
+  const val = (k: string): number | null | undefined => {
     const v = body[k];
     if (v === null || v === undefined || v === '') return null;
     const n = Number(v);
-    return Number.isFinite(n) && n >= 0 && n <= max ? n : undefined;
+    return Number.isInteger(n) && n >= 0 && n <= 10_000_000 ? n : undefined;
   };
-  const boundary_km = val('boundary_km', 9999);
-  const near_yen = val('near_yen', 10_000_000);
-  const far_yen = val('far_yen', 10_000_000);
-  if (boundary_km === undefined || near_yen === undefined || far_yen === undefined
-      || (near_yen !== null && !Number.isInteger(near_yen)) || (far_yen !== null && !Number.isInteger(far_yen))) {
-    res.status(400).json({ error: '境界距離は0以上の数値、金額は0以上の整数で入力してください（未設定は空欄）' }); return;
+  const near_yen = val('near_yen');
+  const far_yen = val('far_yen');
+  if (near_yen === undefined || far_yen === undefined) {
+    res.status(400).json({ error: '金額は0以上の整数で入力してください（未設定は空欄）' }); return;
   }
   try {
     const out = await withTransaction(async (client: pg.PoolClient) => {
@@ -345,16 +347,16 @@ router.put('/work-locations/:id/housing', async (req: Request, res: Response): P
       const version = await resolveVersion(client, req.query.version);
       if (!version) return null;
       await client.query(
-        `INSERT INTO housing_allowance_rules (version_id, location_id, boundary_km, near_yen, far_yen)
-         VALUES ($1, $2, $3, $4, $5)
+        `INSERT INTO housing_allowance_rules (version_id, location_id, near_yen, far_yen)
+         VALUES ($1, $2, $3, $4)
          ON CONFLICT (version_id, location_id)
-         DO UPDATE SET boundary_km = EXCLUDED.boundary_km, near_yen = EXCLUDED.near_yen, far_yen = EXCLUDED.far_yen`,
-        [version.id, req.params.id, boundary_km, near_yen, far_yen]);
+         DO UPDATE SET near_yen = EXCLUDED.near_yen, far_yen = EXCLUDED.far_yen`,
+        [version.id, req.params.id, near_yen, far_yen]);
       await client.query(
         `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
          VALUES ($1, 'HOUSING_ALLOWANCE_UPDATE', 'work_location', $2, $3::jsonb)`,
-        [req.user!.id, req.params.id, JSON.stringify({ boundary_km, near_yen, far_yen, rule_version: version.effective_from })]);
-      return { boundary_km, near_yen, far_yen };
+        [req.user!.id, req.params.id, JSON.stringify({ near_yen, far_yen, rule_version: version.effective_from })]);
+      return { near_yen, far_yen };
     });
     if (!out) { res.status(404).json({ error: '勤務地が見つかりません' }); return; }
     void invalidateAdminReferenceCache(CACHE);
@@ -362,6 +364,60 @@ router.put('/work-locations/:id/housing', async (req: Request, res: Response): P
   } catch (err) {
     console.error('[admin] housing allowance update failed:', err);
     res.status(500).json({ error: '住宅手当の保存に失敗しました' });
+  }
+});
+
+/* POST /work-locations/:id/housing-zone?version= — the 近距離 エリア地図 (migration 160).
+   Body: { url } (My Maps link, server downloads the KML), { kml, filename } (uploaded
+   export), or { clear: true }. Stores a SNAPSHOT of the polygons; re-run to 再取得.
+   POST, not DELETE, for clear: blockDelegatedDeletes stops 管理者パネルアクセス from
+   DELETE, and clearing a map is an everyday edit, not a deletion of a record. */
+router.post('/work-locations/:id/housing-zone', async (req: Request, res: Response): Promise<void> => {
+  const body = (req.body ?? {}) as { url?: unknown; kml?: unknown; filename?: unknown; clear?: unknown };
+  let zone: Zone | null = null;
+  let source: string | null = null;
+  try {
+    if (body.clear === true) {
+      /* zone stays null */
+    } else if (typeof body.url === 'string' && body.url.trim()) {
+      zone = zoneFromKml(await fetchMyMapsKml(body.url));
+      source = body.url.trim().slice(0, 1000);
+    } else if (typeof body.kml === 'string' && body.kml.trim()) {
+      zone = zoneFromKml(body.kml);
+      source = `file:${typeof body.filename === 'string' ? body.filename.slice(0, 200) : 'upload.kml'}`;
+    } else {
+      res.status(400).json({ error: 'マイマップのリンクか KML ファイルを指定してください' }); return;
+    }
+  } catch (err) {
+    res.status(422).json({ error: (err as Error).name === 'AbortError' ? '地図の取得がタイムアウトしました' : (err as Error).message });
+    return;
+  }
+  try {
+    const out = await withTransaction(async (client: pg.PoolClient) => {
+      const loc = await client.query(`SELECT id FROM work_locations WHERE id = $1`, [req.params.id]);
+      if (!loc.rows[0]) return null;
+      const version = await resolveVersion(client, req.query.version);
+      if (!version) return null;
+      await client.query(
+        `INSERT INTO housing_allowance_rules (version_id, location_id, zone, zone_source, zone_fetched_at)
+         VALUES ($1, $2, $3::jsonb, $4, CASE WHEN $3::jsonb IS NULL THEN NULL ELSE NOW() END)
+         ON CONFLICT (version_id, location_id)
+         DO UPDATE SET zone = EXCLUDED.zone, zone_source = EXCLUDED.zone_source, zone_fetched_at = EXCLUDED.zone_fetched_at`,
+        [version.id, req.params.id, zone ? JSON.stringify(zone) : null, source]);
+      await client.query(
+        `INSERT INTO audit_logs (actor_id, action, entity_type, entity_id, metadata)
+         VALUES ($1, 'HOUSING_ZONE_UPDATE', 'work_location', $2, $3::jsonb)`,
+        [req.user!.id, req.params.id, JSON.stringify({
+          source, polygons: zone?.polygons.map((p) => p.name) ?? null, rule_version: version.effective_from,
+        })]);
+      return { zone, zone_source: source };
+    });
+    if (!out) { res.status(404).json({ error: '勤務地が見つかりません' }); return; }
+    void invalidateAdminReferenceCache(CACHE);
+    res.json(out);
+  } catch (err) {
+    console.error('[admin] housing zone update failed:', err);
+    res.status(500).json({ error: 'エリア地図の保存に失敗しました' });
   }
 });
 

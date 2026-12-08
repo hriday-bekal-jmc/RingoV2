@@ -95,16 +95,16 @@ function main(): void {
   assert.equal(bandFor(TOKYO, parseDistanceKm('abc')), 0);
   assert.equal(bandFor(TOKYO, parseDistanceKm(-5)), 0);
 
-  /* 住宅手当 (migration 153): 近距離 = at or within the boundary; anything unset → 未設定 */
-  const RULE = { boundary_km: 10, near_yen: 10000, far_yen: 20000 };
-  assert.deepEqual(housingAllowance(RULE, 'yes', 9.9),  { area: 'near', amount: 10000 });
-  assert.deepEqual(housingAllowance(RULE, 'yes', 10),   { area: 'near', amount: 10000 }, 'boundary itself is 近距離');
-  assert.deepEqual(housingAllowance(RULE, 'yes', 10.1), { area: 'far',  amount: 20000 });
-  assert.deepEqual(housingAllowance(RULE, 'none', 5),   { area: '', amount: 0 }, '住宅手当 無 → nothing');
-  assert.deepEqual(housingAllowance(RULE, 'yes', null), { area: '', amount: 0 }, 'no distance yet');
-  assert.deepEqual(housingAllowance(null, 'yes', 5),    { area: '', amount: 0 }, 'admin left it blank');
-  assert.deepEqual(housingAllowance({ boundary_km: null, near_yen: 1, far_yen: 2 }, 'yes', 5), { area: '', amount: 0 }, 'no boundary → no tier guessed');
-  assert.deepEqual(housingAllowance({ boundary_km: 10, near_yen: null, far_yen: null }, 'yes', 5), { area: 'near', amount: 0 }, 'boundary set, amount blank');
+  /* 住宅手当 (migration 160): inside the エリア地図 = 近距離; anything unset → 未設定 */
+  const ZONE = { polygons: [{ name: 'z', outer: [[0, 0], [1, 0], [1, 1], [0, 0]] as [number, number][], holes: [] }] };
+  const RULE = { near_yen: 10000, far_yen: 20000, zone: ZONE };
+  assert.deepEqual(housingAllowance(RULE, 'yes', true),  { area: 'near', amount: 10000 });
+  assert.deepEqual(housingAllowance(RULE, 'yes', false), { area: 'far',  amount: 20000 });
+  assert.deepEqual(housingAllowance(RULE, 'none', true), { area: '', amount: 0 }, '住宅手当 無 → nothing');
+  assert.deepEqual(housingAllowance(RULE, 'yes', null),  { area: '', amount: 0 }, 'home not located yet');
+  assert.deepEqual(housingAllowance(null, 'yes', true),  { area: '', amount: 0 }, 'admin left it blank');
+  assert.deepEqual(housingAllowance({ ...RULE, zone: null }, 'yes', true), { area: '', amount: 0 }, 'no map → no tier guessed');
+  assert.deepEqual(housingAllowance({ ...RULE, near_yen: null }, 'yes', true), { area: 'near', amount: 0 }, 'map set, amount blank');
 
   console.log('commuteRates: all checks passed');
 }

@@ -63,7 +63,7 @@ Field props that drive behaviour (set in the form builder, stored in the schema 
 ### 2. Approval routes = slots × patterns
 - `approval_slots` — the catalog, in **4 phases** (`slot_type`).
 - `approval_patterns` + `approval_pattern_slots` — which slots a pattern activates.
-- `user_approval_slots` (per applicant) with `dept_approval_slots` fallback — **who** fills each slot for that applicant.
+- `user_approval_slots` (per applicant) — **who** fills each slot for that applicant. Nothing else: the 部署デフォルト fallback (`dept_approval_slots`) and the pre-slot route model (`approval_routes`, `applications.route_id`) were removed in 159 — a removed screen must take its backend with it.
 - `form_template_patterns` — which patterns a form may use.
 
 | Phase | slot_type | Action |
@@ -176,7 +176,7 @@ org metadata. Application/settlement data must never sit in a browser disk cache
 ## Conventions & gotchas
 
 - **Prod forms ≠ local forms.** Admins build forms on prod in the builder (e.g. `TMPL_B929ABBD` 接待交際費・会議内容確認書, `REMOTE_WORK_COPY` 在宅【詳細版】, `SALARY_BANK.subject2`), so a migration written against local codes/field names can hit an inactive form. Before a form migration: on prod `node scripts/export-forms.cjs`, locally `npx tsx scripts/import-prod-forms.ts <json> [--apply]` (dry run by default), then target the codes/names prod actually uses.
-- **Migrations are numbered and run manually** (`backend/migrations/NNN_*.sql`, 157 so far).
+- **Migrations are numbered and run manually** (`backend/migrations/NNN_*.sql`, 160 so far). **159 is the exception to the order rule:** it drops tables the OLD code reads, so deploy the code first, then run 159.
   **Run migrations before/with the code deploy** — shipping code that expects a column
   produces "production-only" bugs (hit twice: `roles.sort_order`, capability CHECK).
   Verify every migration with a `BEGIN; \i migration; <assertions>; ROLLBACK;` dry-run
@@ -191,20 +191,25 @@ org metadata. Application/settlement data must never sit in a browser disk cache
 - **Never let an error render as "no data".** Check `isError` **before** `isEmpty` — an
   errored query also has zero rows. Shared UI: `components/common/QueryState.tsx`.
 - Shared read renderer: `components/forms/DetailFieldGrid.tsx` (detail, approval modal,
-  admin modal) so all read views agree. `dense` mode = 2-column approval modal.
+  admin modal) so all read views agree. `dense` mode (提出前の確認 preview) = tighter spacing, same col_span grid as the form.
 - Amounts recomputed server-side in `applyComputedFormData` — client values untrusted.
+  The headline amount is ONE rule, `pickAmount` (`services/settlementAmount.ts`): amount_field → formula → … ; it
+  looks inside `field_group`s (not repeat_groups). A form whose amount sat in a group used to read 0.
 - Files stream through the API (`fileRoutes`) for authz; Drive thumbnails are Redis-cached.
   The ZIP (`services/attachmentZip.ts`) is streamed, uncompressed, one Drive file at a
   time, max 2 jobs server-wide / 1 per user (in-process — fine for the single pm2 fork;
   move the slot counter to Redis if the API ever runs >1 process), capped at 200 files /
   500 MB, with `X-Accel-Buffering: no` so nginx doesn't spool it to the small prod disk.
-- **住宅手当 (入社時申請, migration 153)**: `housing_allowance_rules` per rule version ×
-  勤務地 (境界km / 近距離円 / 遠距離円, all nullable = 未設定), edited in 管理者パネル → 通勤.
-  エリア is decided by the server from the **直線距離** (`basis: 'STRAIGHT'` on
-  `/commute/distance`, `getStraightDistanceKm`) — never the per-mode route distance, so the
-  same home can't change エリア with 通勤方法. `housingAllowance()` in `commuteRates.ts` is
-  the one rule (≤ 境界 = 近距離); computeContext sets `_housing_allowance` + `housing_area`
-  only on records carrying `housing_allowance`. エリア is a `computed` select (read-only).
+- **住宅手当 (入社時申請, migrations 153 + 160)**: `housing_allowance_rules` per rule version ×
+  勤務地 (近距離円 / 遠距離円 + **エリア地図** `zone`, all nullable = 未設定), edited in 管理者パネル → 通勤.
+  エリア = is 現住所 **inside the 勤務地's zone polygon** (drawn by 総務 in Google My Maps; admin pastes
+  the link → server downloads the KML via its `mid`, or uploads the KML) — a road-shaped cut-out,
+  not a km circle. Stored as a SNAPSHOT (re-fetch is explicit) so editing the My Map never reprices
+  anyone. The server locates 現住所 itself (`getHomePoint`, same cached Routes call as 直線距離) —
+  never trust a client point/エリア. `services/housingZone.ts` (KML parse + point-in-polygon, vitest)
+  + `housingAllowance()` in `commuteRates.ts`; computeContext sets `_housing_allowance` +
+  `housing_area` only on records carrying `housing_allowance`. Only area → amount for now: the
+  policy's 上限 − 通勤手当, 1年目/2年目以降, 扶養外同居人 −7,000 are deliberately NOT built (user: only if needed).
 - **PDF (`components/print/ApplicationPrint.tsx`)**: 決裁結果 = final outcome only
   (`finalDecision` in `utils/printApprovals.ts`) — 却下 with who/when/理由, 取り消し,
   承認, 完了 + 振込日. Never print 差し戻し rounds or any comment other than the final

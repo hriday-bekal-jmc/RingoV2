@@ -20,8 +20,13 @@ export interface WorkLocation {
   sort_order:     number;
   user_count:     number;
   bands:          CommuteBand[];
-  /** 住宅手当 for this rule version (migration 153). null values = 未設定. */
-  housing?:       { boundary_km: number | null; near_yen: number | null; far_yen: number | null };
+  /** 住宅手当 for this rule version (153; エリア地図 160). null values = 未設定. */
+  housing?:       {
+    near_yen: number | null; far_yen: number | null;
+    /** 近距離 zone snapshot — polygons of [lng, lat]. */
+    zone: { polygons: { name: string; outer: [number, number][]; holes: [number, number][][] }[] } | null;
+    zone_source: string | null; zone_fetched_at: string | null;
+  };
 }
 
 /**

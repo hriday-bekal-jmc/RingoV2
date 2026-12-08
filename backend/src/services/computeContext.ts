@@ -34,6 +34,8 @@
 import type pg from 'pg';
 import type { ComputeContext } from './formValidation';
 import { bandFor, housingAllowance, loadCommuteRateTable, loadRatesForLocation, parseDistanceKm, ruleDate, sideAllowance, type HousingRule } from './commuteRates';
+import { getHomePoint, isMapsEnabled } from './mapsService';
+import { inZone } from './housingZone';
 import { commuteMapUrl } from './mapsUrl';
 import { rateOn, dailyAllowanceAmount, firstTripDate, type RateRow } from './dailyRates';
 import { payPeriodRange } from './payPeriod';
@@ -114,7 +116,7 @@ export async function buildComputeContext(
     _calendar:            calendar,
     _daily_rates:         dailyRate,
     ...routeMaps(data, rates.office_address, newRates.office_address),
-    ...housing(data, rates.housing),
+    ...(await housing(data, rates.housing, rates.office_address)),
   };
 }
 
@@ -138,16 +140,28 @@ function routeMaps(
 }
 
 /**
- * 入社時申請 住宅手当 (migration 153) — エリア and amount from the applicant's 勤務地 rules
- * and the 直線距離 on the form. Only for records that carry housing_allowance (context is
- * merged into every form's data). Both keys ALWAYS set there, so a client-sent エリア or
- * amount can never survive.
+ * 入社時申請 住宅手当 — エリア from the 勤務地's エリア地図 (migration 160): the server
+ * locates 現住所 itself (same cached Routes call as 直線距離) and checks it against the
+ * zone, so neither the エリア nor the home point is ever taken from the client. Only for
+ * records that carry housing_allowance (context is merged into every form's data). Both
+ * keys ALWAYS set there, so a client-sent エリア or amount can never survive. A lookup
+ * failure (Maps off, address not found) = home not located = 未設定, not an error.
  */
-function housing(
-  data: Record<string, unknown> | undefined, rule: HousingRule | null,
-): Pick<ComputeContext, '_housing_allowance' | 'housing_area'> {
+async function housing(
+  data: Record<string, unknown> | undefined, rule: HousingRule | null, officeAddress: string | null,
+): Promise<Pick<ComputeContext, '_housing_allowance' | 'housing_area'>> {
   if (!data || !('housing_allowance' in data)) return {};
-  const r = housingAllowance(rule, data.housing_allowance, parseDistanceKm(data.housing_distance));
+  let inside: boolean | null = null;
+  const address = typeof data.current_address === 'string' ? data.current_address.trim() : '';
+  if (data.housing_allowance === 'yes' && rule?.zone && address && officeAddress && isMapsEnabled()) {
+    try {
+      const p = await getHomePoint(address, officeAddress);
+      inside = inZone(rule.zone, p.lat, p.lng);
+    } catch (err) {
+      console.warn('[housing] home not located:', (err as Error).message);
+    }
+  }
+  const r = housingAllowance(rule, data.housing_allowance, inside);
   return { _housing_allowance: r.amount, housing_area: r.area };
 }
 
