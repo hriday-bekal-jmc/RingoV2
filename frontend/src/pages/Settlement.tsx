@@ -282,7 +282,6 @@ export default function Settlement() {
     mutationFn: async (settlement_data: Record<string, unknown>) =>
       (await apiClient.post(`/applications/${id}/start-settlement`, {
         settlement_data,
-        route_id: selectedRouteId || undefined,
       })).data,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['myApplications'] });

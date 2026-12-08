@@ -122,56 +122,11 @@ async function seed(): Promise<void> {
       );
     }
 
-    // RINGI route — DX dept: Manager → GM
-    const ringiRoute = await client.query(
-      `INSERT INTO approval_routes (template_id, department_id, name, stage, is_default, is_active)
-       VALUES ($1, $2, 'BUSINESS_TRIP / DX / RINGI', 'RINGI', TRUE, TRUE)
-       ON CONFLICT (template_id, department_id, stage, name) DO UPDATE SET is_active = TRUE
-       RETURNING id`,
-      [templateId, deptByCode['DX']],
-    );
-    const ringiRouteId = ringiRoute.rows[0].id as string;
-    await client.query(`DELETE FROM approval_route_steps WHERE route_id = $1`, [ringiRouteId]);
-    await client.query(
-      `INSERT INTO approval_route_steps (route_id, step_order, approver_id, label, action_type) VALUES
-        ($1, 1, $2, '承認者1 (Manager)', 'APPROVE'),
-        ($1, 2, $3, '承認者2 (GM)',      'APPROVE')`,
-      [ringiRouteId, userIdByEmail['manager1@jmc-ltd.co.jp'], userIdByEmail['gm1@jmc-ltd.co.jp']],
-    );
-
-    // SETTLEMENT route — DX dept: 5 steps
-    const settlementRoute = await client.query(
-      `INSERT INTO approval_routes (template_id, department_id, name, stage, is_default, is_active)
-       VALUES ($1, $2, 'BUSINESS_TRIP / DX / SETTLEMENT', 'SETTLEMENT', TRUE, TRUE)
-       ON CONFLICT (template_id, department_id, stage, name) DO UPDATE SET is_active = TRUE
-       RETURNING id`,
-      [templateId, deptByCode['DX']],
-    );
-    const settlementRouteId = settlementRoute.rows[0].id as string;
-    await client.query(`DELETE FROM approval_route_steps WHERE route_id = $1`, [settlementRouteId]);
-    await client.query(
-      `INSERT INTO approval_route_steps (route_id, step_order, approver_id, label, action_type) VALUES
-        ($1, 1, $2, '承認者1 (Manager)',         'APPROVE'),
-        ($1, 2, $3, '承認者2 / 部門承認 (GM)',   'APPROVE'),
-        ($1, 3, $4, '総務承認',                  'APPROVE'),
-        ($1, 4, $5, '専務 → 社長 (確認)',        'CONFIRM'),
-        ($1, 5, $6, '経理精算処理',              'APPROVE')`,
-      [
-        settlementRouteId,
-        userIdByEmail['manager1@jmc-ltd.co.jp'],
-        userIdByEmail['gm1@jmc-ltd.co.jp'],
-        userIdByEmail['soumu1@jmc-ltd.co.jp'],
-        userIdByEmail['shacho@jmc-ltd.co.jp'],
-        userIdByEmail['keiri1@jmc-ltd.co.jp'],
-      ],
-    );
-
     await client.query('COMMIT');
     console.log('[seed] ✅ done');
     console.log('  - departments:', Object.keys(deptByCode).join(', '));
     console.log('  - users:', usersData.length);
     console.log('  - template: BUSINESS_TRIP (出張伺い)');
-    console.log('  - routes: RINGI (2 steps), SETTLEMENT (5 steps)');
   } catch (err) {
     await client.query('ROLLBACK');
     console.error('[seed] failed:', err);

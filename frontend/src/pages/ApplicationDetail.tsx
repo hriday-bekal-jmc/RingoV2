@@ -448,8 +448,8 @@ function SettlementReturnEditor({ app, onSuccess, top, asideExtra }: { app: Appl
   }, [routePreview]);
 
   const resubmitSettlement = useMutation({
-    mutationFn: async ({ settlement_data, route_id }: { settlement_data: Record<string, unknown>; route_id?: string }) =>
-      apiClient.post(`/applications/${app.id}/resubmit-settlement`, { settlement_data, route_id }),
+    mutationFn: async ({ settlement_data }: { settlement_data: Record<string, unknown> }) =>
+      apiClient.post(`/applications/${app.id}/resubmit-settlement`, { settlement_data }),
   });
 
   /* プレビュー画面 → 再提出 (components/applications/SubmitPreview). */
@@ -466,8 +466,7 @@ function SettlementReturnEditor({ app, onSuccess, top, asideExtra }: { app: Appl
       },
       async () => {
         try {
-          // Pass route_id in mutation args (not closure) — prevents stale-closure bug when user changes route
-          await resubmitSettlement.mutateAsync({ settlement_data: settlementData, route_id: selectedRouteId || undefined });
+          await resubmitSettlement.mutateAsync({ settlement_data: settlementData });
           queryClient.invalidateQueries({ queryKey: ['application', app.id] });
           queryClient.invalidateQueries({ queryKey: ['myApplications'] });
           onSuccess();
@@ -671,13 +670,13 @@ function DraftEditor({
 
   const submitApp = useMutation({
     mutationFn: async (note?: string) => apiClient.post(`/applications/${app.id}/submit`, {
-      route_id: selectedRouteId, ...(note ? { duplicate_note: note } : {}),
+      ...(note ? { duplicate_note: note } : {}),
     }),
   });
 
   const resubmitApp = useMutation({
-    mutationFn: async ({ form_data, route_id, duplicate_note }: { form_data: Record<string, unknown>; route_id?: string; duplicate_note?: string }) =>
-      apiClient.post(`/applications/${app.id}/resubmit`, { form_data, route_id, ...(duplicate_note ? { duplicate_note } : {}) }),
+    mutationFn: async ({ form_data, duplicate_note }: { form_data: Record<string, unknown>; duplicate_note?: string }) =>
+      apiClient.post(`/applications/${app.id}/resubmit`, { form_data, ...(duplicate_note ? { duplicate_note } : {}) }),
   });
 
   const invalidate = () => {
@@ -705,8 +704,7 @@ function DraftEditor({
       async (note) => {
         try {
           if (mode === 'resubmit') {
-            // Pass route_id in args — avoids stale closure when user changes route selector
-            await resubmitApp.mutateAsync({ form_data: formData, route_id: selectedRouteId || undefined, duplicate_note: note });
+            await resubmitApp.mutateAsync({ form_data: formData, duplicate_note: note });
           } else {
             await submitApp.mutateAsync(note);
           }

@@ -951,7 +951,6 @@ router.post('/:id/resubmit-settlement', validateBody(submitSettlementSchema), as
       const { template_id, template_version_id } = appRes.rows[0] as {
         template_id: string;
         template_version_id: string | null;
-        route_id: string | null;
       };
 
       // Fetch pattern_id + component_type — determines data layout + validation behaviour

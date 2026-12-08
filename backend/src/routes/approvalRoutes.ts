@@ -284,7 +284,7 @@ async function processSingleApprove(
   let recipients: string[] = [];
   const result = await withTransaction(async (client: pg.PoolClient) => {
     const appRow = await client.query(
-      `SELECT id, status, application_number, route_id, applicant_id FROM applications WHERE id = $1 FOR UPDATE`,
+      `SELECT id, status, application_number, applicant_id FROM applications WHERE id = $1 FOR UPDATE`,
       [appId],
     );
     if (appRow.rows.length === 0) throw Object.assign(new Error('Application not found'), { status: 404 });

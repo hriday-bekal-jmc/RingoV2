@@ -107,7 +107,7 @@ router.get('/applications/:id', async (req: Request, res: Response): Promise<voi
         `SELECT
            a.id, a.application_number, a.status, a.version,
            a.form_data, a.settlement_data,
-           a.template_id, a.template_version_id, a.route_id, a.applicant_id,
+           a.template_id, a.template_version_id, a.applicant_id,
            a.created_at, a.submitted_at, a.settlement_submitted_at, a.completed_at, a.updated_at,
            a.archived_at, a.archived_by, a.archive_reason,
            t.code AS template_code, t.title_ja AS template_name,

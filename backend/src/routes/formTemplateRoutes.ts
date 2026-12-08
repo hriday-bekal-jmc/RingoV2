@@ -661,7 +661,7 @@ router.delete('/form-templates/:id', async (req: Request, res: Response): Promis
           { status: 409 },
         );
       }
-      // ON DELETE CASCADE handles form_template_versions, template_permissions, approval_routes
+      // ON DELETE CASCADE handles form_template_versions, template_permissions
       const r = await client.query(`DELETE FROM form_templates WHERE id = $1 RETURNING id`, [req.params.id]);
       if (r.rows.length === 0) {
         throw Object.assign(new Error('テンプレートが見つかりません'), { status: 404 });

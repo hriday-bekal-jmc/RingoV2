@@ -1,7 +1,5 @@
 import { z } from 'zod';
 
-const STAGES = ['RINGI', 'SETTLEMENT'] as const;
-const ACTION_TYPES = ['APPROVE', 'CONFIRM'] as const;
 
 // Role is a bounded string, not a static enum — admins can create custom roles
 // (Users tab role tile) beyond the 12 built-in ones. The users_role_fkey FK
@@ -57,22 +55,6 @@ export const updateUserSchema = z.object({
 });
 export type UpdateUserBody = z.infer<typeof updateUserSchema>;
 
-export const createRouteSchema = z.object({
-  template_id:   z.string().uuid(),
-  department_id: z.string().uuid(),
-  name:          z.string().min(1).max(200),
-  stage:         z.enum(STAGES).optional(),
-});
-export type CreateRouteBody = z.infer<typeof createRouteSchema>;
-
-export const addRouteStepSchema = z.object({
-  approver_id:  z.string().uuid().optional(),
-  label:        z.string().max(255).optional(),
-  action_type:  z.enum(ACTION_TYPES).optional(),
-  insert_after: z.number().int().nonnegative().optional(),
-});
-export type AddRouteStepBody = z.infer<typeof addRouteStepSchema>;
-
 export const updatePermissionsSchema = z.object({
   canSubmit:  z.boolean(),
   canApprove: z.boolean(),
@@ -118,14 +100,6 @@ export const updateRoleSchema = z.object({
   label_ja: z.string().trim().min(1).max(50),
 });
 export type UpdateRoleBody = z.infer<typeof updateRoleSchema>;
-
-export const upsertDeptSlotsSchema = z.object({
-  slots: z.array(z.object({
-    slot_id:     z.string().uuid(),
-    approver_id: z.string().uuid().nullable(),
-  })).min(1).max(50),
-});
-export type UpsertDeptSlotsBody = z.infer<typeof upsertDeptSlotsSchema>;
 
 export const createSlotSchema = z.object({
   label_ja:  z.string().min(1).max(100),

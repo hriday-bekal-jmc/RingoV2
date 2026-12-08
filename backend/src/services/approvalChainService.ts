@@ -94,7 +94,7 @@ export async function resolveChainFromUserSlots(
 ): Promise<{ steps: ResolvedStep[]; patternId: string }> {
   const patternId   = await resolvePatternId(client, ctx);
   const activeSlots = await loadPatternSlots(client, patternId);
-  const assignments = await loadUserSlotAssignments(client, ctx.applicantId, activeSlots, ctx.departmentId);
+  const assignments = await loadUserSlotAssignments(client, ctx.applicantId, activeSlots);
   const stops       = await evaluateConditions(client, ctx, patternId);
   const steps       = buildChain(assignments, stops, ctx.stageFilter ?? null);
   return { steps, patternId };
@@ -138,10 +138,7 @@ export async function previewChainForUser(
   const roleRes = await client.query(`SELECT role, department_id FROM users WHERE id = $1`, [applicantId]);
   const roleRow = roleRes.rows[0] as { role: string; department_id: string | null } | undefined;
   const applicantRole = roleRow?.role ?? null;
-  // Use the applicant's real department so the dept-level slot fallback applies —
-  // otherwise users whose approvers come from dept_approval_slots (not personal
-  // user_approval_slots) get an empty preview, while submission (which passes the
-  // dept) would resolve fine. Preview must match submission.
+  // The applicant's real department: 部署 conditions must match what submission sees.
   const departmentId = roleRow?.department_id ?? null;
   const ctx: ChainContext = { applicantId, departmentId, applicantRole, templateId, formData: {}, patternId };
   const resolvedPatternId = await resolvePatternId(client, ctx);
@@ -160,7 +157,7 @@ export async function previewChainForUser(
     client.query(`SELECT pattern_id FROM form_templates WHERE id = $1`, [templateId]),
   ]);
 
-  const assignmentsAll = await loadUserSlotAssignments(client, applicantId, activeSlots, departmentId);
+  const assignmentsAll = await loadUserSlotAssignments(client, applicantId, activeSlots);
 
   // Keep only the slots for phases this form actually runs — a pattern may carry
   // extra-phase slots (e.g. settlement slots on a ringi-only form) that never
@@ -258,21 +255,19 @@ async function loadUserSlotAssignments(
   client:       pg.PoolClient,
   applicantId:  string,
   activeSlots:  SlotRow[],
-  departmentId: string | null,
 ): Promise<SlotAssignment[]> {
   if (activeSlots.length === 0) return [];
   const slotIds = activeSlots.map((s) => s.id);
-  // Priority: user slot → dept slot fallback → NULL (skip)
-  // COALESCE(uas.approver_id, das.approver_id): user assignment wins; dept is fallback when user row absent or NULL
+  // The applicant's own route only; no row / NULL approver = slot skipped.
+  // (The department-default fallback, dept_approval_slots, was removed — migration 159.)
   const res = await client.query(
     `SELECT s.id AS slot_id, s.slot_code, s.label_ja, s.slot_type, s.sort_order, s.payment_entry,
-            COALESCE(uas.approver_id, das.approver_id) AS approver_id
+            uas.approver_id
      FROM approval_slots s
      LEFT JOIN user_approval_slots uas ON uas.slot_id = s.id AND uas.user_id = $1
-     LEFT JOIN dept_approval_slots das ON das.slot_id = s.id AND das.department_id = $2
-     WHERE s.id = ANY($3::uuid[])
+     WHERE s.id = ANY($2::uuid[])
      ORDER BY s.sort_order ASC`,
-    [applicantId, departmentId, slotIds],
+    [applicantId, slotIds],
   );
   return res.rows as SlotAssignment[];
 }

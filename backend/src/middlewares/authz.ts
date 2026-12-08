@@ -7,37 +7,6 @@ import { can, capsOf } from '../services/capabilities';
 import { MASTER_ADMIN_EMAILS } from '../config/env';
 export type { Actor };
 
-/**
- * Verify a chosen route_id is legal for {template, department, stage}.
- * Stops a malicious client from picking another department's route or an
- * inactive route to bypass the proper approval chain.
- *
- * @throws 400 if route_id is missing/blank
- * @throws 403 if the route does not match the expected scope
- */
-export async function assertValidRouteForTemplate(
-  client: pg.PoolClient,
-  routeId: string | undefined,
-  templateId: string,
-  departmentId: string | null,
-  stage: 'RINGI' | 'SETTLEMENT' = 'RINGI',
-): Promise<void> {
-  if (!routeId) throw httpErr(400, 'route_id required');
-  const r = await client.query(
-    `SELECT id FROM approval_routes
-     WHERE id = $1
-       AND template_id = $2
-       AND department_id = $3
-       AND stage = $4
-       AND is_active = TRUE
-     LIMIT 1`,
-    [routeId, templateId, departmentId, stage],
-  );
-  if (r.rows.length === 0) {
-    throw httpErr(403, '選択されたルートはこのテンプレート/部署/段階で利用できません');
-  }
-}
-
 export interface HttpErr extends Error { status: number }
 export const httpErr = (status: number, message: string): HttpErr =>
   Object.assign(new Error(message), { status }) as HttpErr;

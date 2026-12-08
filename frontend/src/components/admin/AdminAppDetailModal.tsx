@@ -51,7 +51,6 @@ interface ApplicationDetail {
   has_settlement: boolean;
   pattern_id?: number | null;
   component_type?: string | null;
-  route_id: string | null;
   applicant_id: string;
   applicant_name: string | null;
   applicant_email: string | null;
@@ -407,7 +406,6 @@ function MetaCard({ d, lang, dateLocale }: { d: AdminAppDetailResponse; lang: 'j
         <KVField label={lang === 'en' ? 'Template ID'   : 'テンプレ'} value={a.template_id}   mono copy />
         <KVField label={lang === 'en' ? 'Version ID'    : 'バージョンID'} value={a.template_version_id ?? '—'} mono copy />
         <KVField label={lang === 'en' ? 'Applicant ID'  : '申請者ID'} value={a.applicant_id}  mono copy />
-        <KVField label={lang === 'en' ? 'Route ID'      : 'ルートID'} value={a.route_id ?? '—'} mono copy />
         <KVField label={lang === 'en' ? 'Submitted'     : '提出日時'} value={fmtDate(a.submitted_at, dateLocale)} />
         <KVField label={lang === 'en' ? 'Settle subm.'  : '精算提出'} value={fmtDate(a.settlement_submitted_at, dateLocale)} />
         <KVField label={lang === 'en' ? 'Completed'     : '完了日時'} value={fmtDate(a.completed_at, dateLocale)} />
