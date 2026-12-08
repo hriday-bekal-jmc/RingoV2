@@ -31,7 +31,7 @@ import { catalogFor, fieldGlyph } from './fieldCatalog';
 import { tableViewMode, type TableViewMode } from '../../forms/detailView';
 import CustomSettingsPanel, { type CustomSettings } from './CustomSettingsPanel';
 import {
-  DEFAULT_REPEAT_MAX_ROWS, mirrorFields, genCode,
+  DEFAULT_REPEAT_MAX_ROWS, mirrorFields, genCode, normalizeFields,
   type FormField, type TemplateDetail, type Department,
 } from './types';
 import Icon, { ICON_NAMES, type IconName } from '../../common/Icon';
@@ -190,8 +190,10 @@ export default function FormBuilderV2({
     setTableView(tableViewMode(activeVersion?.schema_definition));
     setPrintReceipt(!!(activeVersion?.schema_definition as { print?: { receipt?: boolean } } | undefined)?.print?.receipt);
     setCustomSettings((activeVersion?.schema_definition as { custom_settings?: CustomSettings } | undefined)?.custom_settings ?? {});
-    const rfields = activeVersion?.schema_definition?.fields ?? [];
-    const sfields = activeVersion?.settlement_schema?.fields ?? [];
+    // Same option shapes the form renderer accepts (plain strings from migrations) — the
+    // editor reads label_ja, so un-normalized string options showed as blank inputs.
+    const rfields = normalizeFields(activeVersion?.schema_definition?.fields ?? []);
+    const sfields = normalizeFields(activeVersion?.settlement_schema?.fields ?? []);
     setFields(rfields);
     setSettleFields(sfields);
     setIdsRingi(rfields.map(genUid));
